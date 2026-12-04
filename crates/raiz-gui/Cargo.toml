@@ -1,0 +1,14 @@
+[package]
+name = "raiz-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "raiz"
+path = "src/main.rs"
+
+[dependencies]
+raiz-core.workspace = true
+anyhow.workspace = true

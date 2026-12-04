@@ -1,0 +1,365 @@
+//! Tipos de datos compartidos por todo el motor, la CLI y la interfaz.
+
+use chrono::{DateTime, NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
+
+/// Rama raíz del registro. Raíz solo trabaja con estas dos: HKCR es una vista
+/// combinada de `HKLM\SOFTWARE\Classes` y `HKCU\Software\Classes`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Hive {
+    LocalMachine,
+    CurrentUser,
+}
+
+impl Hive {
+    pub fn short(&self) -> &'static str {
+        match self {
+            Hive::LocalMachine => "HKLM",
+            Hive::CurrentUser => "HKCU",
+        }
+    }
+}
+
+/// Referencia a una clave del registro.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct RegKeyRef {
+    pub hive: Hive,
+    pub path: String,
+}
+
+impl RegKeyRef {
+    pub fn new(hive: Hive, path: impl Into<String>) -> Self {
+        Self { hive, path: path.into() }
+    }
+    pub fn display(&self) -> String {
+        format!("{}\\{}", self.hive.short(), self.path)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ProgramSource {
+    /// Programa clásico (Win32 / MSI) registrado en una clave `Uninstall`.
+    Registry,
+    /// Aplicación de Microsoft Store (MSIX / AppX).
+    Store,
+}
+
+/// Tecnología con la que se creó el instalador. Determina los parámetros silenciosos.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum InstallerKind {
+    Msi,
+    Inno,
+    Nsis,
+    Squirrel,
+    InstallShield,
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreInfo {
+    pub full_name: String,
+    pub family_name: String,
+}
+
+/// Un programa instalado.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Program {
+    /// Identificador estable: `reg:HKLM64:<clave>`, `reg:HKLM32:<clave>`, `reg:HKCU:<clave>` o `store:<PackageFullName>`.
+    pub id: String,
+    pub name: String,
+    pub publisher: Option<String>,
+    pub version: Option<String>,
+    pub install_location: Option<String>,
+    pub uninstall_string: Option<String>,
+    pub quiet_uninstall_string: Option<String>,
+    pub display_icon: Option<String>,
+    pub install_date: Option<NaiveDate>,
+    /// Tamaño que declara el instalador (bytes). Suele ser inexacto.
+    pub estimated_size: Option<u64>,
+    /// Clave `Uninstall\...` de donde se leyó.
+    pub registry_key: Option<RegKeyRef>,
+    /// Código de producto MSI `{GUID}` en mayúsculas, si es un MSI.
+    pub msi_product_code: Option<String>,
+    pub installer: InstallerKind,
+    pub source: ProgramSource,
+    /// Runtime compartido (Visual C++, .NET, DirectX...): otros programas lo necesitan.
+    pub is_runtime: bool,
+    /// El desinstalador ya no existe: solo se puede quitar con «eliminación forzada».
+    pub is_broken: bool,
+    pub store: Option<StoreInfo>,
+}
+
+impl Program {
+    pub fn is_store(&self) -> bool {
+        self.source == ProgramSource::Store
+    }
+}
+
+/// Datos que se calculan en segundo plano para cada programa.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProgramStats {
+    /// Tamaño real en disco de la carpeta de instalación.
+    pub size_bytes: Option<u64>,
+    /// Última vez que se usó (aproximado: UserAssist, BAM o procesos activos).
+    pub last_used: Option<DateTime<Utc>>,
+    /// Procesos del programa abiertos ahora mismo.
+    pub running_processes: u32,
+    /// RAM que usan ahora mismo esos procesos (bytes).
+    pub ram_bytes: u64,
+    /// Arranca solo con Windows (entrada Run, servicio automático o tarea al iniciar sesión).
+    pub autostart: bool,
+}
+
+/// Qué tan seguros estamos de que un resto pertenece al programa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Confidence {
+    Low,
+    Medium,
+    High,
+}
+
+/// Categoría de un resto, para agrupar y mostrar iconos.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum LeftoverKind {
+    Folder,
+    File,
+    Shortcut,
+    RegistryKey,
+    RegistryValue,
+    UninstallEntry,
+    InstallerData,
+    Startup,
+    Service,
+    ScheduledTask,
+    PathEntry,
+    FileAssociation,
+    ComObject,
+    ShellExtension,
+    Trace,
+}
+
+/// Qué hay que quitar exactamente.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Target {
+    /// Archivo o carpeta completa.
+    Path { path: String, is_dir: bool },
+    /// Carpeta que solo se borra si queda vacía (ignorando `desktop.ini` y `Thumbs.db`).
+    DirIfEmpty { path: String },
+    /// Clave del registro con todo su contenido.
+    RegKey { hive: Hive, path: String },
+    /// Clave que solo se borra si queda vacía (sin valores ni subclaves).
+    KeyIfEmpty { hive: Hive, path: String },
+    /// Un valor concreto. `name` vacío = valor predeterminado.
+    RegValue { hive: Hive, path: String, name: String },
+    /// Una entrada dentro de una lista separada por `;` (por ejemplo la variable PATH).
+    PathEntry { hive: Hive, path: String, name: String, entry: String },
+    /// Servicio de Windows (se detiene y se elimina).
+    Service { name: String },
+    /// Tarea programada, con su ruta completa: `\Carpeta\Nombre`.
+    Task { name: String },
+}
+
+impl Target {
+    /// Texto legible de la ubicación.
+    pub fn location(&self) -> String {
+        match self {
+            Target::Path { path, .. } | Target::DirIfEmpty { path } => path.clone(),
+            Target::RegKey { hive, path } | Target::KeyIfEmpty { hive, path } => {
+                format!("{}\\{}", hive.short(), path)
+            }
+            Target::RegValue { hive, path, name } => {
+                let n = if name.is_empty() { "(Predeterminado)" } else { name };
+                format!("{}\\{} → {}", hive.short(), path, n)
+            }
+            Target::PathEntry { hive, path, name, entry } => {
+                format!("{}\\{} → {} → {}", hive.short(), path, name, entry)
+            }
+            Target::Service { name } => format!("Servicio: {name}"),
+            Target::Task { name } => format!("Tarea programada: {name}"),
+        }
+    }
+}
+
+/// Prueba de por qué un resto pertenece al programa. La interfaz la traduce.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Evidence {
+    /// Es la entrada del programa en «Agregar o quitar programas».
+    UninstallEntry,
+    /// Es la carpeta donde se instaló.
+    IsInstallDir,
+    /// Está dentro de la carpeta de instalación.
+    InsideInstallDir { dir: String },
+    /// Un valor del registro o un comando apunta a la carpeta de instalación.
+    ReferencesInstallDir { data: String },
+    /// Acceso directo que apunta al programa.
+    ShortcutTarget { target: String },
+    /// El ejecutable del servicio está en la carpeta del programa.
+    ServiceBinary { image: String },
+    /// La tarea ejecuta un archivo del programa.
+    TaskCommand { command: String },
+    /// El nombre coincide exactamente con el del programa.
+    ExactName { name: String },
+    /// Carpeta/clave del fabricante + nombre del producto (`Mozilla\Firefox`).
+    VendorAndProduct { vendor: String, product: String },
+    /// Se creó a la vez que la carpeta del programa (diferencia en segundos).
+    CreatedWithInstall { delta_secs: i64 },
+    /// El nombre se parece al del programa, sin más pruebas.
+    PartialName { name: String },
+    /// Quedará vacía al quitar el resto.
+    EmptyAfterCleanup,
+    /// Registro de Windows Installer del producto.
+    MsiProductCode { code: String },
+    /// Pertenece a un tipo de archivo (ProgID) del programa.
+    ProgIdOfProgram { progid: String },
+    /// Pertenece a un componente COM (CLSID) del programa.
+    ClsidOfProgram { clsid: String },
+    /// Datos de la aplicación de Microsoft Store.
+    StoreFamily { family: String },
+    /// Rastro de uso de Windows (MuiCache, compatibilidad...) que nombra al programa.
+    UsageTrace { data: String },
+}
+
+/// Un resto encontrado.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Leftover {
+    pub id: u32,
+    pub kind: LeftoverKind,
+    pub target: Target,
+    pub confidence: Confidence,
+    pub evidence: Vec<Evidence>,
+    /// Bytes que ocupa (0 para registro).
+    pub size: u64,
+    /// Contiene datos o configuración del usuario (perfiles, partidas guardadas...).
+    pub user_data: bool,
+    /// Marcado para quitar. Por defecto solo los de confianza alta.
+    pub selected: bool,
+}
+
+impl Leftover {
+    pub fn location(&self) -> String {
+        self.target.location()
+    }
+}
+
+/// Algo que se encontró pero NO se va a tocar, y por qué. Se muestra por transparencia.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Excluded {
+    pub location: String,
+    pub reason: ExcludeReason,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExcludeReason {
+    /// Carpeta o clave de Windows o del sistema: nunca se toca.
+    Protected,
+    /// Otro programa instalado la usa.
+    SharedWith { program: String },
+    /// Archivo compartido registrado en SharedDLLs por varios programas.
+    SharedDll,
+}
+
+/// Cómo se busca: tras el desinstalador oficial, o sin él (programa roto o forzado).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScanMode {
+    AfterUninstall,
+    Forced,
+}
+
+/// Fases de la búsqueda, para la barra de progreso.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScanStage {
+    Files,
+    Shortcuts,
+    Registry,
+    Classes,
+    Services,
+    Tasks,
+    Finishing,
+}
+
+/// Resultado de la búsqueda de restos.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ScanReport {
+    pub program_id: String,
+    pub program_name: String,
+    pub items: Vec<Leftover>,
+    pub excluded: Vec<Excluded>,
+    /// Tras el desinstalador, el programa sigue ahí (se canceló o falló).
+    pub still_installed: bool,
+    pub duration_ms: u64,
+}
+
+impl ScanReport {
+    pub fn selected_bytes(&self) -> u64 {
+        self.items.iter().filter(|i| i.selected).map(|i| i.size).sum()
+    }
+    pub fn selected_count(&self) -> usize {
+        self.items.iter().filter(|i| i.selected).count()
+    }
+}
+
+/// Lo que se sabe del programa ANTES de desinstalarlo (después la carpeta ya no existe).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Anchors {
+    /// Carpetas del programa (instalación, desinstalador...). Incluye la forma corta 8.3 si existe.
+    pub dirs: Vec<String>,
+    /// Fecha de creación de la carpeta de instalación principal.
+    pub dir_created: Option<DateTime<Utc>>,
+    pub msi_product_code: Option<String>,
+    pub uninstall_key: Option<RegKeyRef>,
+    pub store_family: Option<String>,
+}
+
+/// Un proceso en ejecución.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub name: String,
+    pub exe: Option<String>,
+    /// Memoria en uso (working set), bytes.
+    pub memory: u64,
+}
+
+/// Aplicación de Microsoft Store tal como la devuelve el sistema.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoreApp {
+    pub name: String,
+    pub display_name: Option<String>,
+    pub publisher: Option<String>,
+    pub version: Option<String>,
+    pub full_name: String,
+    pub family_name: String,
+    pub install_location: Option<String>,
+    pub is_framework: bool,
+    pub non_removable: bool,
+    /// `Store`, `Developer`, `System`, `Enterprise`, `None`.
+    pub signature_kind: String,
+}
+
+/// Imagen RGBA de un icono.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IconImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Comando de desinstalación ya resuelto.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UninstallCommand {
+    /// Ruta del ejecutable.
+    pub exe: String,
+    /// Línea de comandos completa (incluye el ejecutable entre comillas).
+    pub command_line: String,
+    /// Se añadieron parámetros silenciosos.
+    pub silent: bool,
+}
+
+/// Resultado de ejecutar el desinstalador oficial.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UninstallOutcome {
+    Finished { exit_code: Option<i32> },
+    Cancelled,
+    /// No hay desinstalador: se pasa directamente a la limpieza forzada.
+    NoUninstaller,
+}

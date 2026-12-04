@@ -1,0 +1,15 @@
+[package]
+name = "raiz-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "raiz-cli"
+path = "src/main.rs"
+
+[dependencies]
+raiz-core.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
