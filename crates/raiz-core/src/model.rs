@@ -310,6 +310,9 @@ pub struct Anchors {
     pub aliases: Vec<(String, String)>,
     /// Fecha de creación de la carpeta de instalación principal.
     pub dir_created: Option<DateTime<Utc>>,
+    /// Carpeta de la que se tomó `dir_created`. Solo vale si esa carpeta es válida.
+    #[serde(default)]
+    pub dir_created_for: Option<String>,
     pub msi_product_code: Option<String>,
     pub uninstall_key: Option<RegKeyRef>,
     pub store_family: Option<String>,

@@ -226,3 +226,44 @@ fn permanent_cannot_be_restored_and_purge() {
     assert!(list(&p).is_empty());
     assert!(delete(&p, "../../Windows").is_err());
 }
+
+#[test]
+fn never_moves_without_a_full_copy() {
+    // No se puede renombrar (algo en uso) y dentro hay un enlace o un archivo de la nube:
+    // la copia no sería completa, así que no se toca nada.
+    let (p, _reg, fs) = mem_platform();
+    let now = SystemTime::now();
+    let dir = winpath::join(&p.dirs.app_data, "Foo");
+    fs.add_file(&winpath::join(&dir, "a.dat"), 100, now);
+    fs.add_link(&winpath::join(&dir, "cloud.docx"), now);
+    fs.locked.lock().unwrap().push(winpath::join(&dir, "a.dat"));
+    let rec = execute(&p, "Foo", &[folder(&dir)], &[], false).unwrap();
+    assert!(matches!(rec.items[0].status, ItemStatus::Failed(_)), "{:?}", rec.items[0].status);
+    assert!(fs.exists(&winpath::join(&dir, "a.dat")));
+    assert!(fs.exists(&winpath::join(&dir, "cloud.docx")));
+    assert!(fs.pending_reboot.lock().unwrap().is_empty());
+}
+
+#[test]
+fn restore_never_overwrites_newer_data() {
+    let (p, reg, _fs) = mem_platform();
+    let run = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    reg.put(Hive::CurrentUser, run, RegValue::sz("Foo", r"C:\Foo\old.exe"));
+    reg.put(Hive::CurrentUser, r"Software\Foo", RegValue::sz("Theme", "dark"));
+    let items = [
+        leftover(LeftoverKind::Startup, Target::RegValue { hive: Hive::CurrentUser, path: run.into(), name: "Foo".into() }),
+        leftover(LeftoverKind::RegistryKey, Target::RegKey { hive: Hive::CurrentUser, path: r"Software\Foo".into() }),
+    ];
+    let rec = execute(&p, "Foo", &items, &[], false).unwrap();
+    assert!(rec.items.iter().all(|i| i.status == ItemStatus::Done));
+    // El programa se reinstala y escribe valores nuevos.
+    reg.put(Hive::CurrentUser, run, RegValue::sz("Foo", r"C:\Foo\new.exe"));
+    reg.put(Hive::CurrentUser, r"Software\Foo", RegValue::sz("Theme", "light"));
+    let rep = restore(&p, &rec.id).unwrap();
+    assert_eq!(rep.failed.len(), 1, "{rep:?}");
+    assert_eq!(reg.string(Hive::CurrentUser, run, "Foo").unwrap(), r"C:\Foo\new.exe");
+    assert_eq!(reg.string(Hive::CurrentUser, r"Software\Foo", "Theme").unwrap(), "light");
+    // Una restauración fallida no se vacía sola.
+    assert_eq!(purge_older_than(&p, 0).unwrap(), 0);
+    assert_eq!(list(&p).len(), 1);
+}

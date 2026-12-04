@@ -179,8 +179,9 @@ fn export_key(p: &Platform, hive: Hive, path: &str) -> Result<RegTree, String> {
         if *count > MAX_KEYS || depth > 64 {
             return Err("clave demasiado grande para copiarla con seguridad".into());
         }
-        let mut t = RegTree { values: p.reg.values(hive, path), subkeys: Vec::new() };
-        for s in p.reg.subkeys(hive, path) {
+        let read_err = |e: io::Error| format!("no se pudo leer {path}: {e}");
+        let mut t = RegTree { values: p.reg.try_values(hive, path).map_err(read_err)?, subkeys: Vec::new() };
+        for s in p.reg.try_subkeys(hive, path).map_err(read_err)? {
             let child = walk(p, hive, &format!(r"{path}\{s}"), count, depth + 1)?;
             t.subkeys.push((s, child));
         }
@@ -189,10 +190,13 @@ fn export_key(p: &Platform, hive: Hive, path: &str) -> Result<RegTree, String> {
     walk(p, hive, path, &mut count, 0)
 }
 
+/// Vuelve a crear la clave. Los valores que ya existan (más nuevos) no se pisan.
 fn import_key(p: &Platform, hive: Hive, path: &str, t: &RegTree) -> io::Result<()> {
     p.reg.create_key(hive, path)?;
     for v in &t.values {
-        p.reg.set_value(hive, path, v)?;
+        if p.reg.value(hive, path, &v.name).is_none() {
+            p.reg.set_value(hive, path, v)?;
+        }
     }
     for (name, child) in &t.subkeys {
         import_key(p, hive, &format!(r"{path}\{name}"), child)?;
@@ -220,8 +224,9 @@ fn is_ignorable(name: &str) -> bool {
 fn copy_tree(p: &Platform, from: &str, to: &str) -> io::Result<()> {
     let st = p.fs.stat(from).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, from.to_string()))?;
     if st.is_link {
-        // Enlaces y uniones: no se sigue lo que hay detrás.
-        return Ok(());
+        // Enlaces, uniones y archivos de la nube (OneDrive): copiarlos no es fiable. Mejor no
+        // mover nada que mover sin copia.
+        return Err(io::Error::new(io::ErrorKind::Unsupported, format!("contiene un enlace o un archivo en la nube: {from}")));
     }
     if !st.is_dir {
         return p.fs.copy_file(from, to);
@@ -284,6 +289,7 @@ fn move_path(p: &Platform, from: &str, to: &str) -> io::Result<bool> {
 struct Guard<'a> {
     p: &'a Platform,
     other_dirs: Vec<(String, String)>,
+    other_keys: Vec<(crate::names::NameKeys, String)>,
     others: &'a [Program],
 }
 
@@ -293,7 +299,9 @@ impl<'a> Guard<'a> {
             .iter()
             .flat_map(|o| scan::raw_anchor_dirs(p, o).into_iter().map(|d| (winpath::norm(&d), o.name.clone())))
             .collect();
-        Self { p, other_dirs, others }
+        let other_keys =
+            others.iter().map(|o| (crate::names::NameKeys::new(&o.name, o.publisher.as_deref()), o.name.clone())).collect();
+        Self { p, other_dirs, other_keys, others }
     }
 
     fn check(&self, t: &Target) -> Result<(), String> {
@@ -304,6 +312,9 @@ impl<'a> Guard<'a> {
                 }
                 let n = winpath::norm(path);
                 if let Some((_, name)) = self.other_dirs.iter().find(|(od, _)| winpath::within_norm(od, &n)) {
+                    return Err(format!("contiene un programa instalado: {name}"));
+                }
+                if let Some(name) = safety::contains_other_program(self.p, path, &self.other_keys) {
                     return Err(format!("contiene un programa instalado: {name}"));
                 }
                 Ok(())
@@ -684,13 +695,20 @@ fn restore_one(p: &Platform, dir: &str, e: &Entry) -> Result<Undo, String> {
             Ok(Undo::Restored { reboot: false })
         }
         (Backup::Service { stored }, Target::Service { name }) => {
+            if p.reg.key_exists(Hive::LocalMachine, &service_key(name)) && !was_failed {
+                return Err("ya existe un servicio con ese nombre".into());
+            }
             let tree = read_tree(p, &stored_abs(stored))?;
             import_key(p, Hive::LocalMachine, &service_key(name), &tree).map_err(|e| e.to_string())?;
             // Windows carga los servicios del registro al arrancar.
             Ok(Undo::Restored { reboot: true })
         }
         (Backup::Value { value }, Target::RegValue { hive, path, .. }) => {
-            p.reg.set_value(*hive, path, value).map_err(|e| e.to_string())?;
+            match p.reg.value(*hive, path, &value.name) {
+                Some(now) if now == *value => {}
+                Some(_) => return Err("ahora tiene otro valor más nuevo; no se toca".into()),
+                None => p.reg.set_value(*hive, path, value).map_err(|e| e.to_string())?,
+            }
             Ok(Undo::Restored { reboot: false })
         }
         (Backup::PathEntry { index }, Target::PathEntry { hive, path, name, entry }) => {
@@ -709,6 +727,9 @@ fn restore_one(p: &Platform, dir: &str, e: &Entry) -> Result<Undo, String> {
             let src = stored_abs(stored);
             if !p.fs.exists(&src) {
                 return Err("la copia de la tarea ya no está".into());
+            }
+            if tasks::list_tasks(p).iter().any(|t| t.name.eq_ignore_ascii_case(name)) {
+                return if was_failed { Ok(Undo::Nothing) } else { Err("ya existe una tarea con ese nombre".into()) };
             }
             p.sys.create_task_from_xml(name, &src).map_err(|e| e.to_string())?;
             Ok(Undo::Restored { reboot: false })
@@ -802,7 +823,9 @@ pub fn purge_older_than(p: &Platform, days: u32) -> Result<u64> {
     let cutoff = Utc::now() - chrono::Duration::days(i64::from(days));
     let mut total = 0;
     for r in list(p) {
-        if r.created <= cutoff {
+        // Si una restauración falló, se conserva: quizá se quiera reintentar.
+        let restore_failed = r.items.iter().any(|i| matches!(i.status, ItemStatus::RestoreFailed(_)));
+        if r.created <= cutoff && !restore_failed {
             total += delete(p, &r.id)?;
         }
     }

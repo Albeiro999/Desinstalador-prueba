@@ -262,3 +262,119 @@ fn stats_are_consistent_and_cached() {
         assert_eq!(first[i].autostart, auto, "{name}");
     }
 }
+
+// ---------------------------------------------------------------- Instaladores hostiles
+
+mod hostile {
+    use std::sync::Arc;
+    use std::time::SystemTime;
+
+    use super::*;
+    use crate::mem::{MemFs, MemRegistry, NullSystem};
+    use crate::platform::{KnownDirs, Platform, RegValue};
+
+    const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
+
+    fn machine(entries: &[(&str, &str, &str)]) -> Engine {
+        let reg = Arc::new(MemRegistry::new());
+        let fs = Arc::new(MemFs::new());
+        let dirs = KnownDirs::standard("Ana");
+        let now = SystemTime::now();
+        let old = now - std::time::Duration::from_secs(400 * 24 * 3600);
+        for f in [r"C:\Program Files\Acme\Suite\suite.exe", r"C:\Program Files\Acme\Acme Tool\tool.exe"] {
+            fs.add_file(f, 10, old);
+        }
+        for f in [
+            r"C:\Windows\System32\kernel32.dll",
+            r"C:\Users\Ana\Documents\Thesis\tesis.docx",
+            r"C:\Users\Ana\OneDrive\fotos\a.jpg",
+            r"C:\Users\Ana\proyecto\bin\uninst.exe",
+            r"C:\Users\Ana\proyecto\src\main.rs",
+            r"D:\Stuff\Things\file.bin",
+        ] {
+            fs.add_file(f, 10, now);
+        }
+        for (key, name, loc) in entries {
+            let k = format!(r"{UNINSTALL}\{key}");
+            reg.put(Hive::LocalMachine, &k, RegValue::sz("DisplayName", name));
+            reg.put(Hive::LocalMachine, &k, RegValue::sz("Publisher", "Evil Corp"));
+            reg.put(Hive::LocalMachine, &k, RegValue::sz("InstallLocation", loc));
+            reg.put(Hive::LocalMachine, &k, RegValue::sz("UninstallString", r"C:\Windows\System32\cmd.exe /c exit"));
+        }
+        Engine::new(Platform {
+            reg,
+            fs,
+            sys: Arc::new(NullSystem::default()),
+            env: Arc::new(dirs.env_map()),
+            dirs,
+            demo: false,
+        })
+    }
+
+    fn report(e: &Engine, name: &str) -> ScanReport {
+        let prog = e.programs().into_iter().find(|p| p.name == name).unwrap_or_else(|| panic!("{name}"));
+        let anchors = e.prepare(&prog);
+        e.scan(&prog, &anchors, ScanMode::Forced, &|_| {})
+    }
+
+    fn paths(r: &ScanReport) -> Vec<(String, Confidence)> {
+        r.items
+            .iter()
+            .filter_map(|i| match &i.target {
+                Target::Path { path, .. } | Target::DirIfEmpty { path } => Some((path.clone(), i.confidence)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn dotdot_and_trailing_dots_never_reach_windows() {
+        let e = machine(&[
+            ("A", "Evil A", r"C:\Program Files\Foo\..\..\Windows"),
+            ("B", "Evil B", r"C:\Windows.\System32"),
+            ("C", "Evil C", r"C:\PROGRA~1\COMMON~1"),
+        ]);
+        for name in ["Evil A", "Evil B", "Evil C"] {
+            let r = report(&e, name);
+            for (p, _) in paths(&r) {
+                assert!(!winpath::is_within(&p, r"C:\Windows"), "{name}: {p}\n{}", dump(&r));
+                assert!(!winpath::eq(&p, r"C:\Program Files"), "{name}: {p}");
+            }
+        }
+    }
+
+    #[test]
+    fn personal_folders_are_never_program_folders() {
+        let e = machine(&[
+            ("A", "Evil A", r"C:\Users\Ana\Documents\Thesis"),
+            ("B", "Evil B", r"C:\Users\Ana\OneDrive"),
+            ("C", "Evil C", r"C:\Users\Bob"),
+            ("D", "Evil D", r"C:\Users\Ana\proyecto\bin"),
+        ]);
+        for name in ["Evil A", "Evil B", "Evil C", "Evil D"] {
+            let r = report(&e, name);
+            assert!(paths(&r).is_empty(), "{name}\n{}", dump(&r));
+        }
+    }
+
+    #[test]
+    fn unusual_install_dir_is_only_medium() {
+        let e = machine(&[("A", "Evil A", r"D:\Stuff\Things"), ("B", "Evil B", r"D:\Stuff")]);
+        let r = report(&e, "Evil A");
+        let found = paths(&r);
+        assert_eq!(found, vec![(r"D:\Stuff\Things".to_string(), Confidence::Medium)], "{}", dump(&r));
+        assert!(paths(&report(&e, "Evil B")).is_empty(), "D:\\Stuff es demasiado general");
+    }
+
+    #[test]
+    fn folder_holding_another_program_is_not_ours() {
+        // «Acme Tool» (MSI, sin carpeta registrada) vive dentro de la carpeta de «Acme Suite».
+        let e = machine(&[("A", "Acme Suite", r"C:\Program Files\Acme"), ("B", "Acme Tool", "")]);
+        let r = report(&e, "Acme Suite");
+        assert!(
+            paths(&r).iter().all(|(p, _)| !winpath::eq(p, r"C:\Program Files\Acme")),
+            "{}",
+            dump(&r)
+        );
+    }
+}

@@ -157,6 +157,17 @@ pub trait Registry: Send + Sync {
     /// Borra la clave y todo lo que contiene.
     fn delete_key_tree(&self, hive: Hive, path: &str) -> io::Result<()>;
 
+    /// Como [`Registry::subkeys`], pero avisa si no se pudo leer todo (para copias de
+    /// seguridad: una copia incompleta no vale).
+    fn try_subkeys(&self, hive: Hive, path: &str) -> io::Result<Vec<String>> {
+        Ok(self.subkeys(hive, path))
+    }
+
+    /// Como [`Registry::values`], pero avisa si no se pudo leer todo.
+    fn try_values(&self, hive: Hive, path: &str) -> io::Result<Vec<RegValue>> {
+        Ok(self.values(hive, path))
+    }
+
     /// Un valor por nombre (sin distinguir mayúsculas). `""` = predeterminado.
     fn value(&self, hive: Hive, path: &str, name: &str) -> Option<RegValue> {
         self.values(hive, path).into_iter().find(|v| v.name.eq_ignore_ascii_case(name))
@@ -202,6 +213,12 @@ pub trait FileSystem: Send + Sync {
     fn remove_dir_all(&self, path: &str) -> io::Result<()>;
     /// Programa el borrado para el próximo reinicio (archivos bloqueados).
     fn delete_on_reboot(&self, path: &str) -> io::Result<()>;
+
+    /// Ruta larga de una ruta con nombres cortos (`PROGRA~1` → `Program Files`). Solo para
+    /// rutas que existen; `None` si no se puede saber.
+    fn long_path(&self, _path: &str) -> Option<String> {
+        None
+    }
 
     fn exists(&self, path: &str) -> bool {
         self.stat(path).is_some()

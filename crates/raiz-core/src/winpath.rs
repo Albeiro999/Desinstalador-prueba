@@ -34,6 +34,7 @@ pub fn clean(p: &str) -> String {
     if unc {
         out.insert(0, '\\');
     }
+    let mut out = resolve_segments(&out);
     while out.ends_with('\\') && !is_drive_root(&out) && out.len() > 2 {
         out.pop();
     }
@@ -42,6 +43,53 @@ pub fn clean(p: &str) -> String {
         out.push('\\');
     }
     out
+}
+
+/// Resuelve `.` y `..` y quita los puntos y espacios finales de cada nombre, como hace
+/// Windows (`C:\Windows.` es `C:\Windows`; `C:\A\..\Windows` también). Nunca sube por
+/// encima de la unidad o del recurso compartido.
+fn resolve_segments(s: &str) -> String {
+    let parts: Vec<&str> = s.split('\\').collect();
+    // Piezas fijas: «C:», «\\servidor\recurso» o la barra inicial.
+    let fixed = if s.starts_with("\\\\") {
+        4.min(parts.len())
+    } else if parts.first().is_some_and(|p| p.len() == 2 && p.as_bytes()[1] == b':') || s.starts_with('\\') {
+        1
+    } else {
+        0
+    };
+    let trailing = s.ends_with('\\') && parts.len() > fixed + 1;
+    let mut out: Vec<String> = parts[..fixed].iter().map(|p| p.to_string()).collect();
+    let mut depth = 0usize;
+    for seg in &parts[fixed..] {
+        match *seg {
+            "" | "." => {}
+            ".." => {
+                if depth > 0 {
+                    out.pop();
+                    depth -= 1;
+                }
+            }
+            other => {
+                let t = other.trim_end_matches(['.', ' ']);
+                if !t.is_empty() {
+                    out.push(t.to_string());
+                    depth += 1;
+                }
+            }
+        }
+    }
+    let mut r = out.join("\\");
+    if (fixed == 1 && out.len() == 1) || trailing {
+        r.push('\\');
+    }
+    r
+}
+
+/// ¿Algún nombre parece corto de MS-DOS (`PROGRA~1`)? Solo se puede saber a qué apunta
+/// preguntando al sistema de archivos.
+pub fn has_short_name(p: &str) -> bool {
+    p.split('\\').any(|seg| seg.as_bytes().windows(2).any(|w| w[0] == b'~' && w[1].is_ascii_digit()))
 }
 
 fn is_drive_root(s: &str) -> bool {
@@ -177,6 +225,19 @@ pub fn text_references(text_norm: &str, dir_norm: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolves_dots() {
+        assert_eq!(clean(r"C:\Program Files\Foo\..\..\Windows"), r"C:\Windows");
+        assert_eq!(clean(r"C:\Windows.\System32. "), r"C:\Windows\System32");
+        assert_eq!(clean(r"C:\..\..\Windows"), r"C:\Windows");
+        assert_eq!(clean(r"C:\a\.\b\"), r"C:\a\b");
+        assert_eq!(clean(r"C:\a\.."), r"C:\");
+        assert_eq!(clean(r"\\srv\share\..\..\x"), r"\\srv\share\x");
+        assert_eq!(clean(r"..\x"), "x");
+        assert!(has_short_name(r"C:\PROGRA~1\COMMON~1"));
+        assert!(!has_short_name(r"C:\Program Files\a~b"));
+    }
 
     #[test]
     fn normalizes() {

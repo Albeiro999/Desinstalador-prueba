@@ -24,7 +24,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
 use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, GetShortPathNameW, MOVEFILE_DELAY_UNTIL_REBOOT,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, GetLongPathNameW, GetShortPathNameW, MOVEFILE_DELAY_UNTIL_REBOOT,
     MoveFileExW,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
@@ -176,6 +176,17 @@ impl Registry for WinRegistry {
 
     fn key_exists(&self, hive: Hive, path: &str) -> bool {
         open_key(hive, path, KEY_READ).is_ok()
+    }
+
+    fn try_subkeys(&self, hive: Hive, path: &str) -> io::Result<Vec<String>> {
+        open_key(hive, path, KEY_READ)?.enum_keys().collect()
+    }
+
+    fn try_values(&self, hive: Hive, path: &str) -> io::Result<Vec<RegValue>> {
+        open_key(hive, path, KEY_READ)?
+            .enum_values()
+            .map(|r| r.map(|(name, v)| RegValue { name, kind: v.vtype as u32, data: v.bytes.into_owned() }))
+            .collect()
     }
 
     fn create_key(&self, hive: Hive, path: &str) -> io::Result<()> {
@@ -333,6 +344,18 @@ impl FileSystem for WinFs {
     fn delete_on_reboot(&self, path: &str) -> io::Result<()> {
         let wide = to_wide(to_path(path));
         move_file_delay(&wide)
+    }
+
+    fn long_path(&self, path: &str) -> Option<String> {
+        let w = to_wide(to_path(path));
+        let mut buf = vec![0u16; 32768];
+        // SAFETY: `w` termina en NUL; `buf` tiene la capacidad indicada.
+        let n = unsafe { GetLongPathNameW(w.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
+        if n == 0 || n >= buf.len() {
+            return None;
+        }
+        let s = from_wide(&buf[..n]);
+        Some(s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s))
     }
 
     fn dir_size(&self, path: &str) -> u64 {
@@ -1305,8 +1328,11 @@ mod tests {
     #[test]
     fn short_path_and_language() {
         let p = platform().unwrap();
-        let s = WinSystem.short_path(&p.dirs.windows);
+        let s = WinSystem.short_path(&p.dirs.program_files);
         assert!(s.is_some());
+        // Ida y vuelta: la forma corta vuelve a la larga.
+        let long = WinFs.long_path(s.as_deref().unwrap()).expect("ruta larga");
+        assert!(crate::winpath::eq(&long, &p.dirs.program_files), "{long}");
         assert!(!WinSystem.user_language().is_empty());
         let _ = WinSystem.is_elevated();
     }

@@ -31,14 +31,54 @@ fn root_dirs(d: &KnownDirs) -> Vec<&str> {
 }
 
 /// ¿Esta ruta está protegida? Protegida = no se puede borrar ni mover, bajo ningún concepto.
+/// Los nombres cortos (`C:\PROGRA~1\COMMON~1`) se traducen antes; si no se puede, protegida.
 pub fn is_protected_path(p: &Platform, path: &str) -> bool {
+    if winpath::has_short_name(path) {
+        return match p.fs.long_path(path) {
+            Some(long) if !winpath::has_short_name(&long) => is_protected_path_dirs(&p.dirs, &long),
+            _ => true,
+        };
+    }
     is_protected_path_dirs(&p.dirs, path)
+}
+
+/// Segmentos de `n` (normalizada) por debajo de la carpeta de perfiles o del perfil.
+/// `Some(["ana", "documents", ...])` si está dentro de `C:\Users`.
+fn profile_segments(d: &KnownDirs, n: &str) -> Option<Vec<String>> {
+    if !d.users.is_empty() {
+        if let Some(rest) = n.strip_prefix(&format!("{}\\", norm(&d.users))) {
+            return Some(rest.split('\\').map(str::to_string).collect());
+        }
+    }
+    // Perfil fuera de C:\Users (poco común): se le da la misma forma.
+    if !d.user_profile.is_empty() {
+        let up = norm(&d.user_profile);
+        if n == up {
+            return Some(vec![winpath::file_name(&up)]);
+        }
+        if let Some(rest) = n.strip_prefix(&format!("{up}\\")) {
+            let mut v = vec![winpath::file_name(&up)];
+            v.extend(rest.split('\\').map(str::to_string));
+            return Some(v);
+        }
+    }
+    None
 }
 
 pub fn is_protected_path_dirs(d: &KnownDirs, path: &str) -> bool {
     let n = norm(path);
     if n.is_empty() || winpath::is_root(&n) || winpath::depth(&n) < 1 || n.starts_with("\\\\") {
         return true;
+    }
+    if winpath::has_short_name(&n) {
+        return true;
+    }
+    // Perfiles: C:\Users\Quien y lo que cuelga directamente de él (Documentos, OneDrive,
+    // proyectos...) nunca se tocan enteros. Las carpetas «.algo» sí: son configuración.
+    if let Some(segs) = profile_segments(d, &n) {
+        if segs.len() <= 1 || (segs.len() == 2 && !segs[1].starts_with('.')) {
+            return true;
+        }
     }
     // Raíces conocidas y cualquier antepasado suyo (C:\Users, C:\Users\Ana\AppData...).
     for r in root_dirs(d) {
@@ -228,6 +268,14 @@ pub fn validate_anchor(p: &Platform, dir: &str, prog: &Program, other_dirs: &[(S
     if is_protected_path(p, dir) {
         return Err("protegida".into());
     }
+    // Dentro de un perfil, un programa solo vive en AppData o en una carpeta «.algo».
+    // Nunca en Documentos, Escritorio, Descargas, OneDrive o un proyecto del usuario.
+    if let Some(segs) = profile_segments(&p.dirs, &n) {
+        let ok = segs.len() >= 3 && (segs[1] == "appdata" || segs[1].starts_with('.'));
+        if !ok {
+            return Err("carpeta personal del usuario".into());
+        }
+    }
     // En otras unidades, una carpeta de primer nivel (D:\Juegos) solo vale si se llama como el programa.
     if winpath::depth(&n) < 2 {
         let keys = crate::names::NameKeys::new(&prog.name, prog.publisher.as_deref());
@@ -250,6 +298,20 @@ pub fn validate_anchor(p: &Platform, dir: &str, prog: &Program, other_dirs: &[(S
     Ok(())
 }
 
+/// ¿La carpeta tiene dentro, a primer nivel, una carpeta con el nombre exacto de otro
+/// programa instalado? (Programas MSI sin `InstallLocation` no dejan otra pista.)
+pub fn contains_other_program(p: &Platform, dir: &str, others: &[(crate::names::NameKeys, String)]) -> Option<String> {
+    for e in p.fs.list_dir(dir) {
+        if !e.is_dir {
+            continue;
+        }
+        if let Some((_, name)) = others.iter().find(|(k, _)| k.product_match(&e.name) == crate::names::NameMatch::Exact) {
+            return Some(name.clone());
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,6 +330,9 @@ mod tests {
             r"C:\Program Files\Common Files", r"C:\Program Files\Common Files\microsoft shared\ink",
             r"C:\Program Files\Windows Defender", r"C:\Users\Ana\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup",
             r"C:\ProgramData\Raiz\quarantine\x", r"C:\Users\Ana\AppData\Local\Packages", r"D:\", r"\\server\share",
+            r"C:\Program Files\Foo\..\..\Windows", r"C:\Windows.\System32", r"C:\PROGRA~1\WINDOW~1",
+            r"C:\PROGRA~1\COMMON~1", r"C:\Users\Bob", r"C:\Users\Ana\OneDrive", r"C:\Users\Ana\source",
+            r"C:\Users\Bob\Documents",
         ] {
             assert!(is_protected_path_dirs(&d, p), "debería estar protegida: {p}");
         }

@@ -38,6 +38,16 @@ Son los puntos de partida desde los que se busca:
 - **Media:** indicios que no bastan solos: carpeta creada a la vez que la instalación (±10 minutos), nombre exacto pero corto o que es solo la primera palabra (`vlc` de «VLC media player»), carpeta de un fabricante cuyo nombre es la marca (`Zoom`), acceso directo roto con el nombre del programa, o lo que arranca desde una carpeta de confianza media (hereda su confianza). No se marca por defecto; la CLI la incluye con `--medium`.
 - **Baja:** solo un parecido parcial de nombre (el nombre contiene o está contenido en el del programa). No se marca por defecto.
 - **Documentos** nunca pasa de media: ahí viven archivos del usuario.
+- **Carpeta de instalación fuera de lo normal** (por ejemplo `D:\Cosas\Programa`, fuera de Program Files, AppData o ProgramData) y sin el nombre del programa: media, no alta.
+
+## Lo que nunca se toca
+
+- Windows, Program Files y las demás carpetas del sistema, enteras o por dentro cuando son de Windows.
+- Rutas con trucos: `..`, puntos o espacios al final (`C:\Windows.`) y nombres cortos (`PROGRA~1`) se traducen antes de comprobarlas; si un nombre corto no se puede traducir, la ruta se trata como protegida.
+- Los perfiles de usuario y todo lo que cuelga directamente de ellos (Documentos, Escritorio, Descargas, OneDrive, proyectos), de cualquier usuario. Una carpeta de instalación dentro de un perfil solo vale en `AppData` o en una carpeta `.algo`.
+- Una carpeta que contiene la de otro programa instalado, o una subcarpeta con el nombre exacto de otro programa instalado.
+- Al mover a la cuarentena: si la carpeta no se puede renombrar y dentro hay enlaces o archivos de la nube, no se mueve (no habría copia completa). Si la copia del registro no se puede leer entera, la clave no se borra.
+- Al restaurar: nunca se pisan valores, servicios o tareas que se hayan vuelto a crear después.
 
 ## Qué se busca
 

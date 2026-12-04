@@ -133,17 +133,42 @@ pub fn raw_anchor_dirs(p: &Platform, prog: &Program) -> Vec<String> {
             }
         }
     }
-    // `...\Programa\bin` o `...\Programa\uninstall`: la carpeta del programa es la de arriba.
+    // Nombres cortos (`C:\PROGRA~1\Foo`): a la forma larga, o fuera si no se puede saber.
+    let mut dirs: Vec<String> = dirs
+        .into_iter()
+        .filter_map(|d| {
+            if !winpath::has_short_name(&d) {
+                return Some(d);
+            }
+            p.fs.long_path(&d).filter(|l| !winpath::has_short_name(l)).map(|l| winpath::clean(&l))
+        })
+        .collect();
+    // `...\Programa\bin` o `...\Programa\uninstall`: la carpeta del programa es la de arriba,
+    // pero solo si está donde se instalan los programas o se llama como el programa
+    // (`C:\Users\Ana\proyecto\bin` no convierte el proyecto en carpeta del programa).
     let generic_leaf = ["bin", "uninstall", "uninst", "uninstaller", "_uninstall", "x64", "x86", "program"];
+    let keys = NameKeys::new(&prog.name, prog.publisher.as_deref());
     let parents: Vec<String> = dirs
         .iter()
         .filter(|d| generic_leaf.contains(&winpath::file_name(d).to_lowercase().as_str()))
         .filter_map(|d| winpath::parent(d))
+        .filter(|par| {
+            let name = winpath::file_name(par);
+            in_install_root(p, par) || keys.product_match(&name) >= NameMatch::ExactShort || keys.vendor_match(&name)
+        })
         .collect();
     for d in parents {
         push(&mut dirs, d);
     }
     dirs
+}
+
+/// ¿Está donde Windows instala los programas (Program Files, AppData, ProgramData)?
+fn in_install_root(p: &Platform, path: &str) -> bool {
+    let d = &p.dirs;
+    [&d.program_files, &d.program_files_x86, &d.local_app_data, &d.app_data, &d.program_data]
+        .iter()
+        .any(|r| !r.is_empty() && winpath::is_strictly_within(path, r))
 }
 
 /// Carpetas de los demás programas: (ruta normalizada, nombre del programa).
@@ -187,11 +212,16 @@ pub fn prepare(p: &Platform, prog: &Program) -> Anchors {
             }
         }
     }
-    let dir_created = dirs.iter().find_map(|d| p.fs.stat(d).and_then(|e| e.created)).map(DateTime::<Utc>::from);
+    let created = dirs.iter().find_map(|d| p.fs.stat(d).and_then(|e| e.created).map(|c| (d.clone(), DateTime::<Utc>::from(c))));
+    let (dir_created_for, dir_created) = match created {
+        Some((d, c)) => (Some(d), Some(c)),
+        None => (None, None),
+    };
     Anchors {
         dirs,
         aliases,
         dir_created,
+        dir_created_for,
         msi_product_code: prog.msi_product_code.clone(),
         uninstall_key: prog.registry_key.clone(),
         store_family: prog.store.as_ref().map(|s| s.family_name.clone()),
@@ -285,18 +315,22 @@ impl<'a> Ctx<'a> {
         if raw.is_empty() {
             raw = raw_anchor_dirs(p, prog);
         }
-        let dirs = validate_with(p, prog, &raw, &other_dirs);
+        let other_keys: Vec<(NameKeys, String)> = others
+            .iter()
+            .filter(|o| o.id != prog.id)
+            .map(|o| (NameKeys::new(&o.name, o.publisher.as_deref()), o.name.clone()))
+            .collect();
+        // Una carpeta que contiene la de otro programa instalado no es «del programa».
+        let dirs: Vec<String> = validate_with(p, prog, &raw, &other_dirs)
+            .into_iter()
+            .filter(|d| safety::contains_other_program(p, d, &other_keys).is_none())
+            .collect();
         let mut dir_norms: Vec<String> = dirs.iter().map(|d| winpath::norm(d)).collect();
         for (long, short) in &anchors.aliases {
             if dirs.iter().any(|d| winpath::eq(d, long)) {
                 dir_norms.push(winpath::norm(short));
             }
         }
-        let other_keys = others
-            .iter()
-            .filter(|o| o.id != prog.id)
-            .map(|o| (NameKeys::new(&o.name, o.publisher.as_deref()), o.name.clone()))
-            .collect();
         Self {
             p,
             prog,
@@ -390,11 +424,15 @@ impl<'a> Ctx<'a> {
     // -------------------------------------------------------------- Archivos
 
     fn scan_files(&mut self) {
-        // 1. Las carpetas del programa, si siguen existiendo.
+        // 1. Las carpetas del programa, si siguen existiendo. Fuera de las ubicaciones normales
+        //    (D:\Cosas) y sin el nombre del programa, solo confianza media: puede haber de todo.
         for d in self.dirs.clone() {
             if let Some(e) = self.p.fs.stat(&d) {
                 if e.is_dir {
-                    self.add(LeftoverKind::Folder, Target::Path { path: e.path, is_dir: true }, Confidence::High, Evidence::IsInstallDir);
+                    let name = winpath::file_name(&d);
+                    let named = self.keys.product_match(&name) >= NameMatch::ExactShort || self.keys.vendor_match(&name);
+                    let conf = if in_install_root(self.p, &d) || named { Confidence::High } else { Confidence::Medium };
+                    self.add(LeftoverKind::Folder, Target::Path { path: e.path, is_dir: true }, conf, Evidence::IsInstallDir);
                 }
             }
         }
@@ -504,6 +542,15 @@ impl<'a> Ctx<'a> {
     /// Carpetas creadas a la vez que el programa (instaladores que dejan compañía).
     fn scan_time_correlated(&mut self) {
         let Some(t0) = self.anchors.dir_created else { return };
+        // La fecha solo sirve si es de una carpeta del programa que ha pasado las reglas
+        // (no de Documentos ni de una carpeta compartida).
+        let valid = match &self.anchors.dir_created_for {
+            Some(d) => self.dirs.iter().any(|x| winpath::eq(x, d)),
+            None => !self.dirs.is_empty(),
+        };
+        if !valid {
+            return;
+        }
         let d = self.p.dirs.clone();
         let roots = [
             &d.program_data, &d.app_data, &d.local_app_data, &d.local_low, &d.common_files, &d.common_files_x86,
@@ -539,6 +586,7 @@ impl<'a> Ctx<'a> {
                 }
                 if self.path_owner(&e.path).is_some()
                     || self.other_keys.iter().any(|(k, _)| k.product_match(&e.name) >= NameMatch::ExactShort || k.vendor_match(&e.name))
+                    || safety::contains_other_program(self.p, &e.path, &self.other_keys).is_some()
                 {
                     continue;
                 }
