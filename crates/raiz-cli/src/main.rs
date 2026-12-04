@@ -493,7 +493,7 @@ fn cmd_quarantine(engine: &Engine, q: Q) -> Result<()> {
                 return Ok(());
             }
             let now = Utc::now();
-            println!("{} {} {} {} Estado", pad("Id", 14), pad("Programa", 30), pad("Elementos", 9), pad("Tamaño", 9));
+            println!("{} {} {} {} Estado", pad("Id", 18), pad("Programa", 30), pad("Elementos", 9), pad("Tamaño", 9));
             for r in &records {
                 let state = if r.restored {
                     "restaurado"
@@ -504,7 +504,7 @@ fn cmd_quarantine(engine: &Engine, q: Q) -> Result<()> {
                 };
                 println!(
                     "{} {} {} {} {state} ({})",
-                    pad(&r.id, 14),
+                    pad(&r.id, 18),
                     pad(&truncate(&r.program_name, 30), 30),
                     pad(&r.items.len().to_string(), 9),
                     pad(&human_size(r.bytes), 9),
