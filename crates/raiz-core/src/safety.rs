@@ -102,10 +102,7 @@ pub fn is_protected_path_dirs(d: &KnownDirs, path: &str) -> bool {
         }
     }
     // Paquetes de Microsoft Store: los gestiona Windows.
-    if !d.local_app_data.is_empty() && n == format!("{}\\packages", norm(&d.local_app_data)) {
-        return true;
-    }
-    false
+    !d.local_app_data.is_empty() && n == format!("{}\\packages", norm(&d.local_app_data))
 }
 
 fn is_inside_start_menu(d: &KnownDirs, n: &str) -> bool {
@@ -171,14 +168,10 @@ pub fn is_protected_key(_hive: Hive, path: &str) -> bool {
                 }
             }
             // Installer\UserData\<SID>\Products\<packed>
-            if r.len() == 8
+            !(r.len() == 8
                 && r[..4] == ["microsoft", "windows", "currentversion", "installer"]
                 && r[4] == "userdata"
-                && r[6] == "products"
-            {
-                return false;
-            }
-            true
+                && r[6] == "products")
         }
         "classes" => is_protected_class_key(&rest[1..]),
         "policies" | "clients" if rest.len() < 3 => true,
