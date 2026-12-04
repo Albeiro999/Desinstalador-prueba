@@ -8,7 +8,7 @@
 
 **Raíz** es un desinstalador gratuito y de código abierto para Windows. Quita un programa y después busca y elimina todos los restos que puede **demostrar** que le pertenecen.
 
-![Pantalla principal](docs/screenshots/main.png)
+![Pantalla principal](docs/screenshots/programs.png)
 
 ### Qué hace
 
@@ -27,7 +27,7 @@
 - **Modo cazador:** arrastra un acceso directo o haz clic en una ventana para encontrar su programa.
 - **Modo demo** para probar sin riesgo.
 
-![Revisión de restos](docs/screenshots/review.png)
+![Revisión de restos](docs/screenshots/wizard.png)
 
 ### Descarga
 
@@ -121,7 +121,7 @@ Detalles en [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 
 **Raíz** is a free, open-source uninstaller for Windows. It removes a program and then every leftover it can **prove** belongs to it.
 
-![Main window](docs/screenshots/main.png)
+![Main window](docs/screenshots/programs-light-en.png)
 
 ### What it does
 
@@ -140,7 +140,7 @@ Detalles en [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
 - **Hunter mode:** drag a shortcut or click a window to find its program.
 - **Demo mode** to try it risk-free.
 
-![Review](docs/screenshots/review.png)
+![Review](docs/screenshots/wizard.png)
 
 ### Download
 

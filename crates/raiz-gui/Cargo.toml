@@ -4,6 +4,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
+description = "Interfaz gráfica de Raíz."
+build = "build.rs"
 
 [[bin]]
 name = "raiz"
@@ -12,3 +14,19 @@ path = "src/main.rs"
 [dependencies]
 raiz-core.workspace = true
 anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+egui = { version = "0.38", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_System_Threading"] }
+eframe = { version = "0.38", default-features = false, features = ["wgpu_no_default_features", "default_fonts"] }
+wgpu = { version = "30", default-features = false, features = ["dx12", "wgsl", "std", "parking_lot"] }
+
+[target.'cfg(not(windows))'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+
+[build-dependencies]
+embed-resource = "3"

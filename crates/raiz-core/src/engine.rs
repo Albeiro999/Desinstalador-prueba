@@ -1,7 +1,9 @@
 //! Fachada del motor: la única API que usan la interfaz y la CLI.
 
+use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 
@@ -18,15 +20,59 @@ pub struct ExecuteOptions {
     pub permanent: bool,
 }
 
+/// Cuánto vale lo calculado sobre el equipo (carpetas de programas, arranque automático).
+const CACHE_TTL: Duration = Duration::from_secs(30);
+
+/// Cálculos caros que comparten todas las llamadas a [`Engine::stats`].
+#[derive(Default)]
+struct Cache {
+    at: Option<Instant>,
+    /// Carpetas (sin validar) de cada programa, por id.
+    dirs: HashMap<String, Vec<String>>,
+    autostart: Option<Arc<Vec<String>>>,
+}
+
 /// Motor de Raíz. Barato de clonar: compártelo entre hilos.
 #[derive(Clone)]
 pub struct Engine {
     pub p: Platform,
+    cache: Arc<Mutex<Cache>>,
 }
 
 impl Engine {
     pub fn new(p: Platform) -> Self {
-        Self { p }
+        Self { p, cache: Arc::default() }
+    }
+
+    /// Olvida lo calculado (después de desinstalar o restaurar).
+    pub fn invalidate(&self) {
+        *self.cache.lock().unwrap() = Cache::default();
+    }
+
+    fn with_cache<T>(&self, f: impl FnOnce(&mut Cache) -> T) -> T {
+        let mut c = self.cache.lock().unwrap();
+        if c.at.is_none_or(|t| t.elapsed() > CACHE_TTL) {
+            *c = Cache { at: Some(Instant::now()), ..Cache::default() };
+        }
+        f(&mut c)
+    }
+
+    fn raw_dirs(&self, prog: &Program) -> Vec<String> {
+        if let Some(d) = self.with_cache(|c| c.dirs.get(&prog.id).cloned()) {
+            return d;
+        }
+        let d = scan::raw_anchor_dirs(&self.p, prog);
+        self.with_cache(|c| c.dirs.insert(prog.id.clone(), d.clone()));
+        d
+    }
+
+    fn autostart_texts(&self) -> Arc<Vec<String>> {
+        if let Some(a) = self.with_cache(|c| c.autostart.clone()) {
+            return a;
+        }
+        let a = Arc::new(scan::autostart_texts(&self.p));
+        self.with_cache(|c| c.autostart = Some(a.clone()));
+        a
     }
 
     /// Motor sobre el equipo real (solo Windows).
@@ -66,12 +112,18 @@ impl Engine {
 
     /// Carpetas del programa que se pueden usar como referencia (validadas).
     fn program_dirs(&self, prog: &Program, all: &[Program]) -> Vec<String> {
-        let anchors = scan::raw_anchor_dirs(&self.p, prog);
-        scan::validate_anchor_dirs(&self.p, prog, &anchors, all)
+        let anchors = self.raw_dirs(prog);
+        let others: Vec<(String, String)> = all
+            .iter()
+            .filter(|o| o.id != prog.id)
+            .flat_map(|o| self.raw_dirs(o).into_iter().map(|d| (winpath::norm(&d), o.name.clone())))
+            .collect();
+        scan::validate_with(&self.p, prog, &anchors, &others)
     }
 
     /// Tamaño, uso, procesos y arranque automático de un programa. Puede tardar (calcula
-    /// el tamaño de la carpeta): llamar en segundo plano.
+    /// el tamaño de la carpeta): llamar en segundo plano. Las carpetas de los programas y lo
+    /// que arranca con Windows se calculan una vez y se reutilizan unos segundos.
     pub fn stats(&self, prog: &Program, all: &[Program], procs: &[ProcessInfo], usage: &UsageIndex) -> ProgramStats {
         let dirs = self.program_dirs(prog, all);
         let mut stats = ProgramStats::default();
@@ -94,7 +146,7 @@ impl Engine {
         if stats.running_processes > 0 {
             stats.last_used = Some(chrono::Utc::now());
         }
-        stats.autostart = scan::has_autostart(&self.p, &dirs);
+        stats.autostart = !dirs.is_empty() && scan::references_any(&self.autostart_texts(), &dirs);
         stats
     }
 
@@ -158,12 +210,15 @@ impl Engine {
     pub fn run_uninstaller(&self, prog: &Program, silent: bool, cancel: &AtomicBool) -> Result<UninstallOutcome> {
         if let Some(store) = &prog.store {
             self.p.sys.remove_store_app(&store.full_name)?;
+            self.invalidate();
             return Ok(UninstallOutcome::Finished { exit_code: Some(0) });
         }
         let Some(cmd) = self.uninstall_command(prog, silent) else {
             return Ok(UninstallOutcome::NoUninstaller);
         };
-        match self.p.sys.run_and_wait(&cmd.exe, &cmd.command_line, cancel) {
+        let result = self.p.sys.run_and_wait(&cmd.exe, &cmd.command_line, cancel);
+        self.invalidate();
+        match result {
             Ok(code) => Ok(UninstallOutcome::Finished { exit_code: code }),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Ok(UninstallOutcome::Cancelled),
             Err(e) => Err(e.into()),
@@ -181,6 +236,7 @@ impl Engine {
         let selected: Vec<Leftover> = report.items.iter().filter(|i| i.selected).cloned().collect();
         let others: Vec<Program> = self.programs().into_iter().filter(|o| o.id != prog.id).collect();
         let record = quarantine::execute(&self.p, &prog.name, &selected, &others, opts.permanent)?;
+        self.invalidate();
         self.p.sys.notify_changes();
         Ok(record)
     }
@@ -193,6 +249,7 @@ impl Engine {
 
     pub fn restore(&self, record_id: &str) -> Result<RestoreReport> {
         let r = quarantine::restore(&self.p, record_id)?;
+        self.invalidate();
         self.p.sys.notify_changes();
         Ok(r)
     }

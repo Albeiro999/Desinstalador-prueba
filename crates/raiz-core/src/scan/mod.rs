@@ -154,7 +154,8 @@ pub fn other_program_dirs(p: &Platform, prog: &Program, all: &[Program]) -> Vec<
         .collect()
 }
 
-fn validate_with(p: &Platform, prog: &Program, dirs: &[String], others: &[(String, String)]) -> Vec<String> {
+/// Como [`validate_anchor_dirs`], con las carpetas de los demás ya calculadas.
+pub fn validate_with(p: &Platform, prog: &Program, dirs: &[String], others: &[(String, String)]) -> Vec<String> {
     let mut ok: Vec<String> =
         dirs.iter().filter(|d| safety::validate_anchor(p, d, prog, others).is_ok()).cloned().collect();
     // Quédate con las más externas.

@@ -236,3 +236,29 @@ fn print_reports() {
         println!("== {} ({} elementos, {} excluidos)\n{}", prog.name, r.items.len(), r.excluded.len(), dump(&r));
     }
 }
+
+#[test]
+fn stats_are_consistent_and_cached() {
+    let e = engine();
+    let all = e.programs();
+    let procs = e.processes();
+    let usage = e.usage_index();
+    let ff = all.iter().find(|p| p.name.starts_with("Mozilla Firefox")).unwrap();
+    let t = std::time::Instant::now();
+    let first: Vec<ProgramStats> = all.iter().map(|p| e.stats(p, &all, &procs, &usage)).collect();
+    let cold = t.elapsed();
+    let t = std::time::Instant::now();
+    let second: Vec<ProgramStats> = all.iter().map(|p| e.stats(p, &all, &procs, &usage)).collect();
+    assert!(t.elapsed() <= cold * 2 + std::time::Duration::from_millis(50));
+    for (a, b) in first.iter().zip(&second) {
+        assert_eq!(a.size_bytes, b.size_bytes);
+        assert_eq!(a.autostart, b.autostart);
+    }
+    let i = all.iter().position(|p| p.id == ff.id).unwrap();
+    assert!(first[i].size_bytes.unwrap_or(0) > 100 << 20, "{:?}", first[i]);
+    // Discord y Spotify arrancan con Windows; 7-Zip no.
+    for (name, auto) in [("Discord", true), ("Spotify", true), ("7-Zip", false)] {
+        let i = all.iter().position(|p| p.name.starts_with(name)).unwrap();
+        assert_eq!(first[i].autostart, auto, "{name}");
+    }
+}
