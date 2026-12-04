@@ -239,7 +239,7 @@ pub fn has_autostart(p: &Platform, dirs: &[String]) -> bool {
 }
 
 /// Ruta del ejecutable de un servicio: expande variables, quita `\??\` y resuelve `system32\...`.
-fn service_image(p: &Platform, image: &str) -> String {
+pub(crate) fn service_image(p: &Platform, image: &str) -> String {
     let mut s = p.expand(image).trim().to_string();
     if let Some(rest) = s.strip_prefix(r"\??\") {
         s = rest.to_string();

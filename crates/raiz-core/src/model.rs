@@ -36,22 +36,24 @@ impl RegKeyRef {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ProgramSource {
     /// Programa clásico (Win32 / MSI) registrado en una clave `Uninstall`.
+    #[default]
     Registry,
     /// Aplicación de Microsoft Store (MSIX / AppX).
     Store,
 }
 
 /// Tecnología con la que se creó el instalador. Determina los parámetros silenciosos.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum InstallerKind {
     Msi,
     Inno,
     Nsis,
     Squirrel,
     InstallShield,
+    #[default]
     Unknown,
 }
 
@@ -62,7 +64,7 @@ pub struct StoreInfo {
 }
 
 /// Un programa instalado.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Program {
     /// Identificador estable: `reg:HKLM64:<clave>`, `reg:HKLM32:<clave>`, `reg:HKCU:<clave>` o `store:<PackageFullName>`.
     pub id: String,

@@ -33,7 +33,7 @@ fn forced_scan(e: &Engine, name: &str) -> ScanReport {
     e.scan(&prog, &anchors, ScanMode::Forced, &|_| {})
 }
 
-fn item<'a>(r: &'a ScanReport, pred: impl Fn(&Target) -> bool) -> Option<&'a Leftover> {
+fn item(r: &ScanReport, pred: impl Fn(&Target) -> bool) -> Option<&Leftover> {
     r.items.iter().find(|i| pred(&i.target))
 }
 

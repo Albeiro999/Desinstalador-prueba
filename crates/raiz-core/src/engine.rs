@@ -208,7 +208,7 @@ impl Engine {
     }
 
     pub fn quarantine_bytes(&self) -> u64 {
-        self.records().iter().filter(|r| !r.restored).map(|r| r.bytes).sum()
+        self.records().iter().filter(|r| !r.restored && !r.permanent).map(|r| r.bytes).sum()
     }
 
     // ------------------------------------------------------------ Modo cazador

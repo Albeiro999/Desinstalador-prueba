@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests
+        run: cargo test -p raiz-core -p raiz-cli
+      - name: Clippy
+        run: cargo clippy -p raiz-core -p raiz-cli -- -D warnings
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Tests
+        run: cargo test --workspace
+      - name: Build release
+        run: cargo build --release -p raiz-gui -p raiz-cli
+      - uses: actions/upload-artifact@v4
+        with:
+          name: raiz-windows-x64
+          path: |
+            target/release/raiz.exe
+            target/release/raiz-cli.exe
+          if-no-files-found: error
