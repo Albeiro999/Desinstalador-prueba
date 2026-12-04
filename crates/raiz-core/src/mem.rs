@@ -444,9 +444,13 @@ impl System for NullSystem {
         self.log(format!("kill {pid}"));
         Ok(())
     }
-    fn run_and_wait(&self, exe: &str, command_line: &str, _cancel: &AtomicBool) -> io::Result<Option<i32>> {
+    fn run_and_wait(&self, exe: &str, command_line: &str, _ctx: &crate::wait::WaitCtx) -> io::Result<Option<i32>> {
         self.log(format!("run {exe} | {command_line}"));
         Ok(Some(0))
+    }
+    fn open_url(&self, url: &str) -> io::Result<()> {
+        self.log(format!("open {url}"));
+        Ok(())
     }
     fn stop_and_delete_service(&self, name: &str) -> io::Result<()> {
         self.log(format!("service-delete {name}"));

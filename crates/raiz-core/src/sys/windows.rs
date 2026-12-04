@@ -33,7 +33,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-    JobObjectBasicAccountingInformation, QueryInformationJobObject,
+    JobObjectBasicAccountingInformation, JobObjectBasicProcessIdList, QueryInformationJobObject,
 };
 use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::Services::{
@@ -42,7 +42,7 @@ use windows_sys::Win32::System::Services::{
     SERVICE_STOPPED,
 };
 use windows_sys::Win32::System::Threading::{
-    CREATE_SUSPENDED, CreateProcessW, GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
+    CREATE_SUSPENDED, CreateProcessW, GetCurrentProcess, GetExitCodeProcess, GetProcessId, OpenProcess, OpenProcessToken,
     PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, QueryFullProcessImageNameW,
     ResumeThread, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
 };
@@ -65,6 +65,8 @@ use winreg::enums::*;
 
 use crate::model::{Hive, IconImage, ProcessInfo, StoreApp};
 use crate::platform::{FileSystem, FsEntry, KnownDirs, Platform, RegValue, Registry, System};
+use crate::wait::{self, Running, UninstallWait, WaitCtx, WaitKind};
+use crate::winpath;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -464,6 +466,54 @@ fn job_active_processes(job: HANDLE) -> Option<u32> {
         );
         if ok != 0 { Some(info.ActiveProcesses) } else { None }
     }
+}
+
+/// Lista de procesos de un job (cabecera + ids), con el mismo diseño que
+/// `JOBOBJECT_BASIC_PROCESS_ID_LIST` y sitio para 512 procesos.
+#[repr(C)]
+struct JobPidList {
+    assigned: u32,
+    listed: u32,
+    ids: [usize; 512],
+}
+
+/// Procesos activos del job.
+fn job_pids(job: HANDLE) -> Option<Vec<u32>> {
+    // SAFETY: estructura de salida del tamaño indicado, con el diseño que espera Windows.
+    unsafe {
+        let mut list: Box<JobPidList> = Box::new(std::mem::zeroed());
+        let ok = QueryInformationJobObject(
+            job,
+            JobObjectBasicProcessIdList,
+            (&mut *list as *mut JobPidList).cast(),
+            std::mem::size_of::<JobPidList>() as u32,
+            std::ptr::null_mut(),
+        );
+        if ok == 0 {
+            return None;
+        }
+        let n = (list.listed as usize).min(list.ids.len());
+        Some(list.ids[..n].iter().map(|&id| id as u32).collect())
+    }
+}
+
+/// Procesos del job (sin contar el principal) que son parte de la desinstalación. Los ajenos
+/// (navegador, lanzadores, el Explorador) no cuentan: pueden quedarse abiertos para siempre.
+fn job_helpers(job: HANDLE, main_pid: u32, own: &[String], temp: &[String], system: &[String], buf: &mut [u16]) -> u32 {
+    let Some(pids) = job_pids(job) else {
+        // Sin la lista, se cuentan todos (lo prudente es seguir esperando).
+        return job_active_processes(job).unwrap_or(0).saturating_sub(1);
+    };
+    pids.into_iter()
+        .filter(|&pid| pid != main_pid)
+        .filter(|&pid| {
+            match open_process(PROCESS_QUERY_LIMITED_INFORMATION, pid).and_then(|h| process_exe(&h, buf)) {
+                Some(exe) => wait::is_helper(&exe, own, temp, system),
+                // No se pudo mirar (p. ej. acaba de cerrarse): cuenta, y se vuelve a mirar enseguida.
+                None => true,
+            }
+        })
+        .count() as u32
 }
 
 /// Lanza un proceso suspendido. Devuelve (proceso, hilo principal).
@@ -878,7 +928,7 @@ impl System for WinSystem {
         if unsafe { TerminateProcess(h.0, 1) } == 0 { Err(last_error()) } else { Ok(()) }
     }
 
-    fn run_and_wait(&self, exe: &str, command_line: &str, cancel: &AtomicBool) -> io::Result<Option<i32>> {
+    fn run_and_wait(&self, exe: &str, command_line: &str, ctx: &WaitCtx) -> io::Result<Option<i32>> {
         // SAFETY: crea un job sin nombre ni atributos de seguridad.
         let job = Handle::new(unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) });
         let (process, thread) = create_suspended(exe, command_line)?;
@@ -886,23 +936,59 @@ impl System for WinSystem {
         let in_job = job.as_ref().map(|j| assign_to_job(j, &process)).unwrap_or(false);
         resume_thread(&thread)?;
         drop(thread);
+        // SAFETY: handle de proceso válido.
+        let main_pid = unsafe { GetProcessId(process.0) };
+        let dirs = known_dirs();
+        let temp = [dirs.temp.clone(), format!(r"{}\Temp", dirs.windows), format!(r"{}\SystemTemp", dirs.windows)];
+        let system = [dirs.system32.clone(), format!(r"{}\SysWOW64", dirs.windows)];
+        let mut own = ctx.own_dirs.to_vec();
+        // La carpeta del desinstalador también, salvo que sea una carpeta general
+        // («C:\Program Files»): entonces todo lo instalado contaría como suyo.
+        let general = [
+            &dirs.program_files, &dirs.program_files_x86, &dirs.common_files, &dirs.common_files_x86,
+            &dirs.program_data, &dirs.windows, &dirs.users, &dirs.user_profile, &dirs.app_data, &dirs.local_app_data,
+        ];
+        own.extend(winpath::parent(exe).filter(|d| !winpath::is_root(d) && !general.iter().any(|g| winpath::eq(d, g))));
+        let mut buf = vec![0u16; 32_768];
+        let mut policy = UninstallWait::new(WaitKind::Process, Instant::now());
+        let mut gone = wait::Gone::No;
+        let mut checked: Option<Instant> = None;
         loop {
-            if cancel.load(Ordering::Relaxed) {
+            if ctx.cancel.load(Ordering::Relaxed) {
                 return Err(io::Error::from(io::ErrorKind::Interrupted));
             }
-            let main_done = wait_object(&process, 200);
-            if main_done {
-                let active = match (&job, in_job) {
-                    (Some(j), true) => job_active_processes(j.0).unwrap_or(0),
-                    _ => 0,
-                };
-                if active == 0 {
-                    break;
-                }
+            let main = !wait_object(&process, 200);
+            let helpers = match (&job, in_job) {
+                (Some(j), true) => job_helpers(j.0, main_pid, &own, &temp, &system, &mut buf),
+                _ => 0,
+            };
+            let now = Instant::now();
+            // El registro y las carpetas se miran como mucho una vez por segundo.
+            if checked.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(1)) {
+                gone = (ctx.gone)();
+                checked = Some(now);
+            }
+            if policy.tick(now, gone, Some(Running { main, helpers })).is_some() {
+                break;
+            }
+            if !main {
                 std::thread::sleep(Duration::from_millis(200));
             }
         }
-        Ok(Some(exit_code(&process)? as i32))
+        if wait_object(&process, 0) { Ok(Some(exit_code(&process)? as i32)) } else { Ok(None) }
+    }
+
+    fn open_url(&self, url: &str) -> io::Result<()> {
+        let Some(url) = wait::launcher_url(url) else {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("dirección no válida: {url}")));
+        };
+        // Se la pasa el Explorador que ya está abierto (sin permisos de administrador): así el
+        // lanzador no arranca como administrador. Este explorer.exe entrega la orden y se cierra.
+        let explorer = format!(r"{}\explorer.exe", known_dirs().windows);
+        let (process, thread) = create_suspended(&explorer, &format!("\"{explorer}\" \"{url}\""))?;
+        resume_thread(&thread)?;
+        drop((process, thread));
+        Ok(())
     }
 
     fn stop_and_delete_service(&self, name: &str) -> io::Result<()> {
@@ -1313,15 +1399,68 @@ mod tests {
     fn run_and_wait_exit_code() {
         let cmd = format!(r"{}\cmd.exe", known_dirs().system32);
         let cancel = AtomicBool::new(false);
-        let r = WinSystem.run_and_wait(&cmd, &format!("\"{cmd}\" /c exit 3"), &cancel).unwrap();
+        let r = WinSystem.run_and_wait(&cmd, &format!("\"{cmd}\" /c exit 3"), &WaitCtx::plain(&cancel)).unwrap();
         assert_eq!(r, Some(3));
+    }
+
+    /// Copia cmd.exe en `dir` como `name` y lo deja dando vueltas en segundo plano desde un
+    /// «desinstalador» (otro cmd). Devuelve lo que tardó `run_and_wait` y si la copia seguía viva.
+    fn run_with_child(dir: &str, name: &str, loops: u64) -> (io::Result<Option<i32>>, Duration, bool) {
+        let cmd = format!(r"{}\cmd.exe", known_dirs().system32);
+        std::fs::create_dir_all(dir).unwrap();
+        let child = format!(r"{dir}\{name}");
+        std::fs::copy(&cmd, &child).unwrap();
+        let line = format!(r#""{cmd}" /c start "" /b "{child}" /c "for /l %i in (1,1,{loops}) do @rem""#);
+        let cancel = AtomicBool::new(false);
+        let t0 = Instant::now();
+        let r = WinSystem.run_and_wait(&cmd, &line, &WaitCtx::plain(&cancel));
+        let took = t0.elapsed();
+        let mut alive = false;
+        for (pid, exe) in snapshot_processes() {
+            if exe.eq_ignore_ascii_case(name) {
+                alive = true;
+                if let Some(h) = open_process(PROCESS_TERMINATE, pid) {
+                    // SAFETY: handle con permiso PROCESS_TERMINATE.
+                    unsafe { TerminateProcess(h.0, 0) };
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        let _ = std::fs::remove_dir_all(dir);
+        (r, took, alive)
+    }
+
+    #[test]
+    fn does_not_wait_for_foreign_programs() {
+        // Como Steam o el navegador: el desinstalador lo deja abierto y no es parte de él.
+        let dir = format!(r"{}\RaizPruebaAjeno", known_dirs().system_drive.trim_end_matches('\\'));
+        let (r, took, alive) = run_with_child(&dir, "ajeno.exe", 500_000_000);
+        assert_eq!(r.unwrap(), Some(0));
+        assert!(alive, "el programa ajeno debía seguir abierto");
+        assert!(took < Duration::from_secs(15), "esperó al programa ajeno: {took:?}");
+    }
+
+    #[test]
+    fn waits_for_helpers_in_temp() {
+        // Como NSIS o Inno: el desinstalador de verdad es una copia en la carpeta temporal.
+        let dir = format!(r"{}\RaizPruebaAyudante", known_dirs().temp);
+        let (r, took, alive) = run_with_child(&dir, "ayudante.exe", 1_000_000);
+        assert_eq!(r.unwrap(), Some(0));
+        assert!(!alive, "debía esperar a que terminara el ayudante ({took:?})");
+        eprintln!("esperó al ayudante {took:?}");
+    }
+
+    #[test]
+    fn open_url_rejects_non_launcher_addresses() {
+        assert_eq!(WinSystem.open_url("https://example.com").unwrap_err().kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(WinSystem.open_url(r"C:\Windows\notepad.exe").unwrap_err().kind(), io::ErrorKind::InvalidInput);
     }
 
     #[test]
     fn run_and_wait_cancel() {
         let cmd = format!(r"{}\cmd.exe", known_dirs().system32);
         let cancel = AtomicBool::new(true);
-        let err = WinSystem.run_and_wait(&cmd, &format!("\"{cmd}\" /c exit 0"), &cancel).unwrap_err();
+        let err = WinSystem.run_and_wait(&cmd, &format!("\"{cmd}\" /c exit 0"), &WaitCtx::plain(&cancel)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Interrupted);
     }
 

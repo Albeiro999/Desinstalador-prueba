@@ -211,7 +211,8 @@ mod tests {
     impl System for StoreSys {
         fn processes(&self) -> Vec<ProcessInfo> { self.inner.processes() }
         fn kill_process(&self, pid: u32) -> io::Result<()> { self.inner.kill_process(pid) }
-        fn run_and_wait(&self, e: &str, c: &str, x: &AtomicBool) -> io::Result<Option<i32>> { self.inner.run_and_wait(e, c, x) }
+        fn run_and_wait(&self, e: &str, c: &str, x: &crate::wait::WaitCtx) -> io::Result<Option<i32>> { self.inner.run_and_wait(e, c, x) }
+        fn open_url(&self, u: &str) -> io::Result<()> { self.inner.open_url(u) }
         fn stop_and_delete_service(&self, n: &str) -> io::Result<()> { self.inner.stop_and_delete_service(n) }
         fn delete_task(&self, n: &str) -> io::Result<()> { self.inner.delete_task(n) }
         fn create_task_from_xml(&self, n: &str, x: &str) -> io::Result<()> { self.inner.create_task_from_xml(n, x) }

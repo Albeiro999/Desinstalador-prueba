@@ -361,6 +361,13 @@ pub struct UninstallCommand {
     pub command_line: String,
     /// Se añadieron parámetros silenciosos.
     pub silent: bool,
+    /// Desinstalación mediante un lanzador (`steam://uninstall/730`): no hay desinstalador
+    /// propio, se le pide al lanzador y el usuario confirma en su ventana.
+    #[serde(default)]
+    pub url: Option<String>,
+    /// Nombre del lanzador para avisar al usuario («Steam»).
+    #[serde(default)]
+    pub launcher: Option<String>,
 }
 
 /// Resultado de ejecutar el desinstalador oficial.

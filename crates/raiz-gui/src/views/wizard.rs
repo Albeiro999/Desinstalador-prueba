@@ -40,6 +40,8 @@ pub struct Wizard {
     pub blockers: Vec<ProcessInfo>,
     pub can_silent: bool,
     pub silent: bool,
+    /// Lanzador que hace la desinstalación (Steam...), si lo hay.
+    pub launcher: Option<String>,
     pub restore_point: bool,
     pub cancel: Arc<AtomicBool>,
     pub note: Option<WizNote>,
@@ -66,6 +68,7 @@ impl Wizard {
             blockers: Vec::new(),
             can_silent: false,
             silent: false,
+            launcher: None,
             restore_point: settings.restore_point,
             cancel: Arc::new(AtomicBool::new(false)),
             note: None,
@@ -132,10 +135,11 @@ impl RaizApp {
         let mut toast: Option<(ToastKind, String)> = None;
         let mut reload_records = false;
         match msg {
-            WizMsg::Prepared { anchors, blockers, can_silent } => {
+            WizMsg::Prepared { anchors, blockers, can_silent, launcher } => {
                 wz.anchors = Some(anchors);
                 wz.blockers = blockers;
                 wz.can_silent = can_silent;
+                wz.launcher = launcher;
             }
             WizMsg::Blockers { list, error } => {
                 wz.blockers = list;
@@ -447,7 +451,16 @@ fn uninstall_step(ui: &mut Ui, p: &Palette, lang: Lang, wz: &mut Wizard, act: &m
             ui.add_space(18.0);
             ui.add(egui::Label::new(RichText::new(tf(lang, Key::Waiting, &[&widgets::truncate_chars(&wz.prog.name, 200)])).size(20.0).color(p.text)).wrap());
             ui.add_space(4.0);
-            ui.label(RichText::new(t(lang, Key::WaitingSub)).color(p.dim));
+            match &wz.launcher {
+                // Steam y compañía: la confirmación está en su ventana, no en un desinstalador.
+                Some(name) => {
+                    let hint = tf(lang, Key::LauncherHint, &[&widgets::truncate_chars(name, 60)]);
+                    ui.add(egui::Label::new(RichText::new(hint).color(p.warn)).wrap());
+                }
+                None => {
+                    ui.label(RichText::new(t(lang, Key::WaitingSub)).color(p.dim));
+                }
+            }
             ui.add_space(22.0);
             if widgets::button_sized(ui, t(lang, Key::AlreadyDone), BtnStyle::secondary(p), true, 180.0).clicked() {
                 *act = Act::Skip;

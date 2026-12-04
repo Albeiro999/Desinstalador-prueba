@@ -51,7 +51,8 @@ pub enum WizNote {
 }
 
 pub enum WizMsg {
-    Prepared { anchors: Anchors, blockers: Vec<ProcessInfo>, can_silent: bool },
+    /// `launcher`: lanzador que hace la desinstalación (Steam...), si lo hay.
+    Prepared { anchors: Anchors, blockers: Vec<ProcessInfo>, can_silent: bool, launcher: Option<String> },
     Blockers { list: Vec<ProcessInfo>, error: Option<String> },
     RestorePointFailed(String),
     Note(WizNote),
@@ -68,6 +69,8 @@ pub enum WizMsg {
 pub enum BatchStatus {
     Pending,
     Uninstalling,
+    /// Esperando a que el usuario confirme en el lanzador (Steam...).
+    Launcher(String),
     Scanning,
     Removing,
     Done { count: usize, bytes: u64 },
@@ -238,15 +241,16 @@ pub fn wiz_prepare(engine: Engine, tx: Tx, wid: u64, prog: Program, then_force: 
             let anchors = engine.prepare(&prog);
             let blockers = engine.blocking_processes(&anchors);
             let can_silent = engine.can_uninstall_silently(&prog);
+            let launcher = engine.launcher_of(&prog, false);
             prepared.store(true, Ordering::SeqCst);
-            tx.send(Msg::Wiz(wid, WizMsg::Prepared { anchors: anchors.clone(), blockers, can_silent }));
+            tx.send(Msg::Wiz(wid, WizMsg::Prepared { anchors: anchors.clone(), blockers, can_silent, launcher }));
             if then_force {
                 wiz_scan_inner(&engine, &tx, wid, &prog, &anchors, ScanMode::Forced);
             }
         },
         move |e| {
             if !prepared2.load(Ordering::SeqCst) {
-                tx2.send(Msg::Wiz(wid, WizMsg::Prepared { anchors: Anchors::default(), blockers: Vec::new(), can_silent: false }));
+                tx2.send(Msg::Wiz(wid, WizMsg::Prepared { anchors: Anchors::default(), blockers: Vec::new(), can_silent: false, launcher: None }));
             }
             if then_force {
                 tx2.send(Msg::Wiz(wid, WizMsg::Note(WizNote::UninstallFailed(e))));
@@ -360,8 +364,12 @@ pub fn wiz_empty(engine: Engine, tx: Tx, wid: u64, record_id: String) {
 
 /// Procesa un programa del lote y anota cada fase con `set`.
 fn batch_one(engine: &Engine, prog: &Program, cancel: &AtomicBool, set: &dyn Fn(BatchStatus)) {
-    set(BatchStatus::Uninstalling);
     let silent = engine.can_uninstall_silently(prog);
+    // Steam y compañía piden confirmación en su propia ventana: se avisa.
+    set(match engine.launcher_of(prog, silent) {
+        Some(name) => BatchStatus::Launcher(name),
+        None => BatchStatus::Uninstalling,
+    });
     let anchors = engine.prepare(prog);
     match engine.run_uninstaller(prog, silent, cancel) {
         Err(e) => return set(BatchStatus::Error(e.to_string())),

@@ -101,6 +101,7 @@ fn batch_row(ui: &mut Ui, p: &Palette, lang: Lang, prog: &Program, status: &Batc
     let (text, color, busy): (String, Color32, bool) = match status {
         BatchStatus::Pending => (t(lang, Key::BatchPending).into(), p.dim, false),
         BatchStatus::Uninstalling => (t(lang, Key::BatchUninstalling).into(), p.accent, true),
+        BatchStatus::Launcher(name) => (tf(lang, Key::BatchLauncher, &[&widgets::truncate_chars(name, 60)]), p.warn, true),
         BatchStatus::Scanning => (t(lang, Key::BatchScanning).into(), p.accent, true),
         BatchStatus::Removing => (t(lang, Key::BatchRemoving).into(), p.accent, true),
         BatchStatus::Done { count, bytes } => (tf(lang, Key::BatchDone, &[count, &fmt_size(lang, *bytes)]), p.accent, false),

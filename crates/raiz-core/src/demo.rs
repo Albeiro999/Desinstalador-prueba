@@ -1410,15 +1410,23 @@ impl System for DemoSystem {
         Ok(())
     }
 
-    fn run_and_wait(&self, exe: &str, command_line: &str, cancel: &AtomicBool) -> io::Result<Option<i32>> {
+    fn run_and_wait(&self, exe: &str, command_line: &str, ctx: &crate::wait::WaitCtx) -> io::Result<Option<i32>> {
         let Some(official) = self.identify(exe, command_line) else {
             return Ok(Some(1));
         };
-        if !self.wait(cancel, 1500) {
+        if !self.wait(ctx.cancel, 1500) {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelado"));
         }
         self.apply(official);
         Ok(Some(0))
+    }
+
+    fn open_url(&self, url: &str) -> io::Result<()> {
+        // El «lanzador» simulado desinstala en cuanto el usuario confirma (aquí, al momento).
+        if let Some(official) = self.identify("", url) {
+            self.apply(official);
+        }
+        Ok(())
     }
 
     fn stop_and_delete_service(&self, name: &str) -> io::Result<()> {
@@ -1627,7 +1635,7 @@ mod tests {
         let p = demo_platform();
         let cancel = AtomicBool::new(false);
         let helper = format!(r"{FF_DIR}\uninstall\helper.exe");
-        let code = p.sys.run_and_wait(&helper, &format!(r#""{helper}" /S"#), &cancel).unwrap();
+        let code = p.sys.run_and_wait(&helper, &format!(r#""{helper}" /S"#), &crate::wait::WaitCtx::plain(&cancel)).unwrap();
         assert_eq!(code, Some(0));
         assert!(!p.fs.exists(FF_DIR));
         assert!(!p.reg.key_exists(LM, &format!(r"SOFTWARE\{UNINSTALL}\Mozilla Firefox 128.0 (x64 es-ES)")));
@@ -1643,19 +1651,19 @@ mod tests {
         let p = demo_platform();
         let cancel = AtomicBool::new(false);
         let code = "{AC76BA86-1033-1033-7760-BC15014EA700}";
-        p.sys.run_and_wait("MsiExec.exe", &format!("MsiExec.exe /I{code}"), &cancel).unwrap();
+        p.sys.run_and_wait("MsiExec.exe", &format!("MsiExec.exe /I{code}"), &crate::wait::WaitCtx::plain(&cancel)).unwrap();
         assert!(!p.reg.key_exists(LM, &format!(r"SOFTWARE\{UNINSTALL}\{code}")));
         assert!(!p.reg.key_exists(LM, r"SOFTWARE\Classes\Installer\Products\68AB67CA330133017706CB5110E47A00"));
         assert!(p.reg.key_exists(LM, r"SOFTWARE\Adobe\Adobe Acrobat\DC"));
 
         let steam = r"C:\Program Files (x86)\Steam\steam.exe";
-        let r = p.sys.run_and_wait(steam, &format!(r#""{steam}" steam://uninstall/1234560"#), &cancel).unwrap();
+        let r = p.sys.run_and_wait(steam, &format!(r#""{steam}" steam://uninstall/1234560"#), &crate::wait::WaitCtx::plain(&cancel)).unwrap();
         assert_eq!(r, Some(0));
         assert!(!p.fs.exists(r"C:\Program Files (x86)\Steam\steamapps\common\Hollow Grove"));
         assert!(p.fs.exists(r"C:\Program Files (x86)\Steam\steam.exe"));
 
         let before = uninstall_count(&p);
-        assert_eq!(p.sys.run_and_wait(r"C:\Games\OldGame\unins000.exe", "", &cancel).unwrap(), Some(1));
+        assert_eq!(p.sys.run_and_wait(r"C:\Games\OldGame\unins000.exe", "", &crate::wait::WaitCtx::plain(&cancel)).unwrap(), Some(1));
         assert_eq!(uninstall_count(&p), before);
     }
 
@@ -1664,7 +1672,7 @@ mod tests {
         let p = demo_platform();
         let cancel = AtomicBool::new(true);
         let helper = format!(r"{FF_DIR}\uninstall\helper.exe");
-        let err = p.sys.run_and_wait(&helper, "/S", &cancel).unwrap_err();
+        let err = p.sys.run_and_wait(&helper, "/S", &crate::wait::WaitCtx::plain(&cancel)).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Interrupted);
         assert!(p.fs.exists(FF_DIR));
     }
@@ -1675,7 +1683,7 @@ mod tests {
         assert_eq!(p.sys.processes().iter().filter(|x| x.name == "Discord.exe").count(), 3);
         let cancel = AtomicBool::new(false);
         let spotify = r"C:\Users\Ana\AppData\Roaming\Spotify\Spotify.exe";
-        p.sys.run_and_wait(spotify, &format!(r#""{spotify}" /uninstall"#), &cancel).unwrap();
+        p.sys.run_and_wait(spotify, &format!(r#""{spotify}" /uninstall"#), &crate::wait::WaitCtx::plain(&cancel)).unwrap();
         assert!(p.sys.processes().iter().all(|x| x.name != "Spotify.exe"));
         let pid = p.sys.processes().iter().find(|x| x.name == "Code.exe").unwrap().pid;
         p.sys.kill_process(pid).unwrap();

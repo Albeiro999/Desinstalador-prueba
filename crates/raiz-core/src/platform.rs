@@ -257,10 +257,15 @@ pub trait FileSystem: Send + Sync {
 pub trait System: Send + Sync {
     fn processes(&self) -> Vec<ProcessInfo>;
     fn kill_process(&self, pid: u32) -> io::Result<()>;
-    /// Ejecuta un programa y espera a que terminen él y todos los procesos hijos que lance.
-    /// Devuelve el código de salida del proceso principal. Si `cancel` se activa, deja
-    /// de esperar (no mata nada) y devuelve `Err(ErrorKind::Interrupted)`.
-    fn run_and_wait(&self, exe: &str, command_line: &str, cancel: &AtomicBool) -> io::Result<Option<i32>>;
+    /// Ejecuta un desinstalador y espera a que termine (reglas en [`crate::wait`]): a él y a
+    /// los procesos que lance que sean parte de la desinstalación, o a que el programa ya no
+    /// deje rastro. Devuelve el código de salida del proceso principal (`None` si sigue
+    /// abierto). Si `ctx.cancel` se activa, deja de esperar (no mata nada) y devuelve
+    /// `Err(ErrorKind::Interrupted)`.
+    fn run_and_wait(&self, exe: &str, command_line: &str, ctx: &crate::wait::WaitCtx) -> io::Result<Option<i32>>;
+    /// Abre una dirección (`steam://uninstall/730`) con su programa, como el usuario normal
+    /// aunque Raíz tenga permisos de administrador. No espera.
+    fn open_url(&self, url: &str) -> io::Result<()>;
     /// Detiene y elimina un servicio.
     fn stop_and_delete_service(&self, name: &str) -> io::Result<()>;
     /// Elimina una tarea programada (`\Carpeta\Nombre`).

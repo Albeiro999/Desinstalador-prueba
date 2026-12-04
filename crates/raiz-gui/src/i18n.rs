@@ -136,6 +136,7 @@ keys! {
     RestorePointFailed => "No se pudo crear el punto de restauración: {}", "Couldn't create the restore point: {}";
     Waiting => "Esperando a que termine el desinstalador de {}…", "Waiting for the {} uninstaller to finish…";
     WaitingSub => "Puede abrir su propia ventana: sigue sus pasos.", "It may open its own window: follow its steps.";
+    LauncherHint => "Lo desinstala {}: confirma en su ventana (puede estar detrás de esta). Raíz sigue sola cuando termine.", "{} handles this uninstall: confirm in its window (it may be behind this one). Raíz continues on its own when it's done.";
     AlreadyDone => "Ya terminó, seguir", "It's done, continue";
     NoUninstallerNote => "Este programa no tiene desinstalador: buscamos sus restos directamente.", "This program has no uninstaller: we look for its leftovers directly.";
     UninstallFailedNote => "El desinstalador falló: {}", "The uninstaller failed: {}";
@@ -210,6 +211,7 @@ keys! {
     BatchTitle => "Desinstalación en lote", "Batch uninstall";
     BatchPending => "En espera", "Waiting";
     BatchUninstalling => "Desinstalando…", "Uninstalling…";
+    BatchLauncher => "Confirma en la ventana de {}…", "Confirm in the {} window…";
     BatchScanning => "Buscando restos…", "Looking for leftovers…";
     BatchRemoving => "Quitando restos…", "Removing leftovers…";
     BatchDone => "Listo · {} restos · {}", "Done · {} leftovers · {}";

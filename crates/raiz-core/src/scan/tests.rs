@@ -145,6 +145,34 @@ fn steam_game_stays_inside_its_folder() {
 }
 
 #[test]
+fn steam_game_uninstall_asks_steam_and_finishes() {
+    // Antes se esperaba al proceso de steam.exe, que nunca se cierra: se quedaba colgado.
+    let e = engine();
+    let prog = find(&e, "Hollow Grove");
+    assert_eq!(e.launcher_of(&prog, true).as_deref(), Some("Steam"));
+    let anchors = e.prepare(&prog);
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let t0 = std::time::Instant::now();
+    let out = e.run_uninstaller(&prog, true, &cancel).unwrap();
+    assert!(matches!(out, UninstallOutcome::Finished { .. }), "{out:?}");
+    assert!(t0.elapsed() < std::time::Duration::from_secs(60));
+    assert!(!e.p.fs.exists(&anchors.dirs[0]), "el juego se desinstaló");
+    let steam = find(&e, "Steam");
+    let steam_dir = super::raw_anchor_dirs(&e.p, &steam).into_iter().next().expect("carpeta de Steam");
+    assert!(e.p.fs.exists(&winpath::join(&steam_dir, "steam.exe")), "Steam sigue instalado");
+    let r = e.scan(&prog, &anchors, ScanMode::AfterUninstall, &|_| {});
+    assert!(!r.still_installed, "{}", dump(&r));
+}
+
+#[test]
+fn launcher_wait_stops_when_cancelled() {
+    let e = engine();
+    let prog = find(&e, "Hollow Grove");
+    let cancel = std::sync::atomic::AtomicBool::new(true);
+    assert_eq!(e.run_uninstaller(&prog, true, &cancel).unwrap(), UninstallOutcome::Cancelled);
+}
+
+#[test]
 fn adware_created_with_install_is_medium() {
     let e = engine();
     let d = e.p.dirs.clone();

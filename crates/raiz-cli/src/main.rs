@@ -443,7 +443,10 @@ fn cmd_uninstall(
         let cancel = Arc::new(AtomicBool::new(false));
         let c = cancel.clone();
         let _ = ctrlc::set_handler(move || c.store(true, Ordering::SeqCst));
-        println!("Ejecutando el desinstalador oficial…");
+        match engine.launcher_of(&prog, silent) {
+            Some(l) => println!("Lo desinstala {l}: confirma en su ventana. Raíz sigue sola cuando termine (Ctrl+C para dejar de esperar)."),
+            None => println!("Ejecutando el desinstalador oficial…"),
+        }
         match engine.run_uninstaller(&prog, silent, &cancel)? {
             UninstallOutcome::Finished { exit_code } => {
                 match exit_code {

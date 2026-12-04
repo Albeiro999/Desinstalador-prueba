@@ -1,6 +1,7 @@
 //! Comandos de desinstalación: separar ejecutable y argumentos, detectar el instalador y
 //! construir la línea de comandos (silenciosa si es posible).
 use crate::model::{InstallerKind, Program, UninstallCommand};
+use crate::wait;
 use crate::platform::{Platform, RegValue};
 use crate::winpath;
 
@@ -189,15 +190,26 @@ pub fn build_uninstall_command(p: &Platform, prog: &Program, silent: bool) -> Op
         if silent {
             args.push_str(" /qn /norestart");
         }
-        return Some(UninstallCommand { command_line: quote_line(&exe, &args), exe, silent });
+        return Some(UninstallCommand { command_line: quote_line(&exe, &args), exe, silent, url: None, launcher: None });
     }
     let use_quiet = silent && quiet.is_some();
     let raw = if use_quiet { quiet? } else { us.or(quiet)? };
     let expanded = p.expand(raw);
+    // Solo una dirección («steam://uninstall/730»): la abre su lanzador.
+    if let Some(url) = wait::launcher_url(&expanded) {
+        let launcher = Some(wait::launcher_name(&url, ""));
+        return Some(UninstallCommand { exe: String::new(), command_line: url.clone(), silent: false, url: Some(url), launcher });
+    }
     let (exe_raw, mut args) = split_command(&expanded, &|s| p.fs.exists(s))?;
     let exe = resolve_bare_exe(p, &winpath::clean(&exe_raw));
     if !is_msiexec(&exe) && !p.fs.exists(&exe) {
         return None;
+    }
+    // «steam.exe steam://uninstall/730»: el lanzador se queda abierto para siempre, así que no
+    // se espera a su proceso; se le pasa la dirección y se espera a que el juego desaparezca.
+    if let Some(url) = args.split_whitespace().next().and_then(wait::launcher_url) {
+        let launcher = Some(wait::launcher_name(&url, &exe));
+        return Some(UninstallCommand { command_line: quote_line(&exe, &args), exe, silent: false, url: Some(url), launcher });
     }
     let mut is_silent = use_quiet;
     if silent && !use_quiet {
@@ -216,7 +228,7 @@ pub fn build_uninstall_command(p: &Platform, prog: &Program, silent: bool) -> Op
         }
         is_silent = capable;
     }
-    Some(UninstallCommand { command_line: quote_line(&exe, &args), exe, silent: is_silent })
+    Some(UninstallCommand { command_line: quote_line(&exe, &args), exe, silent: is_silent, url: None, launcher: None })
 }
 
 #[cfg(test)]
@@ -383,5 +395,35 @@ mod tests {
         assert!(c.silent);
         let c = build_uninstall_command(&p, &pr, false).unwrap();
         assert!(!c.silent && !c.command_line.contains("/qn"));
+    }
+    #[test]
+    fn steam_games_go_through_the_launcher() {
+        let steam = r"C:\Program Files (x86)\Steam\steam.exe";
+        let fs = MemFs::new();
+        fs.add_file(steam, 10, std::time::SystemTime::UNIX_EPOCH);
+        let p = plat(fs);
+        let pr = prog(Some(&format!(r#""{steam}" steam://uninstall/730"#)), InstallerKind::Unknown);
+        for silent in [false, true] {
+            let c = build_uninstall_command(&p, &pr, silent).unwrap();
+            assert_eq!(c.url.as_deref(), Some("steam://uninstall/730"));
+            assert_eq!(c.launcher.as_deref(), Some("Steam"));
+            assert!(!c.silent, "el lanzador siempre pide confirmación");
+        }
+        // Solo la dirección, sin ejecutable delante.
+        let c = build_uninstall_command(&p, &prog(Some("steam://uninstall/730"), InstallerKind::Unknown), false).unwrap();
+        assert_eq!(c.url.as_deref(), Some("steam://uninstall/730"));
+        // Un desinstalador normal no es un lanzador.
+        let unins = r"C:\Program Files (x86)\Steam\uninstall.exe";
+        let fs = MemFs::new();
+        fs.add_file(unins, 10, std::time::SystemTime::UNIX_EPOCH);
+        let c = build_uninstall_command(&plat(fs), &prog(Some(unins), InstallerKind::Nsis), false).unwrap();
+        assert!(c.url.is_none() && c.launcher.is_none());
+    }
+
+    #[test]
+    fn launcher_missing_means_no_uninstaller() {
+        // Si Steam ya no está, nadie puede atender la orden.
+        let pr = prog(Some(r#""C:\Program Files (x86)\Steam\steam.exe" steam://uninstall/730"#), InstallerKind::Unknown);
+        assert!(build_uninstall_command(&plat(MemFs::new()), &pr, false).is_none());
     }
 }

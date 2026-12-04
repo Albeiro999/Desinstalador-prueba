@@ -11,7 +11,7 @@ use crate::model::*;
 use crate::platform::Platform;
 use crate::quarantine::{self, Record, RestoreReport};
 use crate::usage::UsageIndex;
-use crate::{cmdline, inventory, scan, winpath};
+use crate::{cmdline, inventory, scan, wait, winpath};
 
 /// Opciones al quitar los restos.
 #[derive(Clone, Debug, Default)]
@@ -216,13 +216,38 @@ impl Engine {
         let Some(cmd) = self.uninstall_command(prog, silent) else {
             return Ok(UninstallOutcome::NoUninstaller);
         };
-        let result = self.p.sys.run_and_wait(&cmd.exe, &cmd.command_line, cancel);
+        // Carpetas del programa (validadas: nunca las de otro programa, como la de Steam).
+        let dirs = self.program_dirs(prog, &self.programs());
+        let gone = || self.gone(prog, &dirs);
+        let result = match &cmd.url {
+            // Steam y compañía: se le pide al lanzador y se espera a que el juego desaparezca.
+            Some(url) => self.p.sys.open_url(url).and_then(|()| wait::wait_for_launcher(cancel, &gone)).map(|_| None),
+            None => {
+                let ctx = wait::WaitCtx { cancel, gone: &gone, own_dirs: &dirs };
+                self.p.sys.run_and_wait(&cmd.exe, &cmd.command_line, &ctx)
+            }
+        };
         self.invalidate();
         match result {
             Ok(code) => Ok(UninstallOutcome::Finished { exit_code: code }),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Ok(UninstallOutcome::Cancelled),
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// Si el programa se desinstala desde un lanzador (Steam...), su nombre: el usuario tendrá
+    /// que confirmar en la ventana del lanzador.
+    pub fn launcher_of(&self, prog: &Program, silent: bool) -> Option<String> {
+        self.uninstall_command(prog, silent).and_then(|c| c.launcher)
+    }
+
+    /// ¿Queda rastro del programa? Su entrada de desinstalación y sus carpetas.
+    fn gone(&self, prog: &Program, dirs: &[String]) -> wait::Gone {
+        let Some(k) = &prog.registry_key else { return wait::Gone::No };
+        if self.p.reg.key_exists(k.hive, &k.path) {
+            return wait::Gone::No;
+        }
+        if dirs.iter().any(|d| !self.p.fs.list_dir(d).is_empty()) { wait::Gone::Entry } else { wait::Gone::All }
     }
 
     /// Busca los restos. `progress` recibe cada fase.

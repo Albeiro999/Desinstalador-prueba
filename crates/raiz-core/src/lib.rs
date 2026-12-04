@@ -4,7 +4,8 @@
 //!
 //! 1. [`inventory`] lee los programas instalados (registro + Microsoft Store).
 //! 2. [`engine::Engine::prepare`] recuerda dónde vivía el programa antes de desinstalarlo.
-//! 3. Se ejecuta el desinstalador oficial y se espera a que terminen todos sus procesos.
+//! 3. Se ejecuta el desinstalador oficial (o se le pide a su lanzador, como Steam) y se
+//!    espera a que termine de verdad ([`wait`]).
 //! 4. [`scan`] busca los restos con pruebas y un nivel de confianza para cada uno.
 //! 5. [`quarantine`] los mueve a una cuarentena recuperable en vez de borrarlos.
 //!
@@ -26,6 +27,7 @@ pub mod scan;
 pub mod sys;
 pub mod tasks;
 pub mod usage;
+pub mod wait;
 pub mod winpath;
 
 pub use engine::Engine;
