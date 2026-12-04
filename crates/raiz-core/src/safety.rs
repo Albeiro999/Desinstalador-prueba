@@ -118,6 +118,14 @@ fn is_inside_start_menu(d: &KnownDirs, n: &str) -> bool {
 ///
 /// Solo se permiten claves concretas: `Software\Fabricante\...`, `Uninstall\X`, `App Paths\X`,
 /// `Classes\ProgID`, `Classes\CLSID\{...}`, `Services\X` (vía el gestor de servicios)...
+/// Claves de primer nivel de `Software` que nunca se borran enteras.
+const SHARED_SOFTWARE_KEYS: &[&str] = &[
+    "microsoft", "classes", "policies", "clients", "registeredapplications", "wow6432node", "odbc", "khronos",
+    "windows", "description", "defaultusersettings", "setup", "oem", "partner", "intel", "amd", "ati technologies",
+    "nvidia corporation", "realtek", "dell", "hp", "hewlett-packard", "lenovo", "asus", "acer", "adobe", "google",
+    "mozilla", "javasoft", "oracle", "python", "apple inc.", "apple computer, inc.", "openssh", "wow6432node",
+];
+
 pub fn is_protected_key(_hive: Hive, path: &str) -> bool {
     let p = path.trim_matches('\\').to_lowercase();
     if p.is_empty() {
@@ -140,9 +148,10 @@ pub fn is_protected_key(_hive: Hive, path: &str) -> bool {
         rest = &rest[1..];
     }
     let Some(&top) = rest.first() else { return true };
-    if rest.len() < 2 && top != "classes" {
-        // Software\Fabricante: solo «si queda vacía» (KeyIfEmpty), nunca entera.
-        return true;
+    if rest.len() < 2 {
+        // `Software\7-Zip` (producto sin fabricante) sí; las claves de Windows y las de
+        // fabricantes con muchos productos, nunca enteras (solo «si queda vacía», KeyIfEmpty).
+        return SHARED_SOFTWARE_KEYS.contains(&top);
     }
     match top {
         "microsoft" => {
@@ -220,7 +229,8 @@ fn is_protected_class_key(rest: &[&str]) -> bool {
 
 /// ¿Es seguro usar esta carpeta como «carpeta del programa»?
 /// Rechaza raíces, carpetas del sistema y carpetas compartidas con otros programas.
-pub fn validate_anchor(p: &Platform, dir: &str, prog: &Program, others: &[Program]) -> Result<(), String> {
+/// `other_dirs`: carpetas de los demás programas instalados, ya normalizadas, con su nombre.
+pub fn validate_anchor(p: &Platform, dir: &str, prog: &Program, other_dirs: &[(String, String)]) -> Result<(), String> {
     let n = norm(dir);
     if is_protected_path(p, dir) {
         return Err("protegida".into());
@@ -237,17 +247,11 @@ pub fn validate_anchor(p: &Platform, dir: &str, prog: &Program, others: &[Progra
     if ["programs", "common", "shared", "bin", "temp", "games", "apps", "tools"].contains(&name.as_str()) {
         return Err("demasiado general".into());
     }
-    for o in others {
-        if o.id == prog.id {
-            continue;
-        }
-        for od in crate::scan::raw_anchor_dirs(p, o) {
-            let on = norm(&od);
-            // La carpeta contiene la de otro programa (carpeta del fabricante, biblioteca de juegos)
-            // o es la misma.
-            if winpath::within_norm(&on, &n) {
-                return Err(format!("compartida con {}", o.name));
-            }
+    for (on, other_name) in other_dirs {
+        // La carpeta contiene la de otro programa (carpeta del fabricante, biblioteca de juegos)
+        // o es la misma.
+        if winpath::within_norm(on, &n) {
+            return Err(format!("compartida con {other_name}"));
         }
     }
     Ok(())
@@ -293,7 +297,7 @@ mod tests {
             r"SOFTWARE\Classes\.html", r"SOFTWARE\Classes\exefile", r"SOFTWARE\Classes\*",
             r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
             r"SYSTEM\CurrentControlSet\Services", r"SYSTEM\CurrentControlSet\Control", r"SOFTWARE\WOW6432Node",
-            r"SOFTWARE\Classes\*\shell", r"SOFTWARE\Policies\Foo",
+            r"SOFTWARE\Classes\*\shell", r"SOFTWARE\Policies\Foo", r"SOFTWARE\Adobe", r"SOFTWARE\WOW6432Node\Google",
         ] {
             assert!(is_protected_key(LocalMachine, k), "debería estar protegida: {k}");
         }
@@ -305,7 +309,7 @@ mod tests {
             r"SOFTWARE\Classes\*\shell\VSCode", r"SOFTWARE\Classes\Directory\Background\shell\VSCode",
             r"SOFTWARE\Classes\*\shellex\ContextMenuHandlers\7-Zip", r"SYSTEM\CurrentControlSet\Services\MozillaMaintenance",
             r"SOFTWARE\Classes\Installer\Products\68AB67CA330133017706CB5110E47A00",
-            r"SOFTWARE\Clients\StartMenuInternet\Firefox-308046B0AF4A39CB",
+            r"SOFTWARE\Clients\StartMenuInternet\Firefox-308046B0AF4A39CB", r"SOFTWARE\7-Zip", r"SOFTWARE\WOW6432Node\WinRAR",
         ] {
             assert!(!is_protected_key(LocalMachine, k), "no debería estar protegida: {k}");
         }

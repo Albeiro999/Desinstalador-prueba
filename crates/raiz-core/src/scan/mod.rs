@@ -1,11 +1,1247 @@
-//! Búsqueda de restos. (Stub: lo escribe el orquestador.)
-use crate::model::*;
-use crate::platform::Platform;
+//! Búsqueda de restos.
+//!
+//! Principio: **pruebas, no parecidos**. Un resto es de confianza alta solo si hay una
+//! prueba directa (está en la carpeta del programa, un valor apunta a ella, un acceso
+//! directo la abre...) o un nombre exacto y distintivo. Los parecidos quedan en media o
+//! baja y no se marcan por defecto. Todo pasa después por las reglas de [`crate::safety`].
 
-pub fn raw_anchor_dirs(_p: &Platform, _prog: &Program) -> Vec<String> { Vec::new() }
-pub fn validate_anchor_dirs(_p: &Platform, _prog: &Program, dirs: &[String], _all: &[Program]) -> Vec<String> { dirs.to_vec() }
-pub fn has_autostart(_p: &Platform, _dirs: &[String]) -> bool { false }
-pub fn prepare(_p: &Platform, _prog: &Program) -> Anchors { Anchors::default() }
-pub fn scan(_p: &Platform, prog: &Program, _a: &Anchors, _others: &[Program], _mode: ScanMode, _progress: &dyn Fn(ScanStage)) -> ScanReport {
-    ScanReport { program_id: prog.id.clone(), program_name: prog.name.clone(), items: vec![], excluded: vec![], still_installed: false, duration_ms: 0 }
+use std::collections::{HashMap, HashSet};
+use std::time::Instant;
+
+use chrono::{DateTime, Utc};
+
+use crate::model::*;
+use crate::names::{self, NameKeys, NameMatch};
+use crate::platform::{FsEntry, Platform};
+use crate::{cmdline, lnk, safety, tasks, winpath};
+
+use Hive::{CurrentUser as HKCU, LocalMachine as HKLM};
+
+/// Diferencia máxima (segundos) para considerar que algo se creó «a la vez» que el programa.
+const TIME_WINDOW_SECS: i64 = 600;
+
+const RUN_KEYS: &[(Hive, &str)] = &[
+    (HKCU, r"Software\Microsoft\Windows\CurrentVersion\Run"),
+    (HKCU, r"Software\Microsoft\Windows\CurrentVersion\RunOnce"),
+    (HKLM, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run"),
+    (HKLM, r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce"),
+    (HKLM, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"),
+    (HKLM, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce"),
+];
+
+const STARTUP_APPROVED: &[(Hive, &str)] = &[
+    (HKCU, r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"),
+    (HKCU, r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32"),
+    (HKCU, r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder"),
+    (HKLM, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"),
+    (HKLM, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32"),
+];
+
+const APP_PATHS: &[(Hive, &str)] = &[
+    (HKLM, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"),
+    (HKLM, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths"),
+    (HKCU, r"Software\Microsoft\Windows\CurrentVersion\App Paths"),
+];
+
+/// Claves cuyos NOMBRES de valor son rutas de ejecutables (rastros de uso de Windows).
+const TRACE_KEYS: &[(Hive, &str)] = &[
+    (HKCU, r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache"),
+    (HKCU, r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Compatibility Assistant\Store"),
+    (HKCU, r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers"),
+    (HKLM, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers"),
+    (HKLM, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\Folders"),
+    (HKLM, r"SOFTWARE\Microsoft\Windows\CurrentVersion\SharedDLLs"),
+];
+
+const ENV_KEYS: &[(Hive, &str)] = &[
+    (HKLM, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+    (HKCU, "Environment"),
+];
+
+/// Subclaves de `Software` que nunca se interpretan como fabricante o producto.
+const SKIP_SOFTWARE: &[&str] =
+    &["microsoft", "classes", "policies", "clients", "wow6432node", "registeredapplications", "odbc", "khronos"];
+
+/// Clases del sistema en las que los programas añaden verbos y manejadores.
+const SHELL_CLASSES: &[&str] =
+    &["*", "Directory", r"Directory\Background", "Folder", "Drive", "AllFilesystemObjects", "DesktopBackground", "lnkfile"];
+const HANDLER_KINDS: &[&str] =
+    &["ContextMenuHandlers", "DragDropHandlers", "PropertySheetHandlers", "CopyHookHandlers", "ColumnHandlers"];
+
+/// Clases de nivel superior que no son ProgIDs de programas.
+const SKIP_CLASSES: &[&str] = &[
+    "clsid", "typelib", "interface", "appid", "installer", "local settings", "wow6432node", "*", "directory",
+    "folder", "drive", "allfilesystemobjects", "systemfileassociations", "mime", "applications", "desktopbackground",
+    "lnkfile", "exefile", "dllfile", "unknown", "protocols", "media type", "mediafoundation", "directshow",
+];
+
+// ================================================================== Carpetas del programa
+
+fn is_system_path(p: &Platform, path: &str) -> bool {
+    !p.dirs.windows.is_empty() && winpath::is_within(path, &p.dirs.windows)
 }
+
+/// Quita comillas y el `,índice` final de un `DisplayIcon`.
+fn strip_icon_index(s: &str) -> String {
+    let s = s.trim().trim_matches('"');
+    match s.rfind(',') {
+        Some(i) if s[i + 1..].trim().trim_start_matches('-').chars().all(|c| c.is_ascii_digit()) => {
+            s[..i].trim().trim_matches('"').to_string()
+        }
+        _ => s.to_string(),
+    }
+}
+
+/// Carpetas candidatas del programa (sin validar): instalación, carpeta del desinstalador y del icono.
+pub fn raw_anchor_dirs(p: &Platform, prog: &Program) -> Vec<String> {
+    fn push_dir(dirs: &mut Vec<String>, d: String) {
+        let d = winpath::clean(&d);
+        if winpath::depth(&d) >= 1 && !dirs.iter().any(|x| winpath::eq(x, &d)) {
+            dirs.push(d);
+        }
+    }
+    let mut dirs: Vec<String> = Vec::new();
+    let push = push_dir;
+    if prog.is_store() {
+        return dirs;
+    }
+    if let Some(loc) = prog.install_location.as_deref().filter(|s| !s.trim().is_empty()) {
+        push(&mut dirs, p.expand_path(loc));
+    }
+    let cmd = prog.uninstall_string.as_ref().or(prog.quiet_uninstall_string.as_ref());
+    if let Some(cmd) = cmd {
+        let expanded = p.expand(cmd);
+        // Juegos desinstalados por su lanzador (steam://...): el ejecutable es del lanzador.
+        if !expanded.contains("://") {
+            if let Some((exe, _)) = cmdline::split_command(&expanded, &|s| p.fs.exists(s)) {
+                if !is_system_path(p, &exe) {
+                    if let Some(dir) = winpath::parent(&exe) {
+                        push(&mut dirs, dir);
+                    }
+                }
+            }
+        }
+    }
+    if prog.install_location.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        if let Some(icon) = &prog.display_icon {
+            let path = strip_icon_index(&p.expand(icon));
+            let ext = winpath::extension(&path).unwrap_or_default();
+            if ["exe", "dll", "ico"].contains(&ext.as_str()) && !is_system_path(p, &path) {
+                if let Some(dir) = winpath::parent(&path) {
+                    push(&mut dirs, dir);
+                }
+            }
+        }
+    }
+    // `...\Programa\bin` o `...\Programa\uninstall`: la carpeta del programa es la de arriba.
+    let generic_leaf = ["bin", "uninstall", "uninst", "uninstaller", "_uninstall", "x64", "x86", "program"];
+    let parents: Vec<String> = dirs
+        .iter()
+        .filter(|d| generic_leaf.contains(&winpath::file_name(d).to_lowercase().as_str()))
+        .filter_map(|d| winpath::parent(d))
+        .collect();
+    for d in parents {
+        push(&mut dirs, d);
+    }
+    dirs
+}
+
+/// Carpetas de los demás programas: (ruta normalizada, nombre del programa).
+pub fn other_program_dirs(p: &Platform, prog: &Program, all: &[Program]) -> Vec<(String, String)> {
+    all.iter()
+        .filter(|o| o.id != prog.id)
+        .flat_map(|o| raw_anchor_dirs(p, o).into_iter().map(|d| (winpath::norm(&d), o.name.clone())))
+        .collect()
+}
+
+fn validate_with(p: &Platform, prog: &Program, dirs: &[String], others: &[(String, String)]) -> Vec<String> {
+    let mut ok: Vec<String> =
+        dirs.iter().filter(|d| safety::validate_anchor(p, d, prog, others).is_ok()).cloned().collect();
+    // Quédate con las más externas.
+    ok.sort_by_key(|d| d.len());
+    let mut out: Vec<String> = Vec::new();
+    for d in ok {
+        if !out.iter().any(|o| winpath::is_within(&d, o)) {
+            out.push(d);
+        }
+    }
+    out
+}
+
+/// Carpetas del programa que es seguro usar como referencia.
+pub fn validate_anchor_dirs(p: &Platform, prog: &Program, dirs: &[String], all: &[Program]) -> Vec<String> {
+    validate_with(p, prog, dirs, &other_program_dirs(p, prog, all))
+}
+
+/// Lo que hay que recordar ANTES de ejecutar el desinstalador.
+pub fn prepare(p: &Platform, prog: &Program) -> Anchors {
+    let dirs = raw_anchor_dirs(p, prog);
+    let mut aliases = Vec::new();
+    for d in &dirs {
+        if p.fs.exists(d) {
+            if let Some(short) = p.sys.short_path(d) {
+                if !winpath::eq(&short, d) {
+                    aliases.push((d.clone(), winpath::clean(&short)));
+                }
+            }
+        }
+    }
+    let dir_created = dirs.iter().find_map(|d| p.fs.stat(d).and_then(|e| e.created)).map(DateTime::<Utc>::from);
+    Anchors {
+        dirs,
+        aliases,
+        dir_created,
+        msi_product_code: prog.msi_product_code.clone(),
+        uninstall_key: prog.registry_key.clone(),
+        store_family: prog.store.as_ref().map(|s| s.family_name.clone()),
+    }
+}
+
+// ================================================================== Arranque automático
+
+/// Textos (normalizados) de todo lo que arranca con Windows: Run, servicios automáticos y
+/// tareas al iniciar sesión o al arrancar.
+pub fn autostart_texts(p: &Platform) -> Vec<String> {
+    let mut out = Vec::new();
+    for (hive, path) in RUN_KEYS {
+        for v in p.reg.values(*hive, path) {
+            if let Some(s) = v.as_string() {
+                out.push(winpath::norm_text(&p.expand(&s)));
+            }
+        }
+    }
+    let base = r"SYSTEM\CurrentControlSet\Services";
+    for name in p.reg.subkeys(HKLM, base) {
+        let kp = format!(r"{base}\{name}");
+        let start = p.reg.value(HKLM, &kp, "Start").and_then(|v| v.as_u32()).unwrap_or(4);
+        if start <= 2 {
+            if let Some(img) = p.reg.string(HKLM, &kp, "ImagePath") {
+                out.push(winpath::norm_text(&service_image(p, &img)));
+            }
+        }
+    }
+    for t in tasks::list_tasks(p) {
+        if t.runs_at_logon_or_boot {
+            out.extend(t.commands.iter().map(|c| winpath::norm_text(c)));
+        }
+    }
+    out
+}
+
+/// ¿Algo de estas carpetas arranca con Windows? (`texts` de [`autostart_texts`]).
+pub fn references_any(texts: &[String], dirs: &[String]) -> bool {
+    let norms: Vec<String> = dirs.iter().map(|d| winpath::norm(d)).collect();
+    texts.iter().any(|t| norms.iter().any(|d| winpath::text_references(t, d)))
+}
+
+pub fn has_autostart(p: &Platform, dirs: &[String]) -> bool {
+    !dirs.is_empty() && references_any(&autostart_texts(p), dirs)
+}
+
+/// Ruta del ejecutable de un servicio: expande variables, quita `\??\` y resuelve `system32\...`.
+fn service_image(p: &Platform, image: &str) -> String {
+    let mut s = p.expand(image).trim().to_string();
+    if let Some(rest) = s.strip_prefix(r"\??\") {
+        s = rest.to_string();
+    }
+    let lower = s.to_lowercase();
+    if lower.starts_with(r"system32\") || lower.starts_with(r"\systemroot\") {
+        let rest = s.trim_start_matches('\\');
+        let rest = rest.strip_prefix("SystemRoot\\").or_else(|| rest.strip_prefix("systemroot\\")).unwrap_or(rest);
+        s = winpath::join(&p.dirs.windows, rest);
+    }
+    s
+}
+
+// ================================================================== Búsqueda
+
+struct Ctx<'a> {
+    p: &'a Platform,
+    prog: &'a Program,
+    anchors: &'a Anchors,
+    keys: NameKeys,
+    /// Carpetas válidas del programa (formas largas).
+    dirs: Vec<String>,
+    /// Normalizadas, incluidas las formas cortas.
+    dir_norms: Vec<String>,
+    others: &'a [Program],
+    other_dirs: Vec<(String, String)>,
+    other_keys: Vec<(NameKeys, String)>,
+    items: Vec<Leftover>,
+    excluded: Vec<Excluded>,
+    seen: HashMap<Target, usize>,
+    /// Carpetas y claves de fabricante: se borran solo si quedan vacías.
+    vendor_dirs: Vec<String>,
+    vendor_keys: Vec<(Hive, String)>,
+    start_menu_dirs: Vec<String>,
+}
+
+impl<'a> Ctx<'a> {
+    fn new(p: &'a Platform, prog: &'a Program, anchors: &'a Anchors, others: &'a [Program]) -> Self {
+        let keys = NameKeys::new(&prog.name, prog.publisher.as_deref());
+        let other_dirs = other_program_dirs(p, prog, others);
+        let mut raw = anchors.dirs.clone();
+        if raw.is_empty() {
+            raw = raw_anchor_dirs(p, prog);
+        }
+        let dirs = validate_with(p, prog, &raw, &other_dirs);
+        let mut dir_norms: Vec<String> = dirs.iter().map(|d| winpath::norm(d)).collect();
+        for (long, short) in &anchors.aliases {
+            if dirs.iter().any(|d| winpath::eq(d, long)) {
+                dir_norms.push(winpath::norm(short));
+            }
+        }
+        let other_keys = others
+            .iter()
+            .filter(|o| o.id != prog.id)
+            .map(|o| (NameKeys::new(&o.name, o.publisher.as_deref()), o.name.clone()))
+            .collect();
+        Self {
+            p,
+            prog,
+            anchors,
+            keys,
+            dirs,
+            dir_norms,
+            others,
+            other_dirs,
+            other_keys,
+            items: Vec::new(),
+            excluded: Vec::new(),
+            seen: HashMap::new(),
+            vendor_dirs: Vec::new(),
+            vendor_keys: Vec::new(),
+            start_menu_dirs: Vec::new(),
+        }
+    }
+
+    /// ¿El texto (dato del registro, comando) menciona alguna carpeta del programa?
+    fn refs(&self, text: &str) -> bool {
+        if text.is_empty() || self.dir_norms.is_empty() {
+            return false;
+        }
+        let t = winpath::norm_text(&self.p.expand(text));
+        self.dir_norms.iter().any(|d| winpath::text_references(&t, d))
+    }
+
+    /// ¿La ruta está dentro de una carpeta del programa?
+    fn in_anchor(&self, path: &str) -> bool {
+        let n = winpath::norm(&self.p.expand(path));
+        self.dir_norms.iter().any(|d| winpath::within_norm(&n, d))
+    }
+
+    fn add(&mut self, kind: LeftoverKind, target: Target, conf: Confidence, ev: Evidence) {
+        if let Some(&i) = self.seen.get(&target) {
+            let it = &mut self.items[i];
+            if !it.evidence.contains(&ev) {
+                it.evidence.push(ev);
+            }
+            it.confidence = it.confidence.max(conf);
+            return;
+        }
+        self.seen.insert(target.clone(), self.items.len());
+        self.items.push(Leftover {
+            id: 0,
+            kind,
+            target,
+            confidence: conf,
+            evidence: vec![ev],
+            size: 0,
+            user_data: false,
+            selected: false,
+        });
+    }
+
+    fn exclude(&mut self, location: String, reason: ExcludeReason) {
+        if !self.excluded.iter().any(|e| e.location == location) {
+            self.excluded.push(Excluded { location, reason });
+        }
+    }
+
+    /// Otro programa instalado con un nombre que encaja igual o mejor con esta carpeta/clave.
+    fn name_owner(&self, name: &str, ours: NameMatch) -> Option<String> {
+        self.other_keys
+            .iter()
+            .find(|(k, _)| {
+                let theirs = k.product_match(name);
+                theirs >= NameMatch::ExactShort && theirs >= ours
+            })
+            .map(|(_, n)| n.clone())
+    }
+
+    /// ¿Otro programa instalado es del mismo fabricante que esta carpeta?
+    fn vendor_shared(&self, name: &str) -> Option<String> {
+        self.other_keys.iter().find(|(k, _)| k.vendor_match(name)).map(|(_, n)| n.clone())
+    }
+
+    /// Otro programa con el que choca una ruta: su carpeta está dentro de la ruta (borrarla
+    /// lo rompería) o, si la ruta no es nuestra, la ruta está dentro de su carpeta.
+    /// Un juego de Steam vive dentro de la carpeta de Steam: su propia carpeta sí es nuestra.
+    fn path_owner(&self, path: &str) -> Option<String> {
+        let n = winpath::norm(path);
+        let ours = self.in_anchor(path);
+        self.other_dirs
+            .iter()
+            .find(|(od, _)| winpath::within_norm(od, &n) || (!ours && winpath::within_norm(&n, od)))
+            .map(|(_, name)| name.clone())
+    }
+
+    // -------------------------------------------------------------- Archivos
+
+    fn scan_files(&mut self) {
+        // 1. Las carpetas del programa, si siguen existiendo.
+        for d in self.dirs.clone() {
+            if let Some(e) = self.p.fs.stat(&d) {
+                if e.is_dir {
+                    self.add(LeftoverKind::Folder, Target::Path { path: e.path, is_dir: true }, Confidence::High, Evidence::IsInstallDir);
+                }
+            }
+        }
+        // 2. Por nombre en las ubicaciones típicas.
+        let d = self.p.dirs.clone();
+        let programs_dir = if d.local_app_data.is_empty() { String::new() } else { winpath::join(&d.local_app_data, "Programs") };
+        let roots = [
+            &d.program_files, &d.program_files_x86, &d.common_files, &d.common_files_x86, &d.program_data,
+            &d.app_data, &d.local_app_data, &d.local_low, &programs_dir, &d.temp,
+        ];
+        for root in roots {
+            if root.is_empty() {
+                continue;
+            }
+            for e in self.p.fs.list_dir(root) {
+                if e.is_dir && !e.is_link {
+                    let name = e.name.clone();
+                    self.consider_folder(&e, &name, Confidence::High);
+                }
+            }
+        }
+        // Carpetas ocultas del perfil: C:\Users\Ana\.vscode
+        if !d.user_profile.is_empty() {
+            for e in self.p.fs.list_dir(&d.user_profile) {
+                if e.is_dir && !e.is_link && e.name.starts_with('.') {
+                    let name = e.name.trim_start_matches('.').to_string();
+                    self.consider_folder(&e, &name, Confidence::High);
+                }
+            }
+        }
+        // Documentos: datos del usuario. Como mucho, confianza media.
+        if !d.documents.is_empty() {
+            for e in self.p.fs.list_dir(&d.documents) {
+                if e.is_dir && !e.is_link {
+                    let name = e.name.clone();
+                    self.consider_folder(&e, &name, Confidence::Medium);
+                }
+            }
+        }
+        // 3. Microsoft Store: datos del paquete.
+        if let Some(fam) = &self.anchors.store_family {
+            if !d.local_app_data.is_empty() {
+                let path = winpath::join(&winpath::join(&d.local_app_data, "Packages"), fam);
+                if self.p.fs.exists(&path) {
+                    self.add(LeftoverKind::Folder, Target::Path { path, is_dir: true }, Confidence::High, Evidence::StoreFamily { family: fam.clone() });
+                }
+            }
+        }
+    }
+
+    /// Una carpeta de primer nivel: ¿es el producto, el fabricante o nada?
+    /// `cap` limita la confianza (Documentos nunca pasa de media).
+    fn consider_folder(&mut self, e: &FsEntry, name: &str, cap: Confidence) {
+        if self.in_anchor(&e.path) {
+            return;
+        }
+        let m = self.keys.product_match(name);
+        if m > NameMatch::None {
+            if let Some(owner) = self.name_owner(name, m) {
+                self.exclude(e.path.clone(), ExcludeReason::SharedWith { program: owner });
+                return;
+            }
+            let (conf, ev) = match m {
+                NameMatch::Exact => (Confidence::High, Evidence::ExactName { name: name.to_string() }),
+                NameMatch::ExactShort => (Confidence::Medium, Evidence::ExactName { name: name.to_string() }),
+                _ => (Confidence::Low, Evidence::PartialName { name: name.to_string() }),
+            };
+            self.add(LeftoverKind::Folder, Target::Path { path: e.path.clone(), is_dir: true }, conf.min(cap), ev);
+            return;
+        }
+        if !self.keys.vendor_match(name) {
+            return;
+        }
+        // Carpeta del fabricante: buscar el producto dentro.
+        let vendor = name.to_string();
+        let mut found = 0;
+        for c in self.p.fs.list_dir(&e.path) {
+            if c.is_link || self.in_anchor(&c.path) {
+                if self.in_anchor(&c.path) {
+                    found += 1;
+                }
+                continue;
+            }
+            let cm = self.keys.product_match(&c.name);
+            if cm >= NameMatch::ExactShort {
+                if let Some(owner) = self.name_owner(&c.name, cm) {
+                    self.exclude(c.path.clone(), ExcludeReason::SharedWith { program: owner });
+                    continue;
+                }
+                let kind = if c.is_dir { LeftoverKind::Folder } else { LeftoverKind::File };
+                let ev = Evidence::VendorAndProduct { vendor: vendor.clone(), product: c.name.clone() };
+                self.add(kind, Target::Path { path: c.path.clone(), is_dir: c.is_dir }, Confidence::High.min(cap), ev);
+                found += 1;
+            } else if cm == NameMatch::Partial && c.is_dir {
+                self.add(LeftoverKind::Folder, Target::Path { path: c.path.clone(), is_dir: true }, Confidence::Low, Evidence::PartialName { name: c.name.clone() });
+            }
+        }
+        if found == 0 && self.keys.name_is_brand && self.vendor_shared(name).is_none() {
+            // «Zoom» de Zoom Video Communications: la carpeta del fabricante es la del producto.
+            let ev = Evidence::VendorAndProduct { vendor: vendor.clone(), product: self.prog.name.clone() };
+            self.add(LeftoverKind::Folder, Target::Path { path: e.path.clone(), is_dir: true }, Confidence::Medium.min(cap), ev);
+        } else {
+            self.vendor_dirs.push(e.path.clone());
+        }
+    }
+
+    /// Carpetas creadas a la vez que el programa (instaladores que dejan compañía).
+    fn scan_time_correlated(&mut self) {
+        let Some(t0) = self.anchors.dir_created else { return };
+        let d = self.p.dirs.clone();
+        let roots = [
+            &d.program_data, &d.app_data, &d.local_app_data, &d.local_low, &d.common_files, &d.common_files_x86,
+            &d.program_files, &d.program_files_x86,
+        ];
+        for root in roots {
+            if root.is_empty() {
+                continue;
+            }
+            let cands: Vec<(FsEntry, i64)> = self
+                .p
+                .fs
+                .list_dir(root)
+                .into_iter()
+                .filter(|e| e.is_dir && !e.is_link)
+                .filter_map(|e| {
+                    let c = DateTime::<Utc>::from(e.created?);
+                    let delta = (c - t0).num_seconds();
+                    (delta.abs() <= TIME_WINDOW_SECS).then_some((e, delta))
+                })
+                .collect();
+            // Muchas carpetas a la vez = instalación de Windows o restauración: no es una prueba.
+            if cands.len() > 6 {
+                continue;
+            }
+            for (e, delta) in cands {
+                let covered = self.items.iter().any(|it| match &it.target {
+                    Target::Path { path, .. } => winpath::is_within(&e.path, path) || winpath::is_within(path, &e.path),
+                    _ => false,
+                });
+                if covered || self.in_anchor(&e.path) || safety::is_protected_path(self.p, &e.path) {
+                    continue;
+                }
+                if self.path_owner(&e.path).is_some()
+                    || self.other_keys.iter().any(|(k, _)| k.product_match(&e.name) >= NameMatch::ExactShort || k.vendor_match(&e.name))
+                {
+                    continue;
+                }
+                let key = names::program_key(&e.name);
+                if !names::is_distinctive(&key) || self.keys.vendor_match(&e.name) {
+                    continue;
+                }
+                self.add(LeftoverKind::Folder, Target::Path { path: e.path.clone(), is_dir: true }, Confidence::Medium, Evidence::CreatedWithInstall { delta_secs: delta });
+            }
+        }
+    }
+
+    // -------------------------------------------------------------- Accesos directos
+
+    fn scan_shortcuts(&mut self) {
+        let d = self.p.dirs.clone();
+        let quick_launch = if d.app_data.is_empty() {
+            String::new()
+        } else {
+            winpath::join(&d.app_data, r"Microsoft\Internet Explorer\Quick Launch")
+        };
+        let roots = [(&d.start_menu, 4), (&d.common_start_menu, 4), (&d.desktop, 0), (&d.public_desktop, 0), (&quick_launch, 3)];
+        let msi = self.anchors.msi_product_code.as_ref().map(|c| c.to_lowercase());
+        for (root, max_depth) in roots {
+            if root.is_empty() {
+                continue;
+            }
+            let mut stack = vec![(root.clone(), 0usize)];
+            while let Some((dir, depth)) = stack.pop() {
+                for e in self.p.fs.list_dir(&dir) {
+                    if e.is_link {
+                        continue;
+                    }
+                    if e.is_dir {
+                        if depth < max_depth {
+                            stack.push((e.path.clone(), depth + 1));
+                        }
+                        continue;
+                    }
+                    if winpath::extension(&e.name).as_deref() != Some("lnk") {
+                        continue;
+                    }
+                    self.consider_shortcut(&e, msi.as_deref());
+                }
+            }
+        }
+        // Carpetas del menú Inicio que se quedan vacías.
+        for sm in [&d.start_menu, &d.common_start_menu] {
+            if sm.is_empty() {
+                continue;
+            }
+            for e in self.p.fs.list_dir(sm) {
+                if e.is_dir && !e.is_link {
+                    self.start_menu_dirs.push(e.path.clone());
+                }
+            }
+        }
+    }
+
+    fn consider_shortcut(&mut self, e: &FsEntry, msi: Option<&str>) {
+        let Some(link) = self.p.fs.read_file(&e.path, 1 << 20).and_then(|b| lnk::parse(&b)) else { return };
+        let target = Target::Path { path: e.path.clone(), is_dir: false };
+        for path in link.paths() {
+            if self.in_anchor(&path) {
+                self.add(LeftoverKind::Shortcut, target, Confidence::High, Evidence::ShortcutTarget { target: path });
+                return;
+            }
+        }
+        // Accesos de Windows Installer («anunciados»): el icono vive en C:\Windows\Installer\{código}.
+        if let (Some(code), Some(icon)) = (msi, link.icon_location.as_ref()) {
+            if icon.to_lowercase().contains(code) {
+                self.add(LeftoverKind::Shortcut, target, Confidence::High, Evidence::MsiProductCode { code: code.to_uppercase() });
+                return;
+            }
+        }
+        // Acceso roto con el nombre del programa.
+        let stem = winpath::file_name(&e.name);
+        let stem = stem.strip_suffix(".lnk").or_else(|| stem.strip_suffix(".LNK")).unwrap_or(&stem).to_string();
+        let m = self.keys.product_match(&stem);
+        if m >= NameMatch::ExactShort && self.name_owner(&stem, m).is_none() {
+            if let Some(t) = link.target.as_ref().or(link.env_target.as_ref()) {
+                let t = self.p.expand_path(t);
+                if !self.p.fs.exists(&t) {
+                    self.add(LeftoverKind::Shortcut, target, Confidence::Medium, Evidence::ShortcutTarget { target: t });
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------- Registro
+
+    fn scan_registry_names(&mut self) {
+        for (hive, base) in [(HKCU, "Software"), (HKLM, "SOFTWARE"), (HKLM, r"SOFTWARE\WOW6432Node")] {
+            for sub in self.p.reg.subkeys(hive, base) {
+                if SKIP_SOFTWARE.contains(&sub.to_lowercase().as_str()) {
+                    continue;
+                }
+                let path = format!(r"{base}\{sub}");
+                let m = self.keys.product_match(&sub);
+                if m > NameMatch::None {
+                    if let Some(owner) = self.name_owner(&sub, m) {
+                        self.exclude(format!(r"{}\{path}", hive.short()), ExcludeReason::SharedWith { program: owner });
+                        continue;
+                    }
+                    let (conf, ev) = match m {
+                        NameMatch::Exact => (Confidence::High, Evidence::ExactName { name: sub.clone() }),
+                        NameMatch::ExactShort => (Confidence::Medium, Evidence::ExactName { name: sub.clone() }),
+                        _ => (Confidence::Low, Evidence::PartialName { name: sub.clone() }),
+                    };
+                    self.add(LeftoverKind::RegistryKey, Target::RegKey { hive, path }, conf, ev);
+                    continue;
+                }
+                if !self.keys.vendor_match(&sub) {
+                    continue;
+                }
+                let mut found = 0;
+                for child in self.p.reg.subkeys(hive, &path) {
+                    let cm = self.keys.product_match(&child);
+                    let cpath = format!(r"{path}\{child}");
+                    if cm >= NameMatch::ExactShort {
+                        if let Some(owner) = self.name_owner(&child, cm) {
+                            self.exclude(format!(r"{}\{cpath}", hive.short()), ExcludeReason::SharedWith { program: owner });
+                            continue;
+                        }
+                        let ev = Evidence::VendorAndProduct { vendor: sub.clone(), product: child.clone() };
+                        self.add(LeftoverKind::RegistryKey, Target::RegKey { hive, path: cpath }, Confidence::High, ev);
+                        found += 1;
+                    } else if cm == NameMatch::Partial {
+                        self.add(LeftoverKind::RegistryKey, Target::RegKey { hive, path: cpath }, Confidence::Low, Evidence::PartialName { name: child.clone() });
+                    } else if self.key_tree_refs(hive, &cpath, 3) {
+                        let ev = Evidence::ReferencesInstallDir { data: format!(r"{}\{cpath}", hive.short()) };
+                        self.add(LeftoverKind::RegistryKey, Target::RegKey { hive, path: cpath }, Confidence::High, ev);
+                        found += 1;
+                    }
+                }
+                if found == 0 && self.keys.name_is_brand && self.vendor_shared(&sub).is_none() {
+                    let ev = Evidence::VendorAndProduct { vendor: sub.clone(), product: self.prog.name.clone() };
+                    self.add(LeftoverKind::RegistryKey, Target::RegKey { hive, path: path.clone() }, Confidence::Medium, ev);
+                } else {
+                    self.vendor_keys.push((hive, path));
+                }
+            }
+        }
+    }
+
+    /// ¿Algún valor de la clave (o de sus subclaves, hasta `depth`) apunta al programa?
+    fn key_tree_refs(&self, hive: Hive, path: &str, depth: usize) -> bool {
+        let mut stack = vec![(path.to_string(), 0usize)];
+        let mut visited = 0;
+        while let Some((k, d)) = stack.pop() {
+            visited += 1;
+            if visited > 300 {
+                break;
+            }
+            if self.p.reg.values(hive, &k).iter().any(|v| v.as_string().is_some_and(|s| self.refs(&s))) {
+                return true;
+            }
+            if d < depth {
+                for s in self.p.reg.subkeys(hive, &k) {
+                    stack.push((format!(r"{k}\{s}"), d + 1));
+                }
+            }
+        }
+        false
+    }
+
+    fn scan_registry_refs(&mut self) {
+        // Entrada de «Agregar o quitar programas».
+        if let Some(k) = &self.anchors.uninstall_key {
+            if self.p.reg.key_exists(k.hive, &k.path) {
+                self.add(LeftoverKind::UninstallEntry, Target::RegKey { hive: k.hive, path: k.path.clone() }, Confidence::High, Evidence::UninstallEntry);
+            }
+        }
+        // Windows Installer.
+        if let Some(code) = &self.anchors.msi_product_code {
+            if let Some(packed) = cmdline::pack_guid(code) {
+                let mut keys = vec![
+                    (HKLM, format!(r"SOFTWARE\Classes\Installer\Products\{packed}")),
+                    (HKLM, format!(r"SOFTWARE\Classes\Installer\Features\{packed}")),
+                    (HKCU, format!(r"Software\Microsoft\Installer\Products\{packed}")),
+                    (HKCU, format!(r"Software\Microsoft\Installer\Features\{packed}")),
+                ];
+                let ud = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData";
+                for sid in self.p.reg.subkeys(HKLM, ud) {
+                    keys.push((HKLM, format!(r"{ud}\{sid}\Products\{packed}")));
+                }
+                for (hive, path) in keys {
+                    if self.p.reg.key_exists(hive, &path) {
+                        self.add(LeftoverKind::InstallerData, Target::RegKey { hive, path }, Confidence::High, Evidence::MsiProductCode { code: code.clone() });
+                    }
+                }
+            }
+        }
+        // Arranque automático.
+        let mut run_names: HashSet<String> = HashSet::new();
+        for (hive, path) in RUN_KEYS {
+            for v in self.p.reg.values(*hive, path) {
+                let Some(s) = v.as_string() else { continue };
+                if self.refs(&s) {
+                    run_names.insert(v.name.to_lowercase());
+                    let t = Target::RegValue { hive: *hive, path: path.to_string(), name: v.name.clone() };
+                    self.add(LeftoverKind::Startup, t, Confidence::High, Evidence::ReferencesInstallDir { data: s });
+                }
+            }
+        }
+        for (hive, path) in STARTUP_APPROVED {
+            for v in self.p.reg.values(*hive, path) {
+                if run_names.contains(&v.name.to_lowercase()) {
+                    let t = Target::RegValue { hive: *hive, path: path.to_string(), name: v.name.clone() };
+                    self.add(LeftoverKind::Startup, t, Confidence::High, Evidence::ReferencesInstallDir { data: v.name.clone() });
+                }
+            }
+        }
+        // App Paths.
+        for (hive, base) in APP_PATHS {
+            for exe in self.p.reg.subkeys(*hive, base) {
+                let kp = format!(r"{base}\{exe}");
+                if let Some(s) = self.p.reg.values(*hive, &kp).iter().filter_map(|v| v.as_string()).find(|s| self.refs(s)) {
+                    self.add(LeftoverKind::RegistryKey, Target::RegKey { hive: *hive, path: kp }, Confidence::High, Evidence::ReferencesInstallDir { data: s });
+                }
+            }
+        }
+        // Variable PATH.
+        for (hive, path) in ENV_KEYS {
+            let Some(s) = self.p.reg.string(*hive, path, "Path") else { continue };
+            for entry in s.split(';').map(str::trim).filter(|e| !e.is_empty()) {
+                if self.in_anchor(entry) {
+                    let t = Target::PathEntry { hive: *hive, path: path.to_string(), name: "Path".into(), entry: entry.to_string() };
+                    self.add(LeftoverKind::PathEntry, t, Confidence::High, Evidence::ReferencesInstallDir { data: entry.to_string() });
+                }
+            }
+        }
+        // Rastros de uso de Windows.
+        for (hive, path) in TRACE_KEYS {
+            for v in self.p.reg.values(*hive, path) {
+                if self.refs(&v.name) {
+                    let t = Target::RegValue { hive: *hive, path: path.to_string(), name: v.name.clone() };
+                    self.add(LeftoverKind::Trace, t, Confidence::High, Evidence::UsageTrace { data: v.name.clone() });
+                }
+            }
+        }
+        // Registro como navegador, cliente de correo... (Software\Clients\Tipo\Nombre).
+        for (hive, base) in [(HKLM, r"SOFTWARE\Clients"), (HKCU, r"Software\Clients")] {
+            for typ in self.p.reg.subkeys(hive, base) {
+                let tp = format!(r"{base}\{typ}");
+                for name in self.p.reg.subkeys(hive, &tp) {
+                    let kp = format!(r"{tp}\{name}");
+                    if self.key_tree_refs(hive, &kp, 4) {
+                        self.add(LeftoverKind::RegistryKey, Target::RegKey { hive, path: kp }, Confidence::High, Evidence::ReferencesInstallDir { data: name.clone() });
+                    }
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------- Clases (COM, tipos de archivo, menús)
+
+    fn class_key_refs(&self, hive: Hive, kp: &str) -> Option<String> {
+        if let Some(s) = self.p.reg.string(hive, &format!(r"{kp}\DefaultIcon"), "") {
+            if self.refs(&s) {
+                return Some(s);
+            }
+        }
+        let shell = format!(r"{kp}\shell");
+        for verb in self.p.reg.subkeys(hive, &shell) {
+            if let Some(s) = self.p.reg.string(hive, &format!(r"{shell}\{verb}\command"), "") {
+                if self.refs(&s) {
+                    return Some(s);
+                }
+            }
+        }
+        None
+    }
+
+    fn scan_classes(&mut self) {
+        let mut clsids: HashSet<String> = HashSet::new();
+        let mut progids: HashSet<String> = HashSet::new();
+        let mut exts: Vec<(Hive, String, String)> = Vec::new();
+        let bases = [(HKLM, r"SOFTWARE\Classes"), (HKCU, r"Software\Classes")];
+        for (hive, base) in bases {
+            // Componentes COM.
+            let mut clsid_bases = vec![format!(r"{base}\CLSID")];
+            if hive == HKLM {
+                clsid_bases.push(format!(r"{base}\WOW6432Node\CLSID"));
+            }
+            for cb in clsid_bases {
+                for g in self.p.reg.subkeys(hive, &cb) {
+                    let kp = format!(r"{cb}\{g}");
+                    let server = ["InprocServer32", "LocalServer32"]
+                        .iter()
+                        .filter_map(|s| self.p.reg.string(hive, &format!(r"{kp}\{s}"), ""))
+                        .find(|s| self.refs(s));
+                    if server.is_some() {
+                        clsids.insert(g.to_lowercase());
+                        self.add(LeftoverKind::ComObject, Target::RegKey { hive, path: kp }, Confidence::High, Evidence::ClsidOfProgram { clsid: g.clone() });
+                    }
+                }
+            }
+            // Bibliotecas de tipos.
+            let tb = format!(r"{base}\TypeLib");
+            for g in self.p.reg.subkeys(hive, &tb) {
+                let gp = format!(r"{tb}\{g}");
+                let mut hit = false;
+                'outer: for ver in self.p.reg.subkeys(hive, &gp) {
+                    for lcid in self.p.reg.subkeys(hive, &format!(r"{gp}\{ver}")) {
+                        for plat in ["win32", "win64"] {
+                            if let Some(s) = self.p.reg.string(hive, &format!(r"{gp}\{ver}\{lcid}\{plat}"), "") {
+                                if self.refs(&s) {
+                                    hit = true;
+                                    break 'outer;
+                                }
+                            }
+                        }
+                    }
+                }
+                if hit {
+                    self.add(LeftoverKind::ComObject, Target::RegKey { hive, path: gp }, Confidence::High, Evidence::ClsidOfProgram { clsid: g.clone() });
+                }
+            }
+            // ProgIDs, protocolos y extensiones.
+            for top in self.p.reg.subkeys(hive, base) {
+                if top.starts_with('.') {
+                    exts.push((hive, base.to_string(), top));
+                    continue;
+                }
+                if SKIP_CLASSES.contains(&top.to_lowercase().as_str()) {
+                    continue;
+                }
+                let kp = format!(r"{base}\{top}");
+                if let Some(s) = self.class_key_refs(hive, &kp) {
+                    progids.insert(top.to_lowercase());
+                    let _ = s;
+                    self.add(LeftoverKind::FileAssociation, Target::RegKey { hive, path: kp }, Confidence::High, Evidence::ProgIdOfProgram { progid: top.clone() });
+                }
+            }
+            let ab = format!(r"{base}\Applications");
+            for app in self.p.reg.subkeys(hive, &ab) {
+                let kp = format!(r"{ab}\{app}");
+                if self.class_key_refs(hive, &kp).is_some() {
+                    self.add(LeftoverKind::FileAssociation, Target::RegKey { hive, path: kp }, Confidence::High, Evidence::ProgIdOfProgram { progid: app.clone() });
+                }
+            }
+            // Verbos en el menú contextual («Abrir con Code»).
+            for cls in SHELL_CLASSES {
+                let sp = format!(r"{base}\{cls}\shell");
+                for verb in self.p.reg.subkeys(hive, &sp) {
+                    let vp = format!(r"{sp}\{verb}");
+                    let cmd = self.p.reg.string(hive, &format!(r"{vp}\command"), "").unwrap_or_default();
+                    let icon = self.p.reg.string(hive, &vp, "Icon").unwrap_or_default();
+                    if self.refs(&cmd) || self.refs(&icon) {
+                        let data = if cmd.is_empty() { icon } else { cmd };
+                        self.add(LeftoverKind::ShellExtension, Target::RegKey { hive, path: vp }, Confidence::High, Evidence::ReferencesInstallDir { data });
+                    }
+                }
+            }
+        }
+        // Segunda pasada: lo que depende de los CLSID y ProgID encontrados.
+        for (hive, base) in bases {
+            for cls in SHELL_CLASSES {
+                for kind in HANDLER_KINDS {
+                    let hp = format!(r"{base}\{cls}\shellex\{kind}");
+                    for h in self.p.reg.subkeys(hive, &hp) {
+                        let kp = format!(r"{hp}\{h}");
+                        let val = self.p.reg.string(hive, &kp, "").unwrap_or_default().to_lowercase();
+                        let hit = [val.as_str(), h.to_lowercase().as_str()].iter().find(|c| clsids.contains(**c)).map(|c| c.to_string());
+                        if let Some(c) = hit {
+                            self.add(LeftoverKind::ShellExtension, Target::RegKey { hive, path: kp }, Confidence::High, Evidence::ClsidOfProgram { clsid: c });
+                        }
+                    }
+                }
+            }
+        }
+        for (hive, base, ext) in exts {
+            let ep = format!(r"{base}\{ext}");
+            let ow = format!(r"{ep}\OpenWithProgids");
+            for v in self.p.reg.values(hive, &ow) {
+                if progids.contains(&v.name.to_lowercase()) {
+                    let t = Target::RegValue { hive, path: ow.clone(), name: v.name.clone() };
+                    self.add(LeftoverKind::FileAssociation, t, Confidence::High, Evidence::ProgIdOfProgram { progid: v.name.clone() });
+                }
+            }
+            if let Some(def) = self.p.reg.string(hive, &ep, "") {
+                if progids.contains(&def.to_lowercase()) {
+                    let t = Target::RegValue { hive, path: ep.clone(), name: String::new() };
+                    self.add(LeftoverKind::FileAssociation, t, Confidence::High, Evidence::ProgIdOfProgram { progid: def });
+                }
+            }
+        }
+        let overlay = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\ShellIconOverlayIdentifiers";
+        for name in self.p.reg.subkeys(HKLM, overlay) {
+            let kp = format!(r"{overlay}\{name}");
+            if let Some(v) = self.p.reg.string(HKLM, &kp, "") {
+                if clsids.contains(&v.to_lowercase()) {
+                    self.add(LeftoverKind::ShellExtension, Target::RegKey { hive: HKLM, path: kp }, Confidence::High, Evidence::ClsidOfProgram { clsid: v });
+                }
+            }
+        }
+        let approved = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved";
+        for v in self.p.reg.values(HKLM, approved) {
+            if clsids.contains(&v.name.to_lowercase()) {
+                let t = Target::RegValue { hive: HKLM, path: approved.into(), name: v.name.clone() };
+                self.add(LeftoverKind::ShellExtension, t, Confidence::High, Evidence::ClsidOfProgram { clsid: v.name.clone() });
+            }
+        }
+    }
+
+    // -------------------------------------------------------------- Servicios y tareas
+
+    fn scan_services(&mut self) {
+        let base = r"SYSTEM\CurrentControlSet\Services";
+        for name in self.p.reg.subkeys(HKLM, base) {
+            let kp = format!(r"{base}\{name}");
+            let image = self.p.reg.string(HKLM, &kp, "ImagePath").map(|s| service_image(self.p, &s)).unwrap_or_default();
+            let dll = self.p.reg.string(HKLM, &format!(r"{kp}\Parameters"), "ServiceDll").unwrap_or_default();
+            let hit = if self.refs(&image) { Some(image) } else if self.refs(&dll) { Some(dll) } else { None };
+            if let Some(image) = hit {
+                self.add(LeftoverKind::Service, Target::Service { name: name.clone() }, Confidence::High, Evidence::ServiceBinary { image });
+            }
+        }
+    }
+
+    fn scan_tasks(&mut self) {
+        for t in tasks::list_tasks(self.p) {
+            if let Some(cmd) = t.commands.iter().find(|c| self.refs(c)) {
+                let cmd = cmd.clone();
+                self.add(LeftoverKind::ScheduledTask, Target::Task { name: t.name.clone() }, Confidence::High, Evidence::TaskCommand { command: cmd });
+            }
+        }
+    }
+
+    // -------------------------------------------------------------- Segunda pasada
+
+    /// Lo que arranca desde carpetas encontradas fuera de las del programa (por nombre o por
+    /// fecha): el actualizador de un adware en `ProgramData\SearchBoost`, por ejemplo.
+    /// Hereda la confianza de la carpeta.
+    fn scan_secondary(&mut self) {
+        let folders: Vec<(String, Confidence)> = self
+            .items
+            .iter()
+            .filter_map(|it| match &it.target {
+                Target::Path { path, is_dir: true } if !self.in_anchor(path) => Some((winpath::norm(path), it.confidence)),
+                _ => None,
+            })
+            .collect();
+        if folders.is_empty() {
+            return;
+        }
+        let hit = |text: &str| -> Option<Confidence> {
+            let t = winpath::norm_text(&self.p.expand(text));
+            folders.iter().filter(|(d, _)| winpath::text_references(&t, d)).map(|(_, c)| *c).max()
+        };
+        let mut found: Vec<(LeftoverKind, Target, Confidence, Evidence)> = Vec::new();
+        for (hive, path) in RUN_KEYS {
+            for v in self.p.reg.values(*hive, path) {
+                let Some(s) = v.as_string() else { continue };
+                if let Some(c) = hit(&s) {
+                    let t = Target::RegValue { hive: *hive, path: path.to_string(), name: v.name.clone() };
+                    found.push((LeftoverKind::Startup, t, c, Evidence::ReferencesInstallDir { data: s }));
+                    for (ah, ap) in STARTUP_APPROVED {
+                        if self.p.reg.value(*ah, ap, &v.name).is_some() {
+                            let t = Target::RegValue { hive: *ah, path: ap.to_string(), name: v.name.clone() };
+                            found.push((LeftoverKind::Startup, t, c, Evidence::ReferencesInstallDir { data: v.name.clone() }));
+                        }
+                    }
+                }
+            }
+        }
+        let base = r"SYSTEM\CurrentControlSet\Services";
+        for name in self.p.reg.subkeys(HKLM, base) {
+            let kp = format!(r"{base}\{name}");
+            let image = self.p.reg.string(HKLM, &kp, "ImagePath").map(|s| service_image(self.p, &s)).unwrap_or_default();
+            if let Some(c) = hit(&image) {
+                found.push((LeftoverKind::Service, Target::Service { name: name.clone() }, c, Evidence::ServiceBinary { image }));
+            }
+        }
+        for t in tasks::list_tasks(self.p) {
+            if let Some((cmd, c)) = t.commands.iter().find_map(|cmd| hit(cmd).map(|c| (cmd.clone(), c))) {
+                found.push((LeftoverKind::ScheduledTask, Target::Task { name: t.name.clone() }, c, Evidence::TaskCommand { command: cmd }));
+            }
+        }
+        for (kind, target, conf, ev) in found {
+            self.add(kind, target, conf, ev);
+        }
+    }
+
+    // -------------------------------------------------------------- Cierre
+
+    fn is_target_protected(&self, t: &Target) -> bool {
+        match t {
+            Target::Path { path, .. } | Target::DirIfEmpty { path } => safety::is_protected_path(self.p, path),
+            Target::RegKey { hive, path } | Target::KeyIfEmpty { hive, path } => {
+                // KeyIfEmpty puede apuntar a Software\Fabricante (solo si queda vacía).
+                match t {
+                    Target::KeyIfEmpty { .. } => {
+                        let parts = path.split('\\').filter(|s| !s.is_empty()).count();
+                        parts < 2 || path.to_lowercase().contains(r"\microsoft")
+                    }
+                    _ => safety::is_protected_key(*hive, path),
+                }
+            }
+            Target::RegValue { .. } | Target::PathEntry { .. } => false,
+            Target::Service { name } => name.trim().is_empty(),
+            Target::Task { name } => name.to_lowercase().starts_with(r"\microsoft\"),
+        }
+    }
+
+    /// ¿El elemento `child` queda cubierto por `parent` (que lo quitaría entero)?
+    fn covers(parent: &Target, child: &Target) -> bool {
+        match (parent, child) {
+            (Target::Path { path: pp, is_dir: true }, Target::Path { path: cp, .. } | Target::DirIfEmpty { path: cp }) => {
+                winpath::is_strictly_within(cp, pp)
+            }
+            (Target::RegKey { hive: ph, path: pp }, other) => {
+                let (ch, cp) = match other {
+                    Target::RegKey { hive, path } | Target::KeyIfEmpty { hive, path } => (hive, path),
+                    Target::RegValue { hive, path, .. } => (hive, path),
+                    _ => return false,
+                };
+                let strict = !matches!(other, Target::RegValue { .. });
+                ph == ch && {
+                    let (a, b) = (cp.to_lowercase(), pp.to_lowercase());
+                    if strict { a.starts_with(&format!(r"{b}\")) } else { a == b || a.starts_with(&format!(r"{b}\")) }
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn finish(mut self, mode: ScanMode, started: Instant) -> ScanReport {
+        let d = self.p.dirs.clone();
+
+        // Carpetas de fabricante y del menú Inicio que quedarán vacías.
+        let path_items: Vec<String> = self
+            .items
+            .iter()
+            .filter_map(|it| match &it.target {
+                Target::Path { path, .. } => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
+        let ignorable = |n: &str| matches!(n.to_lowercase().as_str(), "desktop.ini" | "thumbs.db");
+        let mut empty_dirs: Vec<String> = Vec::new();
+        for dir in self.vendor_dirs.iter().chain(self.start_menu_dirs.iter()) {
+            let children = self.p.fs.list_dir(dir);
+            let real: Vec<&FsEntry> = children.iter().filter(|c| !ignorable(&c.name)).collect();
+            if !real.is_empty() && real.iter().all(|c| path_items.iter().any(|p| winpath::eq(p, &c.path))) {
+                empty_dirs.push(dir.clone());
+            }
+        }
+        for dir in empty_dirs {
+            self.add(LeftoverKind::Folder, Target::DirIfEmpty { path: dir }, Confidence::High, Evidence::EmptyAfterCleanup);
+        }
+        let key_items: Vec<(Hive, String)> = self
+            .items
+            .iter()
+            .filter_map(|it| match &it.target {
+                Target::RegKey { hive, path } => Some((*hive, path.to_lowercase())),
+                _ => None,
+            })
+            .collect();
+        for (hive, path) in self.vendor_keys.clone() {
+            let subs = self.p.reg.subkeys(hive, &path);
+            let no_values = self.p.reg.values(hive, &path).is_empty();
+            let all_found = subs.iter().all(|s| key_items.contains(&(hive, format!(r"{path}\{s}").to_lowercase())));
+            if !subs.is_empty() && no_values && all_found {
+                self.add(LeftoverKind::RegistryKey, Target::KeyIfEmpty { hive, path }, Confidence::High, Evidence::EmptyAfterCleanup);
+            }
+        }
+
+        // Aplicaciones registradas que apuntan a claves que se van a quitar.
+        for (hive, path) in [(HKLM, r"SOFTWARE\RegisteredApplications"), (HKCU, r"Software\RegisteredApplications")] {
+            for v in self.p.reg.values(hive, path) {
+                let Some(data) = v.as_string() else { continue };
+                let dl = data.to_lowercase();
+                let hit = key_items.iter().any(|(h, k)| {
+                    *h == hive && {
+                        let rel = k.split_once('\\').map(|x| x.1).unwrap_or(k);
+                        let dl_rel = dl.split_once('\\').map(|x| x.1).unwrap_or(&dl);
+                        dl_rel.starts_with(rel)
+                    }
+                });
+                if hit {
+                    let t = Target::RegValue { hive, path: path.into(), name: v.name.clone() };
+                    self.add(LeftoverKind::RegistryValue, t, Confidence::High, Evidence::ReferencesInstallDir { data });
+                }
+            }
+        }
+
+        // Seguridad: protegidos y compartidos fuera.
+        let mut kept = Vec::new();
+        let items = std::mem::take(&mut self.items);
+        for it in items {
+            if self.is_target_protected(&it.target) {
+                self.exclude(it.location(), ExcludeReason::Protected);
+                continue;
+            }
+            if let Target::Path { path, .. } = &it.target {
+                if let Some(owner) = self.path_owner(path) {
+                    self.exclude(path.clone(), ExcludeReason::SharedWith { program: owner });
+                    continue;
+                }
+            }
+            if let Target::RegKey { hive, path } = &it.target {
+                if let Some(o) = self.others.iter().find(|o| {
+                    o.registry_key.as_ref().is_some_and(|k| k.hive == *hive && k.path.eq_ignore_ascii_case(path))
+                }) {
+                    self.exclude(it.location(), ExcludeReason::SharedWith { program: o.name.clone() });
+                    continue;
+                }
+            }
+            kept.push(it);
+        }
+
+        // Quita lo que ya queda cubierto por un elemento padre de igual o más confianza.
+        let snapshot = kept.clone();
+        kept.retain(|it| {
+            !snapshot.iter().any(|p| p.target != it.target && p.confidence >= it.confidence && Self::covers(&p.target, &it.target))
+        });
+
+        // Tamaños, datos del usuario, selección por defecto.
+        let user_roots: Vec<String> = [&d.app_data, &d.local_low, &d.documents]
+            .iter()
+            .filter(|s| !s.is_empty())
+            .map(|s| winpath::norm(s))
+            .collect();
+        let profile = winpath::norm(&d.user_profile);
+        for it in &mut kept {
+            if let Target::Path { path, .. } = &it.target {
+                it.size = self.p.fs.dir_size(path);
+                let n = winpath::norm(path);
+                let in_user_root = user_roots.iter().any(|r| winpath::within_norm(&n, r));
+                let dotfolder = winpath::parent(&n).is_some_and(|par| par == profile) && winpath::file_name(&n).starts_with('.');
+                let in_anchor = self.dir_norms.iter().any(|a| winpath::within_norm(&n, a));
+                it.user_data = (in_user_root || dotfolder) && !in_anchor;
+            }
+            it.selected = it.confidence == Confidence::High;
+        }
+        kept.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.location().to_lowercase().cmp(&b.location().to_lowercase())));
+        for (i, it) in kept.iter_mut().enumerate() {
+            it.id = i as u32 + 1;
+        }
+
+        let still_installed = mode == ScanMode::AfterUninstall && self.still_installed();
+        ScanReport {
+            program_id: self.prog.id.clone(),
+            program_name: self.prog.name.clone(),
+            items: kept,
+            excluded: self.excluded,
+            still_installed,
+            duration_ms: started.elapsed().as_millis() as u64,
+        }
+    }
+
+    /// ¿El programa sigue instalado (el desinstalador falló o se canceló)?
+    fn still_installed(&self) -> bool {
+        if let Some(store) = &self.prog.store {
+            return self.p.sys.store_apps().iter().any(|a| a.full_name == store.full_name);
+        }
+        let Some(k) = &self.anchors.uninstall_key else { return false };
+        if !self.p.reg.key_exists(k.hive, &k.path) {
+            return false;
+        }
+        // La entrada sigue: ¿hay programa detrás?
+        let exe_exists = self
+            .prog
+            .uninstall_string
+            .as_ref()
+            .and_then(|c| cmdline::split_command(&self.p.expand(c), &|s| self.p.fs.exists(s)))
+            .is_some_and(|(exe, _)| self.p.fs.exists(&exe) && !is_system_path(self.p, &exe));
+        let dir_has_files = self.dirs.first().is_some_and(|d| !self.p.fs.list_dir(d).is_empty());
+        exe_exists || dir_has_files || self.prog.msi_product_code.is_some()
+    }
+}
+
+/// Busca los restos de `prog`. `others` son los demás programas instalados (después de
+/// desinstalar), para no tocar nada que sea suyo.
+pub fn scan(
+    p: &Platform,
+    prog: &Program,
+    anchors: &Anchors,
+    others: &[Program],
+    mode: ScanMode,
+    progress: &dyn Fn(ScanStage),
+) -> ScanReport {
+    let started = Instant::now();
+    let mut ctx = Ctx::new(p, prog, anchors, others);
+    progress(ScanStage::Files);
+    ctx.scan_files();
+    ctx.scan_time_correlated();
+    progress(ScanStage::Shortcuts);
+    ctx.scan_shortcuts();
+    progress(ScanStage::Registry);
+    ctx.scan_registry_names();
+    ctx.scan_registry_refs();
+    progress(ScanStage::Classes);
+    ctx.scan_classes();
+    progress(ScanStage::Services);
+    ctx.scan_services();
+    progress(ScanStage::Tasks);
+    ctx.scan_tasks();
+    ctx.scan_secondary();
+    progress(ScanStage::Finishing);
+    ctx.finish(mode, started)
+}
+
+#[cfg(test)]
+mod tests;

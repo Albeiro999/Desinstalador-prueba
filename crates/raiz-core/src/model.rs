@@ -301,8 +301,11 @@ impl ScanReport {
 /// Lo que se sabe del programa ANTES de desinstalarlo (después la carpeta ya no existe).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Anchors {
-    /// Carpetas del programa (instalación, desinstalador...). Incluye la forma corta 8.3 si existe.
+    /// Carpetas del programa (instalación, desinstalador...).
     pub dirs: Vec<String>,
+    /// Formas cortas 8.3 de esas carpetas: (forma larga, forma corta).
+    #[serde(default)]
+    pub aliases: Vec<(String, String)>,
     /// Fecha de creación de la carpeta de instalación principal.
     pub dir_created: Option<DateTime<Utc>>,
     pub msi_product_code: Option<String>,

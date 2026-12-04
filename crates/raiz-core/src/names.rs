@@ -24,7 +24,7 @@ const COMPANY_SUFFIXES: &[&str] = &[
 ];
 
 /// Palabras que se quitan del nombre de un programa: arquitectura, idioma, ediciones de versión.
-const NAME_NOISE: &[&str] = &["x64", "x86", "amd64", "arm64", "64bit", "32bit", "64", "32", "bit", "version", "v"];
+const NAME_NOISE: &[&str] = &["x64", "x86", "amd64", "arm64", "64bit", "32bit", "64", "32", "bit", "version", "v", "trial", "beta"];
 
 /// Pasa a minúsculas, quita el contenido entre paréntesis/corchetes y deja solo letras,
 /// dígitos, `+` y `#`; el resto se convierte en espacios.

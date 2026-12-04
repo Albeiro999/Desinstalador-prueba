@@ -1,0 +1,238 @@
+//! Pruebas de punta a punta sobre el equipo de demostración: desinstalar con el
+//! desinstalador oficial (simulado) y buscar los restos.
+
+use std::sync::atomic::AtomicBool;
+
+use crate::engine::Engine;
+use crate::model::*;
+use crate::{safety, winpath};
+
+fn engine() -> Engine {
+    Engine::demo()
+}
+
+fn find(e: &Engine, name: &str) -> Program {
+    e.programs()
+        .into_iter()
+        .find(|p| p.name.starts_with(name))
+        .unwrap_or_else(|| panic!("no está en la demo: {name}"))
+}
+
+/// Desinstala con el desinstalador oficial y busca los restos.
+fn uninstall_and_scan(e: &Engine, name: &str) -> ScanReport {
+    let prog = find(e, name);
+    let anchors = e.prepare(&prog);
+    let out = e.run_uninstaller(&prog, false, &AtomicBool::new(false)).expect("desinstalador");
+    assert!(matches!(out, UninstallOutcome::Finished { .. }), "{name}: {out:?}");
+    e.scan(&prog, &anchors, ScanMode::AfterUninstall, &|_| {})
+}
+
+fn forced_scan(e: &Engine, name: &str) -> ScanReport {
+    let prog = find(e, name);
+    let anchors = e.prepare(&prog);
+    e.scan(&prog, &anchors, ScanMode::Forced, &|_| {})
+}
+
+fn item<'a>(r: &'a ScanReport, pred: impl Fn(&Target) -> bool) -> Option<&'a Leftover> {
+    r.items.iter().find(|i| pred(&i.target))
+}
+
+fn path_item<'a>(r: &'a ScanReport, path: &str) -> Option<&'a Leftover> {
+    item(r, |t| matches!(t, Target::Path { path: p, .. } | Target::DirIfEmpty { path: p } if winpath::eq(p, path)))
+}
+
+fn key_item<'a>(r: &'a ScanReport, hive: Hive, path: &str) -> Option<&'a Leftover> {
+    item(r, |t| matches!(t, Target::RegKey { hive: h, path: p } | Target::KeyIfEmpty { hive: h, path: p } if *h == hive && p.eq_ignore_ascii_case(path)))
+}
+
+fn dump(r: &ScanReport) -> String {
+    let mut s = String::new();
+    for i in &r.items {
+        let empty = if matches!(i.target, Target::DirIfEmpty { .. } | Target::KeyIfEmpty { .. }) { " (si queda vacía)" } else { "" };
+        s.push_str(&format!("  [{:?}{}] {:?} {}{empty}\n", i.confidence, if i.selected { "*" } else { "" }, i.kind, i.location()));
+    }
+    for x in &r.excluded {
+        s.push_str(&format!("  (excluido) {} {:?}\n", x.location, x.reason));
+    }
+    s
+}
+
+#[track_caller]
+fn expect_high(r: &ScanReport, it: Option<&Leftover>, what: &str) {
+    let Some(it) = it else { panic!("falta {what}\n{}", dump(r)) };
+    assert_eq!(it.confidence, Confidence::High, "{what}\n{}", dump(r));
+    assert!(it.selected, "{what} debería ir marcado\n{}", dump(r));
+}
+
+#[test]
+fn firefox_after_uninstall() {
+    let e = engine();
+    let d = e.p.dirs.clone();
+    let r = uninstall_and_scan(&e, "Mozilla Firefox");
+    assert!(!r.still_installed, "{}", dump(&r));
+
+    let roaming = winpath::join(&d.app_data, r"Mozilla\Firefox");
+    expect_high(&r, path_item(&r, &roaming), "perfil de Firefox");
+    assert!(path_item(&r, &roaming).unwrap().user_data, "el perfil son datos del usuario");
+    expect_high(&r, path_item(&r, &winpath::join(&d.local_app_data, r"Mozilla\Firefox")), "caché de Firefox");
+    expect_high(&r, key_item(&r, Hive::CurrentUser, r"Software\Mozilla\Firefox"), "HKCU Firefox");
+    expect_high(&r, key_item(&r, Hive::LocalMachine, r"SOFTWARE\Mozilla\Mozilla Firefox"), "HKLM Firefox");
+    expect_high(&r, key_item(&r, Hive::LocalMachine, r"SOFTWARE\Clients\StartMenuInternet\Firefox-308046B0AF4A39CB"), "navegador registrado");
+    expect_high(&r, key_item(&r, Hive::LocalMachine, r"SOFTWARE\Classes\FirefoxHTML-308046B0AF4A39CB"), "ProgID FirefoxHTML");
+    let ow = item(&r, |t| matches!(t, Target::RegValue { path, name, .. } if path.ends_with(r".html\OpenWithProgids") && name.starts_with("FirefoxHTML")));
+    expect_high(&r, ow, ".html OpenWithProgids");
+    expect_high(&r, path_item(&r, &winpath::join(&d.common_start_menu, "Firefox.lnk")), "acceso del menú Inicio");
+    expect_high(&r, path_item(&r, &winpath::join(&d.public_desktop, "Firefox.lnk")), "acceso del escritorio");
+    let task = item(&r, |t| matches!(t, Target::Task { name } if name.contains("Firefox Default Browser Agent")));
+    expect_high(&r, task, "tarea del agente");
+
+    // Lo de Mozilla Maintenance Service (sigue instalado) no se toca.
+    let bad = r.items.iter().find(|i| {
+        let l = i.location().to_lowercase();
+        l.contains("maintenance") || matches!(&i.target, Target::Service { .. })
+    });
+    assert!(bad.is_none(), "tocó Mozilla Maintenance Service: {bad:?}\n{}", dump(&r));
+    // La carpeta del fabricante no se borra entera: tiene más cosas.
+    assert!(path_item(&r, &winpath::join(&d.app_data, "Mozilla")).is_none(), "{}", dump(&r));
+    assert!(key_item(&r, Hive::LocalMachine, r"SOFTWARE\Mozilla").is_none(), "{}", dump(&r));
+    // El valor .html por defecto (htmlfile) no es de Firefox.
+    assert!(item(&r, |t| matches!(t, Target::RegKey { path, .. } if path.to_lowercase().ends_with(r"classes\.html"))).is_none());
+}
+
+#[test]
+fn nvidia_vendor_folder_is_shared() {
+    let e = engine();
+    let d = e.p.dirs.clone();
+    let r = uninstall_and_scan(&e, "NVIDIA GeForce Experience");
+    for root in [&d.program_files, &d.program_data, &d.local_app_data] {
+        let vendor = winpath::join(root, "NVIDIA Corporation");
+        // Solo «si queda vacía» (DirIfEmpty): nunca entera.
+        let whole = item(&r, |t| matches!(t, Target::Path { path, .. } if winpath::eq(path, &vendor)));
+        assert!(whole.is_none(), "{vendor} es compartida con el controlador\n{}", dump(&r));
+    }
+    for k in [r"SOFTWARE\NVIDIA Corporation", r"SOFTWARE\NVIDIA Corporation\Global"] {
+        let whole = item(&r, |t| matches!(t, Target::RegKey { path, .. } if path.eq_ignore_ascii_case(k)));
+        assert!(whole.is_none(), "{k} es compartida\n{}", dump(&r));
+    }
+    // Su caché sí.
+    let cef = winpath::join(&d.local_app_data, r"NVIDIA Corporation\NVIDIA GeForce Experience");
+    expect_high(&r, path_item(&r, &cef), "caché de GeForce Experience");
+}
+
+#[test]
+fn steam_game_stays_inside_its_folder() {
+    let e = engine();
+    let d = e.p.dirs.clone();
+    let prog = find(&e, "Hollow Grove");
+    let anchors = e.prepare(&prog);
+    assert_eq!(anchors.dirs.len(), 1, "{:?}", anchors.dirs);
+    assert!(anchors.dirs[0].ends_with(r"steamapps\common\Hollow Grove"), "{:?}", anchors.dirs);
+    let r = e.scan(&prog, &anchors, ScanMode::Forced, &|_| {});
+    let steam = find(&e, "Steam");
+    let steam_dir = super::raw_anchor_dirs(&e.p, &steam).into_iter().next().expect("carpeta de Steam");
+    for i in &r.items {
+        if let Target::Path { path, .. } | Target::DirIfEmpty { path } = &i.target {
+            assert!(
+                !winpath::is_within(&steam_dir, path),
+                "nunca borrar la carpeta de Steam ni algo que la contenga: {path}\n{}",
+                dump(&r)
+            );
+        }
+    }
+    expect_high(&r, path_item(&r, &anchors.dirs[0]), "carpeta del juego");
+    let saves = winpath::join(&d.local_low, r"Moonfern Studio\Hollow Grove");
+    expect_high(&r, path_item(&r, &saves), "partidas guardadas");
+}
+
+#[test]
+fn adware_created_with_install_is_medium() {
+    let e = engine();
+    let d = e.p.dirs.clone();
+    let r = uninstall_and_scan(&e, "Free PDF Converter");
+    let sb = path_item(&r, &winpath::join(&d.program_data, "SearchBoost"));
+    let Some(sb) = sb else { panic!("falta SearchBoost\n{}", dump(&r)) };
+    assert_eq!(sb.confidence, Confidence::Medium, "{}", dump(&r));
+    assert!(!sb.selected, "lo de confianza media no se marca solo");
+    assert!(sb.evidence.iter().any(|ev| matches!(ev, Evidence::CreatedWithInstall { .. })));
+    // Su actualizador arranca con Windows: también aparece, con la misma confianza.
+    let run = item(&r, |t| matches!(t, Target::RegValue { name, .. } if name == "SearchBoost Updater"));
+    let Some(run) = run else { panic!("falta el arranque de SearchBoost\n{}", dump(&r)) };
+    assert_eq!(run.confidence, Confidence::Medium);
+    assert!(!run.selected);
+}
+
+#[test]
+fn broken_program_forced_scan() {
+    let e = engine();
+    let d = e.p.dirs.clone();
+    let r = forced_scan(&e, "OldGame");
+    expect_high(&r, path_item(&r, &winpath::join(&d.app_data, "OldGame")), "datos de OldGame");
+    expect_high(&r, key_item(&r, Hive::CurrentUser, r"Software\Pixel Forge\OldGame"), "clave de OldGame");
+    let lnk = winpath::join(&d.common_start_menu, r"OldGame\OldGame.lnk");
+    let folder = winpath::join(&d.common_start_menu, "OldGame");
+    assert!(
+        path_item(&r, &lnk).is_some() || path_item(&r, &folder).is_some(),
+        "acceso directo roto\n{}",
+        dump(&r)
+    );
+    assert!(r.items.iter().any(|i| i.kind == LeftoverKind::UninstallEntry), "{}", dump(&r));
+}
+
+#[test]
+fn msi_installer_data_is_found() {
+    let e = engine();
+    let r = forced_scan(&e, "Adobe Acrobat");
+    let packed = "68AB67CA330133017706CB5110E47A00";
+    let msi: Vec<_> = r
+        .items
+        .iter()
+        .filter(|i| i.kind == LeftoverKind::InstallerData && i.location().contains(packed))
+        .collect();
+    assert!(!msi.is_empty(), "{}", dump(&r));
+    assert!(msi.iter().all(|i| i.confidence == Confidence::High));
+}
+
+/// Para todos los programas de la demo: nunca nada protegido, nunca la carpeta de otro programa.
+#[test]
+fn invariants_for_every_program() {
+    let e = engine();
+    let all = e.programs();
+    for prog in &all {
+        let anchors = e.prepare(prog);
+        let r = e.scan(prog, &anchors, ScanMode::Forced, &|_| {});
+        let others: Vec<Program> = all.iter().filter(|o| o.id != prog.id).cloned().collect();
+        let other_dirs = super::other_program_dirs(&e.p, prog, &others);
+        for i in &r.items {
+            match &i.target {
+                Target::Path { path, .. } => {
+                    assert!(!safety::is_protected_path(&e.p, path), "{}: protegido {path}", prog.name);
+                    let n = winpath::norm(path);
+                    if let Some((od, owner)) = other_dirs.iter().find(|(od, _)| winpath::within_norm(od, &n)) {
+                        panic!("{}: {path} contiene la carpeta de {owner} ({od})\n{}", prog.name, dump(&r));
+                    }
+                }
+                Target::RegKey { hive, path } => {
+                    assert!(!safety::is_protected_key(*hive, path), "{}: clave protegida {path}", prog.name);
+                    let foreign = others.iter().any(|o| {
+                        o.registry_key.as_ref().is_some_and(|k| k.hive == *hive && k.path.eq_ignore_ascii_case(path))
+                    });
+                    assert!(!foreign, "{}: entrada de desinstalación de otro programa {path}", prog.name);
+                }
+                Target::Task { name } => assert!(!name.to_lowercase().starts_with(r"\microsoft\")),
+                _ => {}
+            }
+        }
+    }
+}
+
+/// `cargo test -p raiz-core print_reports -- --ignored --nocapture`: informes de toda la demo.
+#[test]
+#[ignore]
+fn print_reports() {
+    let e = engine();
+    for prog in e.programs() {
+        let anchors = e.prepare(&prog);
+        let r = e.scan(&prog, &anchors, ScanMode::Forced, &|_| {});
+        println!("== {} ({} elementos, {} excluidos)\n{}", prog.name, r.items.len(), r.excluded.len(), dump(&r));
+    }
+}

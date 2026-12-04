@@ -157,6 +157,26 @@ fn has_flag(args: &str, flag: &str) -> bool {
     args.split_whitespace().any(|t| t.eq_ignore_ascii_case(flag))
 }
 
+/// `RunDll32` o `MsiExec.exe` sin ruta: Windows los busca en System32 y en Windows.
+pub fn resolve_bare_exe(p: &Platform, exe: &str) -> String {
+    if exe.contains('\\') || exe.contains('/') || p.fs.exists(exe) {
+        return exe.to_string();
+    }
+    let names = if winpath::extension(exe).is_some() { vec![exe.to_string()] } else { vec![format!("{exe}.exe"), exe.to_string()] };
+    for dir in [&p.dirs.system32, &p.dirs.windows] {
+        if dir.is_empty() {
+            continue;
+        }
+        for n in &names {
+            let cand = winpath::join(dir, n);
+            if p.fs.exists(&cand) {
+                return cand;
+            }
+        }
+    }
+    exe.to_string()
+}
+
 pub fn build_uninstall_command(p: &Platform, prog: &Program, silent: bool) -> Option<UninstallCommand> {
     let us = prog.uninstall_string.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let quiet = prog.quiet_uninstall_string.as_deref().map(str::trim).filter(|s| !s.is_empty());
@@ -175,7 +195,7 @@ pub fn build_uninstall_command(p: &Platform, prog: &Program, silent: bool) -> Op
     let raw = if use_quiet { quiet? } else { us.or(quiet)? };
     let expanded = p.expand(raw);
     let (exe_raw, mut args) = split_command(&expanded, &|s| p.fs.exists(s))?;
-    let exe = winpath::clean(&exe_raw);
+    let exe = resolve_bare_exe(p, &winpath::clean(&exe_raw));
     if !is_msiexec(&exe) && !p.fs.exists(&exe) {
         return None;
     }
