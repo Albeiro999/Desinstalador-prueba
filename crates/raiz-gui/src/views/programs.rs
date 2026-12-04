@@ -16,6 +16,9 @@ use crate::worker;
 
 const ROW_H: f32 = 58.0;
 const UNUSED_DAYS: i64 = 180;
+/// Tope de caracteres que se maquetan de un nombre (los reales no llegan, los absurdos no cuelgan la UI).
+const MAX_NAME_CHARS: usize = 200;
+const MAX_FIELD_CHARS: usize = 400;
 
 fn info_color(p: &Palette) -> Color32 {
     if p.dark { Color32::from_rgb(0x6C, 0xAE, 0xFF) } else { Color32::from_rgb(0x2B, 0x6C, 0xC4) }
@@ -48,7 +51,7 @@ impl RaizApp {
         let now = Utc::now();
         let mut idx: Vec<usize> = (0..self.programs.len())
             .filter(|&i| {
-                let p = &self.programs[i];
+                let Some(p) = self.programs.get(i) else { return false };
                 let st = self.stats.get(&p.id);
                 let pass = match self.filter {
                     Filter::All => true,
@@ -69,7 +72,7 @@ impl RaizApp {
                 let sb = stats.get(&progs[b].id).and_then(|s| s.size_bytes);
                 sb.cmp(&sa).then_with(|| progs[a].name.to_lowercase().cmp(&progs[b].name.to_lowercase()))
             }),
-            Sort::Name => idx.sort_by_key(|&i| progs[i].name.to_lowercase()),
+            Sort::Name => idx.sort_by_cached_key(|&i| progs[i].name.to_lowercase()),
             Sort::LastUsed => idx.sort_by(|&a, &b| {
                 let la = stats.get(&progs[a].id).and_then(|s| s.last_used);
                 let lb = stats.get(&progs[b].id).and_then(|s| s.last_used);
@@ -191,7 +194,7 @@ impl RaizApp {
             }
         });
         ui.add_space(4.0);
-        let total: u64 = self.view.iter().filter_map(|&i| self.stats.get(&self.programs[i].id)?.size_bytes).sum();
+        let total: u64 = worker::sum_bytes(self.view.iter().filter_map(|&i| self.stats.get(&self.programs.get(i)?.id)?.size_bytes));
         let n = self.view.len();
         let text = if n == 1 { tf(lang, Key::SummaryOne, &[&fmt_size(lang, total)]) } else { tf(lang, Key::Summary, &[&n, &fmt_size(lang, total)]) };
         ui.horizontal(|ui| {
@@ -243,7 +246,11 @@ impl RaizApp {
         area.show_rows(ui, ROW_H, self.view.len(), |ui, range| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for row in range {
-                let prog = &self.programs[self.view[row]];
+                // La lista puede cambiar entre fotogramas: nunca se indexa a ciegas.
+                let Some(prog) = self.view.get(row).and_then(|&i| self.programs.get(i)) else {
+                    ui.allocate_exact_size(vec2(ui.available_width().max(0.0), ROW_H), Sense::hover());
+                    continue;
+                };
                 let st = self.stats.get(&prog.id);
                 let icon = self.icons.get(&prog.id);
                 let sel = self.selected.as_deref() == Some(prog.id.as_str());
@@ -288,9 +295,9 @@ impl RaizApp {
             paint_icon(ui.painter(), r, &prog.name, self.icons.get(&prog.id), 48.0, p.dark);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                ui.add(egui::Label::new(RichText::new(&prog.name).size(17.0).color(p.text).strong()).wrap());
+                ui.add(egui::Label::new(RichText::new(widgets::truncate_chars(&prog.name, MAX_NAME_CHARS)).size(17.0).color(p.text).strong()).wrap());
                 if let Some(pb) = &prog.publisher {
-                    ui.label(RichText::new(pb).color(p.dim).size(13.0));
+                    ui.label(RichText::new(widgets::truncate_chars(pb, MAX_NAME_CHARS)).color(p.dim).size(13.0));
                 }
             });
         });
@@ -321,9 +328,9 @@ impl RaizApp {
         let dash = || "—".to_string();
         let calc = t(lang, Key::Calculating).to_string();
         let mut rows: Vec<(Key, String)> = Vec::new();
-        rows.push((Key::DetVersion, prog.version.clone().unwrap_or_else(dash)));
+        rows.push((Key::DetVersion, prog.version.as_deref().map(|v| widgets::truncate_chars(v, MAX_FIELD_CHARS)).unwrap_or_else(dash)));
         if let Some(loc) = &prog.install_location {
-            rows.push((Key::DetFolder, loc.clone()));
+            rows.push((Key::DetFolder, widgets::middle_truncate(loc, MAX_FIELD_CHARS)));
         }
         rows.push((Key::DetSize, st.as_ref().and_then(|s| s.size_bytes).map(|b| fmt_size(lang, b)).unwrap_or_else(|| if st.is_some() { dash() } else { calc.clone() })));
         rows.push((Key::DetInstalled, prog.install_date.map(|d| fmt_date(lang, d)).unwrap_or_else(dash)));
@@ -482,7 +489,7 @@ fn paint_row(ui: &mut Ui, p: &Palette, lang: Lang, prog: &Program, st: Option<&P
     // nombre + insignias
     let text_x = rect.left() + 82.0;
     let name_w = (cols.size_x - 82.0 - 12.0).max(60.0);
-    let mut job = egui::text::LayoutJob::simple_singleline(prog.name.clone(), FontId::proportional(14.5), p.text);
+    let mut job = egui::text::LayoutJob::simple_singleline(widgets::truncate_chars(&prog.name, MAX_NAME_CHARS), FontId::proportional(14.5), p.text);
     job.wrap.max_width = name_w;
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
@@ -528,7 +535,7 @@ fn paint_row(ui: &mut Ui, p: &Palette, lang: Lang, prog: &Program, st: Option<&P
         }
         sub.push_str(v);
     }
-    let sub_text = widgets::middle_truncate(&sub, ((name_w / 6.6) as usize).max(10));
+    let sub_text = widgets::middle_truncate(&sub, ((name_w / 6.6) as usize).clamp(10, MAX_FIELD_CHARS));
     painter.text(Pos2::new(text_x, cy + 11.0), Align2::LEFT_CENTER, sub_text, FontId::proportional(12.5), p.dim);
     // tamaño + barra
     let size_text = match st {

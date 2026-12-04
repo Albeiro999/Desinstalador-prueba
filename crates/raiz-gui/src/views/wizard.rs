@@ -369,7 +369,7 @@ fn step_bar(ui: &mut Ui, p: &Palette, lang: Lang, current: Step) {
 fn prepare_step(ui: &mut Ui, p: &Palette, lang: Lang, wz: &mut Wizard, act: &mut Act) {
     widgets::centered(ui, 760.0, |ui| {
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.label(RichText::new(tf(lang, Key::PrepTitle, &[&wz.prog.name])).size(24.0).color(p.text).strong());
+            ui.label(RichText::new(tf(lang, Key::PrepTitle, &[&widgets::truncate_chars(&wz.prog.name, 200)])).size(24.0).color(p.text).strong());
             ui.label(RichText::new(t(lang, Key::PrepIntro)).color(p.dim));
             ui.add_space(14.0);
             if wz.prog.is_runtime {
@@ -408,7 +408,7 @@ fn prepare_step(ui: &mut Ui, p: &Palette, lang: Lang, wz: &mut Wizard, act: &mut
                         });
                     }
                     if wz.blockers.len() > 12 {
-                        ui.label(RichText::new(format!("+{}", wz.blockers.len() - 12)).color(p.dim));
+                        ui.label(RichText::new(format!("+{}", wz.blockers.len().saturating_sub(12))).color(p.dim));
                     }
                 }
             });
@@ -445,7 +445,7 @@ fn uninstall_step(ui: &mut Ui, p: &Palette, lang: Lang, wz: &mut Wizard, act: &m
         ui.vertical_centered(|ui| {
             ui.add(egui::Spinner::new().size(46.0).color(p.accent));
             ui.add_space(18.0);
-            ui.add(egui::Label::new(RichText::new(tf(lang, Key::Waiting, &[&wz.prog.name])).size(20.0).color(p.text)).wrap());
+            ui.add(egui::Label::new(RichText::new(tf(lang, Key::Waiting, &[&widgets::truncate_chars(&wz.prog.name, 200)])).size(20.0).color(p.text)).wrap());
             ui.add_space(4.0);
             ui.label(RichText::new(t(lang, Key::WaitingSub)).color(p.dim));
             ui.add_space(22.0);
@@ -464,7 +464,7 @@ fn scan_step(ui: &mut Ui, p: &Palette, lang: Lang, wz: &Wizard) {
         ui.vertical_centered(|ui| {
             ui.add(egui::Spinner::new().size(46.0).color(p.accent));
             ui.add_space(18.0);
-            ui.add(egui::Label::new(RichText::new(tf(lang, Key::Scanning, &[&wz.prog.name])).size(20.0).color(p.text)).wrap());
+            ui.add(egui::Label::new(RichText::new(tf(lang, Key::Scanning, &[&widgets::truncate_chars(&wz.prog.name, 200)])).size(20.0).color(p.text)).wrap());
             ui.add_space(4.0);
             ui.label(RichText::new(t(lang, Key::ScanningSub)).color(p.dim));
             ui.add_space(18.0);
@@ -534,8 +534,8 @@ fn review_step(ui: &mut Ui, p: &Palette, lang: Lang, wz: &mut Wizard, act: &mut 
     let Some(report) = wz.report.as_mut() else { return };
     let wid = wz.id;
     let visible: Vec<usize> = (0..report.items.len()).filter(|&i| report.items[i].confidence != Confidence::Low).collect();
-    let doubtful = report.items.len() - visible.len();
-    let vis_bytes: u64 = visible.iter().map(|&i| report.items[i].size).sum();
+    let doubtful = report.items.len().saturating_sub(visible.len());
+    let vis_bytes: u64 = worker::sum_bytes(visible.iter().map(|&i| report.items[i].size));
     widgets::centered(ui, 920.0, |ui| {
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
@@ -742,7 +742,7 @@ fn done_step(ui: &mut Ui, p: &Palette, lang: Lang, wz: &mut Wizard, qdays: u32, 
                 ui.spacing_mut().item_spacing.x = 12.0;
                 let (r, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
                 widgets::paint_icon_glyph(ui.painter(), r.center(), 15.0, widgets::Icon::Check, p.accent, p.on_accent);
-                ui.label(RichText::new(tf(lang, Key::DoneTitle, &[&wz.prog.name])).size(28.0).color(p.accent).strong());
+                ui.label(RichText::new(tf(lang, Key::DoneTitle, &[&widgets::truncate_chars(&wz.prog.name, 200)])).size(28.0).color(p.accent).strong());
             });
             let (bytes, permanent, items) = match &wz.record {
                 Some(r) => (r.bytes, r.permanent, r.items.clone()),

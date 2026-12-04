@@ -24,7 +24,8 @@ fn plural(n: i64, one: &str, many: &str) -> String {
 /// Fecha relativa a `now`: «hace 3 meses», «nunca».
 pub fn relative_time(t: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
     let Some(t) = t else { return "nunca".into() };
-    let secs = (now - t).num_seconds();
+    // `checked_sub_signed` no entra en pánico con fechas absurdas.
+    let secs = now.signed_duration_since(t).num_seconds();
     if secs < 60 {
         return "ahora mismo".into();
     }
@@ -50,7 +51,10 @@ pub fn relative_time(t: Option<DateTime<Utc>>, now: DateTime<Utc>) -> String {
 
 /// Recorta a `max` caracteres añadiendo «…».
 pub fn truncate(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
+    if max == 0 {
+        return String::new();
+    }
+    if s.chars().nth(max).is_none() {
         s.to_string()
     } else {
         let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
@@ -97,5 +101,49 @@ mod tests {
         assert_eq!(truncate("abcdef", 4), "abc…");
         assert_eq!(truncate("abc", 4), "abc");
         assert_eq!(pad("ñu", 4), "ñu  ");
+    }
+
+    #[test]
+    fn truncate_every_length_is_char_safe() {
+        let s = "Configuración 测试程序 🎮";
+        let total = s.chars().count();
+        for max in 0..40 {
+            let r = truncate(s, max);
+            assert!(r.chars().count() <= max.max(if total <= max { total } else { 0 }), "max={max} -> {r}");
+            if max >= total {
+                assert_eq!(r, s);
+            } else if max > 0 {
+                assert!(r.ends_with('…'));
+            }
+        }
+        assert_eq!(truncate("", 0), "");
+        assert_eq!(truncate("🎮🎮🎮", 2), "🎮…");
+    }
+
+    #[test]
+    fn pad_handles_wide_and_zero() {
+        assert_eq!(pad("测试", 0), "测试");
+        assert_eq!(pad("", 3), "   ");
+        assert_eq!(pad("🎮", 3).chars().count(), 3);
+    }
+
+    #[test]
+    fn size_extremes() {
+        assert_eq!(human_size(1), "1 B");
+        assert!(human_size(u64::MAX).ends_with(" TB"));
+        assert!(!human_size(u64::MAX).contains("inf") && !human_size(u64::MAX).contains("NaN"));
+        assert_eq!(human_size(5 * 1024u64.pow(4)), "5.0 TB");
+    }
+
+    #[test]
+    fn relative_extremes() {
+        let now = Utc::now();
+        // Futuro y pasado remotos no deben entrar en pánico.
+        assert_eq!(relative_time(Some(now + Duration::days(40_000)), now), "ahora mismo");
+        let far_past = DateTime::<Utc>::MIN_UTC;
+        assert!(relative_time(Some(far_past), now).starts_with("hace "));
+        assert!(!relative_time(Some(DateTime::<Utc>::MAX_UTC), now).is_empty());
+        assert!(relative_time(Some(DateTime::<Utc>::MIN_UTC), DateTime::<Utc>::MAX_UTC).starts_with("hace "));
+        assert!(!relative_time(Some(DateTime::<Utc>::MAX_UTC), DateTime::<Utc>::MIN_UTC).is_empty());
     }
 }

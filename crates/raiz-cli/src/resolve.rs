@@ -12,17 +12,21 @@ pub enum Resolution {
     None(Vec<usize>),
 }
 
+/// Máximo de caracteres que se comparan: acota el coste con nombres enormes.
+const MAX_CMP_CHARS: usize = 40;
+
 fn levenshtein(a: &str, b: &str) -> usize {
-    let a: Vec<char> = a.chars().collect();
-    let b: Vec<char> = b.chars().collect();
+    let a: Vec<char> = a.chars().take(MAX_CMP_CHARS).collect();
+    let b: Vec<char> = b.chars().take(MAX_CMP_CHARS).collect();
     let mut prev: Vec<usize> = (0..=b.len()).collect();
+    let mut cur: Vec<usize> = vec![0; b.len() + 1];
     for i in 1..=a.len() {
-        let mut cur = vec![i];
+        cur[0] = i;
         for j in 1..=b.len() {
             let cost = usize::from(a[i - 1] != b[j - 1]);
-            cur.push((prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost));
+            cur[j] = (prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + cost);
         }
-        prev = cur;
+        std::mem::swap(&mut prev, &mut cur);
     }
     prev[b.len()]
 }
@@ -36,7 +40,7 @@ pub fn suggestions(programs: &[Program], query: &str, n: usize) -> Vec<usize> {
         .map(|(i, p)| {
             let name = p.name.to_lowercase();
             let mut best = levenshtein(&q, &name);
-            for w in name.split_whitespace() {
+            for w in name.split_whitespace().take(8) {
                 best = best.min(levenshtein(&q, w));
             }
             // Un prefijo común cuenta como muy parecido.
@@ -46,7 +50,7 @@ pub fn suggestions(programs: &[Program], query: &str, n: usize) -> Vec<usize> {
             (best, i)
         })
         .collect();
-    scored.sort();
+    scored.sort_unstable();
     scored.into_iter().take(n).map(|(_, i)| i).collect()
 }
 
@@ -114,5 +118,37 @@ mod tests {
     fn levenshtein_basic() {
         assert_eq!(levenshtein("kitten", "sitting"), 3);
         assert_eq!(levenshtein("", "abc"), 3);
+        assert_eq!(levenshtein("", ""), 0);
+        assert_eq!(levenshtein("测试", "测试程序"), 2);
+    }
+
+    fn prog_named(name: &str) -> Program {
+        thread_local!(static BASE: Program = Engine::demo().programs().remove(0));
+        let mut p = BASE.with(Clone::clone);
+        p.id = format!("test:{name}");
+        p.name = name.to_string();
+        p
+    }
+
+    #[test]
+    fn odd_names_never_panic() {
+        let long = "ñ".repeat(200_000);
+        let progs = vec![prog_named(""), prog_named("   "), prog_named("Configuración 测试程序 🎮"), prog_named(&long)];
+        for q in ["", " ", "\t", "测试", "🎮", "İ", "configuración", &long, "zzz"] {
+            let _ = resolve(&progs, q);
+            let _ = suggestions(&progs, q, 5);
+            let _ = suggestions(&progs, q, 0);
+        }
+        assert_eq!(resolve(&progs, "测试"), Resolution::One(2));
+        assert!(matches!(resolve(&progs, ""), Resolution::None(_)));
+    }
+
+    #[test]
+    fn thousands_of_programs_is_fast() {
+        let progs: Vec<Program> = (0..3000).map(|i| prog_named(&format!("Programa número {i} editor"))).collect();
+        let t = std::time::Instant::now();
+        let s = suggestions(&progs, "programa numero 77", 5);
+        assert_eq!(s.len(), 5);
+        assert!(t.elapsed() < std::time::Duration::from_secs(5));
     }
 }

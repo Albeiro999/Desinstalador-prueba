@@ -2,7 +2,7 @@
 
 use std::fmt::Display;
 
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use raiz_core::model::*;
 use raiz_core::quarantine::ItemStatus;
 
@@ -339,10 +339,16 @@ pub fn fmt_date(lang: Lang, d: NaiveDate) -> String {
 }
 
 pub fn fmt_datetime(lang: Lang, d: DateTime<Utc>) -> String {
-    let local = d.with_timezone(&chrono::Local);
-    match lang {
-        Lang::Es => local.format("%d/%m/%Y %H:%M").to_string(),
-        Lang::En => local.format("%Y-%m-%d %H:%M").to_string(),
+    let pat = match lang {
+        Lang::Es => "%d/%m/%Y %H:%M",
+        Lang::En => "%Y-%m-%d %H:%M",
+    };
+    // La conversión a hora local falla (o entra en pánico) con fechas fuera de lo que
+    // admite el sistema: solo se convierte en un rango seguro.
+    if (1971..=2999).contains(&d.year()) {
+        d.with_timezone(&chrono::Local).format(pat).to_string()
+    } else {
+        d.format(pat).to_string()
     }
 }
 
@@ -510,5 +516,49 @@ pub fn item_status(lang: Lang, s: &ItemStatus) -> String {
         ItemStatus::Failed(e) => format!("{}: {e}", t(lang, Key::StatusFailed)),
         ItemStatus::Restored => t(lang, Key::StatusRestored).to_string(),
         ItemStatus::RestoreFailed(e) => format!("{}: {e}", t(lang, Key::StatusRestoreFailed)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+
+    #[test]
+    fn sizes_extremes() {
+        assert_eq!(fmt_size(Lang::En, 0), "0 B");
+        assert_eq!(fmt_size(Lang::Es, 1536), "1,5 KB");
+        assert_eq!(fmt_size(Lang::En, 1023), "1023 B");
+        for lang in [Lang::Es, Lang::En] {
+            let s = fmt_size(lang, u64::MAX);
+            assert!(s.ends_with(" TB") && !s.contains("inf") && !s.contains("NaN"), "{s}");
+        }
+        assert_eq!(fmt_size(Lang::En, 3 * 1024u64.pow(4)), "3.0 TB");
+    }
+
+    #[test]
+    fn dates_extremes() {
+        let now = Utc::now();
+        for d in [DateTime::<Utc>::MIN_UTC, DateTime::<Utc>::MAX_UTC, now + Duration::days(100_000), now - Duration::days(200_000), DateTime::UNIX_EPOCH] {
+            for lang in [Lang::Es, Lang::En] {
+                assert!(!fmt_datetime(lang, d).is_empty());
+                assert!(!fmt_ago(lang, d).is_empty());
+            }
+        }
+        assert_eq!(fmt_ago(Lang::En, now + Duration::days(5)), "today");
+        assert!(!fmt_date(Lang::Es, NaiveDate::MIN).is_empty());
+        assert!(!fmt_date(Lang::En, NaiveDate::MAX).is_empty());
+        assert_eq!(fmt_date(Lang::Es, NaiveDate::from_ymd_opt(2024, 3, 9).unwrap()), "09/03/2024");
+    }
+
+    #[test]
+    fn tf_is_unicode_safe() {
+        let name = "Configuración 测试程序 🎮 {} {}";
+        for lang in [Lang::Es, Lang::En] {
+            assert!(tf(lang, Key::Scanning, &[&name]).contains("测试程序"));
+            // Menos o más argumentos que huecos no debe fallar.
+            let _ = tf(lang, Key::Summary, &[]);
+            let _ = tf(lang, Key::Summary, &[&1, &2, &3]);
+        }
     }
 }

@@ -35,6 +35,9 @@ jobs:
         run: cargo test --workspace
       - name: Build release
         run: cargo build --release -p raiz-gui -p raiz-cli
+      - name: Prueba de humo (abre raiz.exe en Windows)
+        shell: pwsh
+        run: ./.github/scripts/smoke-test.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: raiz-windows-x64

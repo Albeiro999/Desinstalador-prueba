@@ -21,8 +21,9 @@ egui = { version = "0.38", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_System_Threading"] }
-eframe = { version = "0.38", default-features = false, features = ["wgpu_no_default_features", "default_fonts"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+# Dos motores gráficos: wgpu (DirectX 12 / Vulkan) y OpenGL como respaldo.
+eframe = { version = "0.38", default-features = false, features = ["wgpu_no_default_features", "glow", "default_fonts"] }
 wgpu = { version = "30", default-features = false, features = ["dx12", "vulkan", "gles", "wgsl", "std", "parking_lot"] }
 
 [target.'cfg(not(windows))'.dependencies]

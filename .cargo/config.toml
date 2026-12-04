@@ -1,0 +1,4 @@
+# El .exe no depende de VCRUNTIME140.dll: funciona aunque falte el «Visual C++
+# Redistributable» en el equipo.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

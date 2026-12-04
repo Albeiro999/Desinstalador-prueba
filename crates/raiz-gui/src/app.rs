@@ -194,6 +194,7 @@ impl RaizApp {
     fn handle(&mut self, ctx: &Context, msg: Msg) {
         match msg {
             Msg::Programs(mut list) => {
+                crate::crash::log(&format!("Inventario: {} programas.", list.len()));
                 if self.shot.is_some() && list.is_empty() {
                     let (progs, stats) = crate::sample::programs();
                     list = progs;
@@ -224,8 +225,11 @@ impl RaizApp {
                 self.recompute_max();
             }
             Msg::Icon(id, img) => {
-                if img.width > 0 && img.height > 0 && img.rgba.len() >= (img.width * img.height * 4) as usize {
-                    let ci = egui::ColorImage::from_rgba_unmultiplied([img.width as usize, img.height as usize], &img.rgba);
+                // egui exige exactamente ancho × alto × 4 bytes; un icono raro se ignora.
+                let (w, h) = (img.width as u64, img.height as u64);
+                let ok = (1..=1024).contains(&w) && (1..=1024).contains(&h) && img.rgba.len() as u64 == w * h * 4;
+                if ok {
+                    let ci = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &img.rgba);
                     let tex = ctx.load_texture(format!("icon:{id}"), ci, TextureOptions::LINEAR);
                     self.icons.insert(id, tex);
                 }
@@ -266,7 +270,7 @@ impl RaizApp {
         self.selected = Some(id.to_string());
         self.view_dirty = true;
         self.recompute_view();
-        if let Some(pos) = self.view.iter().position(|&i| self.programs[i].id == id) {
+        if let Some(pos) = self.view.iter().position(|&i| self.programs.get(i).is_some_and(|p| p.id == id)) {
             self.scroll_to = Some(pos);
         }
     }
@@ -415,6 +419,22 @@ impl eframe::App for RaizApp {
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
         self.sync_settings(ctx);
+        let done = crate::crash::on_frame(|| {
+            format!(
+                "{} programas, {} con estadísticas, {} iconos, {} entradas de cuarentena.",
+                self.programs.len(),
+                self.stats.len(),
+                self.icons.len(),
+                self.records.len()
+            )
+        });
+        if done {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if crate::crash::smoke_test().is_some() {
+            // La prueba automática necesita fotogramas aunque no haya nada que pintar.
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {

@@ -96,9 +96,44 @@ impl std::fmt::Display for Abort {
 }
 impl std::error::Error for Abort {}
 
+/// ¿Se abrió con doble clic desde el Explorador? Entonces la consola es solo nuestra y se
+/// cerraría al terminar sin dejar leer nada.
+#[cfg(windows)]
+fn opened_by_double_click() -> bool {
+    use windows_sys::Win32::System::Console::GetConsoleProcessList;
+    let mut ids = [0u32; 4];
+    // SAFETY: el búfer tiene 4 elementos y así se indica.
+    let n = unsafe { GetConsoleProcessList(ids.as_mut_ptr(), ids.len() as u32) };
+    n == 1
+}
+
+#[cfg(not(windows))]
+fn opened_by_double_click() -> bool {
+    false
+}
+
+fn wait_for_enter() {
+    print!("\nPulsa Enter para cerrar esta ventana…");
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
+}
+
 fn main() -> ExitCode {
+    let double_click = opened_by_double_click();
+    if double_click && std::env::args().len() <= 1 {
+        println!("Raíz, versión para la línea de comandos.\n");
+        println!("Para usar Raíz con ventanas, abre raiz.exe (no raiz-cli.exe).\n");
+        println!("Esta versión se usa escribiendo órdenes en una terminal, por ejemplo:");
+        println!("  raiz-cli list                 lista los programas instalados");
+        println!("  raiz-cli scan firefox         muestra los restos que encontraría");
+        println!("  raiz-cli uninstall firefox    desinstala y quita los restos");
+        println!("  raiz-cli --help               todas las opciones");
+        wait_for_enter();
+        return ExitCode::SUCCESS;
+    }
     let cli = Cli::parse();
-    match run(cli) {
+    let code = match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) if e.downcast_ref::<Abort>().is_some() => {
             eprintln!("{e}");
@@ -108,7 +143,11 @@ fn main() -> ExitCode {
             eprintln!("Error: {e:#}");
             ExitCode::from(1)
         }
+    };
+    if double_click {
+        wait_for_enter();
     }
+    code
 }
 
 fn make_engine(demo: bool) -> Result<Engine> {

@@ -21,7 +21,7 @@ impl RaizApp {
         let lang = self.lang;
         let mut act = QAct::None;
         let mut empty_all = false;
-        let total: u64 = self.records.iter().filter(|r| !r.restored).map(|r| r.bytes).sum();
+        let total: u64 = worker::sum_bytes(self.records.iter().filter(|r| !r.restored).map(|r| r.bytes));
         let days = self.settings.quarantine_days;
         egui::CentralPanel::default().frame(Frame::new().fill(p.bg).inner_margin(Margin::symmetric(28, 22))).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -76,7 +76,7 @@ fn record_card(ui: &mut Ui, p: &Palette, lang: Lang, r: &Record, act: &mut QAct)
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 3.0;
-                ui.label(RichText::new(&r.program_name).size(16.5).color(p.text).strong());
+                ui.label(RichText::new(widgets::truncate_chars(&r.program_name, 200)).size(16.5).color(p.text).strong());
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.label(widgets::dim(p, fmt_datetime(lang, r.created)));

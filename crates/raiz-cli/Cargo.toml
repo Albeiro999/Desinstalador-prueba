@@ -16,3 +16,6 @@ serde_json.workspace = true
 chrono.workspace = true
 clap = { version = "4", features = ["derive"] }
 ctrlc = "3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }

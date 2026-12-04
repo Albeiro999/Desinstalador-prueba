@@ -3,11 +3,10 @@ resolver = "3"
 members = ["crates/raiz-core", "crates/raiz-cli", "crates/raiz-gui"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 license = "MIT"
 rust-version = "1.85"
-description = "Desinstalador de programas para Windows que elimina los restos de raíz, con cuarentena y deshacer."
 
 [workspace.dependencies]
 raiz-core = { path = "crates/raiz-core" }

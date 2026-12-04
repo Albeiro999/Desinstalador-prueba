@@ -71,7 +71,7 @@ impl RaizApp {
             });
             if b.finished {
                 let (ok, bad, bytes) = b.items.iter().fold((0, 0, 0u64), |(ok, bad, by), (_, s)| match s {
-                    BatchStatus::Done { bytes, .. } => (ok + 1, bad, by + bytes),
+                    BatchStatus::Done { bytes, .. } => (ok + 1, bad, by.saturating_add(*bytes)),
                     _ => (ok, bad + 1, by),
                 });
                 ui.label(RichText::new(tf(lang, Key::BatchSummary, &[&ok, &bad, &fmt_size(lang, bytes)])).size(16.0).color(p.accent));
@@ -106,7 +106,7 @@ fn batch_row(ui: &mut Ui, p: &Palette, lang: Lang, prog: &Program, status: &Batc
         BatchStatus::Done { count, bytes } => (tf(lang, Key::BatchDone, &[count, &fmt_size(lang, *bytes)]), p.accent, false),
         BatchStatus::StillInstalled => (t(lang, Key::BatchStillInstalled).into(), p.warn, false),
         BatchStatus::NoUninstaller => (t(lang, Key::BatchNoUninstaller).into(), p.warn, false),
-        BatchStatus::Error(e) => (tf(lang, Key::BatchFailed, &[e]), p.danger, false),
+        BatchStatus::Error(e) => (tf(lang, Key::BatchFailed, &[&widgets::truncate_chars(e, 600)]), p.danger, false),
         BatchStatus::Cancelled => (t(lang, Key::BatchCancelled).into(), p.dim, false),
     };
     widgets::card(ui, p, |ui| {
@@ -117,7 +117,7 @@ fn batch_row(ui: &mut Ui, p: &Palette, lang: Lang, prog: &Program, status: &Batc
             widgets::paint_avatar(ui.painter(), r.center(), 14.0, &prog.name, p.dark);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new(&prog.name).size(15.0).color(p.text));
+                ui.label(RichText::new(widgets::truncate_chars(&prog.name, 200)).size(15.0).color(p.text));
                 ui.label(RichText::new(&text).size(13.0).color(color));
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

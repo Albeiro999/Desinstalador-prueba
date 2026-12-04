@@ -198,12 +198,31 @@ pub fn paint_checkbox(painter: &egui::Painter, rect: Rect, on: bool, hovered: bo
     }
 }
 
+/// Recorta por el final a `max_chars` caracteres (con «…»). Seguro con cualquier Unicode.
+pub fn truncate_chars(s: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    match s.char_indices().nth(max_chars) {
+        None => s.to_string(),
+        Some(_) => {
+            let mut out: String = s.chars().take(max_chars - 1).collect();
+            out.push('…');
+            out
+        }
+    }
+}
+
 /// Acorta una ruta por el medio conservando el final: `C:\Program Files\…\app.exe`.
+/// Nunca devuelve más de `max_chars` caracteres (salvo que quepa entera).
 pub fn middle_truncate(s: &str, max_chars: usize) -> String {
-    let chars: Vec<char> = s.chars().collect();
-    if chars.len() <= max_chars || max_chars < 8 {
+    if s.chars().nth(max_chars).is_none() {
         return s.to_string();
     }
+    if max_chars < 8 {
+        return truncate_chars(s, max_chars);
+    }
+    let chars: Vec<char> = s.chars().collect();
     let keep = max_chars - 1;
     let head = keep * 2 / 5;
     let tail = keep - head;
@@ -239,8 +258,9 @@ pub fn checkbox(ui: &mut Ui, p: &Palette, value: &mut bool, label: &str, color: 
 /// Columna centrada de ancho máximo.
 pub fn centered<R>(ui: &mut Ui, max_w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     let avail = ui.available_rect_before_wrap();
-    let w = avail.width().min(max_w);
-    let rect = Rect::from_min_size(Pos2::new(avail.center().x - w / 2.0, avail.top()), vec2(w, avail.height()));
+    let fin = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+    let w = fin(avail.width().min(max_w));
+    let rect = Rect::from_min_size(Pos2::new(avail.left() + (fin(avail.width()) - w) / 2.0, avail.top()), vec2(w, fin(avail.height())));
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)), add).inner
 }
 
@@ -277,4 +297,59 @@ pub fn icon_label(ui: &mut Ui, p: &Palette, icon: Icon, text: RichText, color: C
         paint_icon_glyph(ui.painter(), r.center(), 8.0, icon, color, if p.dark { p.on_accent } else { Color32::WHITE });
         ui.label(text);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const S: &str = "Configuración 测试程序 🎮";
+
+    #[test]
+    fn truncate_chars_every_length() {
+        let total = S.chars().count();
+        for max in 0..40 {
+            let r = truncate_chars(S, max);
+            assert!(r.chars().count() <= max.max(total.min(max)), "{max}: {r}");
+            if max >= total {
+                assert_eq!(r, S);
+            } else if max > 0 {
+                assert!(r.ends_with('…') && r.chars().count() == max);
+            } else {
+                assert!(r.is_empty());
+            }
+        }
+        assert_eq!(truncate_chars("", 0), "");
+        assert_eq!(truncate_chars(&"é".repeat(100_000), 5), "éééé…");
+    }
+
+    #[test]
+    fn middle_truncate_every_length() {
+        let total = S.chars().count();
+        let path = format!("C:\\Archivos de programa\\{S}\\测试\\app🎮.exe");
+        for max in 0..80 {
+            for text in [S, path.as_str(), "", " ", "🎮"] {
+                let r = middle_truncate(text, max);
+                let n = text.chars().count();
+                if n <= max {
+                    assert_eq!(r, text);
+                } else {
+                    assert!(r.chars().count() <= max, "{max}: {r}");
+                }
+            }
+        }
+        let _ = total;
+        assert!(middle_truncate(&path, 20).contains('…'));
+        assert!(middle_truncate(&path, 20).ends_with("app🎮.exe") || middle_truncate(&path, 20).ends_with(".exe"));
+    }
+
+    #[test]
+    fn avatar_initial_never_panics() {
+        for n in ["", "   ", "🎮", "测试", "ß", "ǆ", "\u{0}", "...", "ñandú"] {
+            let c = crate::theme::avatar_color(n, true);
+            let _ = c;
+            let initial = n.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
+            assert!(!initial.is_empty());
+        }
+    }
 }
