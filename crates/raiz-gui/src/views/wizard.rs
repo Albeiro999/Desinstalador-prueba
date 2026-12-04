@@ -210,7 +210,12 @@ impl RaizApp {
         if let Some((k, m)) = toast {
             self.toast(ctx, k, m);
         }
-        if shot.as_deref() == Some("wizard-done") && self.wizard.as_ref().is_some_and(|w| w.step == Step::Review && !w.executing) {
+        let auto_run = matches!(shot.as_deref(), Some("wizard-run" | "wizard-run-done"));
+        if auto_run && self.wizard.as_ref().is_some_and(|w| w.step == Step::Prepare && w.anchors.is_some() && w.blockers.is_empty()) {
+            self.apply_wiz_act(Act::Run);
+        }
+        let auto_exec = matches!(shot.as_deref(), Some("wizard-done" | "wizard-run-done"));
+        if auto_exec && self.wizard.as_ref().is_some_and(|w| w.step == Step::Review && !w.executing && w.record.is_none()) {
             self.apply_wiz_act(Act::Execute);
         }
         if reload_records {
@@ -395,7 +400,9 @@ fn prepare_step(ui: &mut Ui, p: &Palette, lang: Lang, wz: &mut Wizard, act: &mut
                     ui.add_space(4.0);
                     for pr in wz.blockers.iter().take(12) {
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("●").color(p.warn).size(10.0));
+                            // Punto dibujado: «●» no está en las fuentes de egui.
+                            let (dot, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+                            ui.painter().circle_filled(dot.center(), 4.0, p.warn);
                             ui.label(RichText::new(&pr.name).color(p.text));
                             ui.label(RichText::new(format!("PID {} · {}", pr.pid, fmt_size(lang, pr.memory))).color(p.dim).size(12.5));
                         });

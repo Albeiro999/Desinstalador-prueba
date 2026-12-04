@@ -219,7 +219,7 @@ keys! {
     BatchFailed => "Falló: {}", "Failed: {}";
     BatchStop => "Detener", "Stop";
     BatchStopping => "Deteniendo…", "Stopping…";
-    BatchSummary => "Terminado: {} correctos, {} con problemas · {} liberados", "Finished: {} succeeded, {} with problems · {} freed";
+    BatchSummary => "Terminado: {} correctos, {} con problemas · {} quitados", "Finished: {} succeeded, {} with problems · {} removed";
     BatchNote => "Los restos están en la cuarentena: puedes deshacerlo desde esa pestaña.", "The leftovers are in quarantine: you can undo it from that tab.";
     // ---- cuarentena
     QTitle => "Cuarentena", "Quarantine";

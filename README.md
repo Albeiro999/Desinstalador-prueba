@@ -8,6 +8,8 @@
 
 **Raíz** es un desinstalador gratuito y de código abierto para Windows. Quita un programa y después busca y elimina todos los restos que puede **demostrar** que le pertenecen.
 
+![Cómo funciona Raíz](docs/imagenes/00-como-funciona.png)
+
 ![Pantalla principal](docs/screenshots/programs.png)
 
 ### Qué hace

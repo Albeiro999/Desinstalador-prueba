@@ -512,7 +512,8 @@ impl RaizApp {
     /// Abre directamente una vista (solo para capturas de pantalla).
     pub fn apply_shot(&mut self, list: &[Program]) {
         let Some(view) = self.shot.clone() else { return };
-        let pick = list.iter().find(|p| p.name.contains("Firefox")).or(list.first()).cloned();
+        let want = std::env::var("RAIZ_SCREENSHOT_PROGRAM").unwrap_or_else(|_| "Firefox".into()).to_lowercase();
+        let pick = list.iter().find(|p| p.name.to_lowercase().contains(&want)).or(list.first()).cloned();
         match view.as_str() {
             "quarantine" => self.tab = Tab::Quarantine,
             "settings" => self.tab = Tab::Settings,
@@ -520,7 +521,7 @@ impl RaizApp {
                 self.checked = list.iter().take(3).map(|p| p.id.clone()).collect();
                 self.start_batch();
             }
-            "wizard-prepare" => {
+            "wizard-prepare" | "wizard-run" | "wizard-run-done" => {
                 if let Some(p) = pick {
                     self.start_wizard(p, false);
                 }
