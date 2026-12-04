@@ -1,1 +1,313 @@
-//! Reglas de seguridad. (Lo escribe el orquestador.)
+//! Reglas de seguridad: qué no se toca jamás, se haya encontrado como se haya encontrado.
+//!
+//! Estas comprobaciones se aplican dos veces: al buscar restos y otra vez justo antes de
+//! quitarlos (defensa en profundidad).
+
+use crate::model::{Hive, Program};
+use crate::platform::{KnownDirs, Platform};
+use crate::winpath::{self, norm};
+
+/// Nombres de carpetas de primer nivel en Program Files que son de Windows.
+const WINDOWS_PROGRAM_DIRS: &[&str] = &[
+    "common files", "internet explorer", "microsoft update health tools", "modifiablewindowsapps",
+    "reference assemblies", "uninstall information", "windows defender", "windows defender advanced threat protection",
+    "windows mail", "windows media player", "windows multimedia platform", "windows nt", "windows photo viewer",
+    "windows portable devices", "windows security", "windows sidebar", "windowsapps", "windowspowershell",
+    "microsoft.net", "msbuild", "dotnet", "package cache",
+];
+
+/// Carpetas raíz que nunca se borran enteras (sí cosas dentro de ellas, con pruebas).
+fn root_dirs(d: &KnownDirs) -> Vec<&str> {
+    vec![
+        &d.system_drive, &d.windows, &d.system32, &d.program_files, &d.program_files_x86, &d.common_files,
+        &d.common_files_x86, &d.program_data, &d.users, &d.public, &d.user_profile, &d.app_data,
+        &d.local_app_data, &d.local_low, &d.temp, &d.documents, &d.downloads, &d.desktop, &d.public_desktop,
+        &d.pictures, &d.music, &d.videos, &d.start_menu, &d.common_start_menu,
+    ]
+    .into_iter()
+    .map(String::as_str)
+    .filter(|s| !s.is_empty())
+    .collect()
+}
+
+/// ¿Esta ruta está protegida? Protegida = no se puede borrar ni mover, bajo ningún concepto.
+pub fn is_protected_path(p: &Platform, path: &str) -> bool {
+    is_protected_path_dirs(&p.dirs, path)
+}
+
+pub fn is_protected_path_dirs(d: &KnownDirs, path: &str) -> bool {
+    let n = norm(path);
+    if n.is_empty() || winpath::is_root(&n) || winpath::depth(&n) < 1 || n.starts_with("\\\\") {
+        return true;
+    }
+    // Raíces conocidas y cualquier antepasado suyo (C:\Users, C:\Users\Ana\AppData...).
+    for r in root_dirs(d) {
+        let rn = norm(r);
+        if n == rn || winpath::within_norm(&rn, &n) {
+            return true;
+        }
+    }
+    // Todo lo que esté dentro de Windows.
+    if !d.windows.is_empty() && winpath::within_norm(&n, &norm(&d.windows)) {
+        return true;
+    }
+    // Carpetas de Windows dentro de Program Files.
+    for pf in [&d.program_files, &d.program_files_x86] {
+        if pf.is_empty() {
+            continue;
+        }
+        let pfn = norm(pf);
+        if let Some(rest) = n.strip_prefix(&format!("{pfn}\\")) {
+            let first = rest.split('\\').next().unwrap_or("");
+            if WINDOWS_PROGRAM_DIRS.contains(&first) && !rest.starts_with("common files\\") {
+                return true;
+            }
+            // Common Files: protegida la carpeta y las subcarpetas de Microsoft.
+            if rest == "common files" || rest.starts_with("common files\\microsoft shared") || rest.starts_with("common files\\system") || rest.starts_with("common files\\services") {
+                return true;
+            }
+        }
+    }
+    // Carpetas «Microsoft» de los datos de programa y de usuario, y lo esencial de Windows dentro.
+    for base in [&d.program_data, &d.app_data, &d.local_app_data, &d.local_low] {
+        if base.is_empty() {
+            continue;
+        }
+        let ms = format!("{}\\microsoft", norm(base));
+        if n == ms {
+            return true;
+        }
+        for sub in ["windows", "crypto", "credentials", "protect", "systemcertificates", "vault", "internet explorer", "windows defender", "windowsapps", "network"] {
+            if winpath::within_norm(&n, &format!("{ms}\\{sub}")) && !is_inside_start_menu(d, &n) {
+                return true;
+            }
+        }
+    }
+    // Carpetas especiales del menú Inicio.
+    for sm in [&d.start_menu, &d.common_start_menu] {
+        if sm.is_empty() {
+            continue;
+        }
+        let smn = norm(sm);
+        for special in ["startup", "accessories", "administrative tools", "system tools", "windows powershell", "windows tools", "maintenance", "accessibility"] {
+            if n == format!("{smn}\\{special}") {
+                return true;
+            }
+        }
+    }
+    // La propia cuarentena y los ajustes de Raíz.
+    for own in [&d.quarantine, &d.settings] {
+        if !own.is_empty() && (winpath::within_norm(&n, &norm(own)) || winpath::within_norm(&norm(own), &n)) {
+            return true;
+        }
+    }
+    // Paquetes de Microsoft Store: los gestiona Windows.
+    if !d.local_app_data.is_empty() && n == format!("{}\\packages", norm(&d.local_app_data)) {
+        return true;
+    }
+    false
+}
+
+fn is_inside_start_menu(d: &KnownDirs, n: &str) -> bool {
+    [&d.start_menu, &d.common_start_menu]
+        .iter()
+        .any(|sm| !sm.is_empty() && winpath::is_strictly_within(n, sm))
+}
+
+/// ¿Esta clave del registro está protegida (no se puede borrar entera)?
+///
+/// Solo se permiten claves concretas: `Software\Fabricante\...`, `Uninstall\X`, `App Paths\X`,
+/// `Classes\ProgID`, `Classes\CLSID\{...}`, `Services\X` (vía el gestor de servicios)...
+pub fn is_protected_key(_hive: Hive, path: &str) -> bool {
+    let p = path.trim_matches('\\').to_lowercase();
+    if p.is_empty() {
+        return true;
+    }
+    let parts: Vec<&str> = p.split('\\').collect();
+    let n = parts.len();
+    // Nada de una o dos piezas: SOFTWARE, SYSTEM, Software\Microsoft, Software\Classes...
+    if n < 2 {
+        return true;
+    }
+    let first = parts[0];
+    if first != "software" {
+        // Fuera de SOFTWARE solo se tocan servicios (y eso pasa por el gestor de servicios)
+        // y el entorno (por valores).
+        return !(first == "system" && n == 4 && parts[1] == "currentcontrolset" && parts[2] == "services");
+    }
+    let mut rest: &[&str] = &parts[1..];
+    if rest.first() == Some(&"wow6432node") {
+        rest = &rest[1..];
+    }
+    let Some(&top) = rest.first() else { return true };
+    if rest.len() < 2 && top != "classes" {
+        // Software\Fabricante: solo «si queda vacía» (KeyIfEmpty), nunca entera.
+        return true;
+    }
+    match top {
+        "microsoft" => {
+            let r: Vec<&str> = rest.to_vec();
+            // Permitidas: ...\CurrentVersion\Uninstall\X, App Paths\X, Explorer\ShellIconOverlayIdentifiers\X,
+            // y Installer\UserData\<SID>\Products\<packed>.
+            let allowed_parents: &[&[&str]] = &[
+                &["microsoft", "windows", "currentversion", "uninstall"],
+                &["microsoft", "windows", "currentversion", "app paths"],
+                &["microsoft", "windows", "currentversion", "explorer", "shelliconoverlayidentifiers"],
+                &["microsoft", "installer", "products"],
+                &["microsoft", "installer", "features"],
+            ];
+            for parent in allowed_parents {
+                if r.len() == parent.len() + 1 && r[..parent.len()] == **parent {
+                    return false;
+                }
+            }
+            // Installer\UserData\<SID>\Products\<packed>
+            if r.len() == 8
+                && r[..4] == ["microsoft", "windows", "currentversion", "installer"]
+                && r[4] == "userdata"
+                && r[6] == "products"
+            {
+                return false;
+            }
+            true
+        }
+        "classes" => is_protected_class_key(&rest[1..]),
+        "policies" | "clients" if rest.len() < 3 => true,
+        "registeredapplications" | "wow6432node" => true,
+        _ => false,
+    }
+}
+
+/// Claves dentro de `Classes` (lo que se ve como HKCR).
+fn is_protected_class_key(rest: &[&str]) -> bool {
+    let Some(&top) = rest.first() else { return true };
+    const SYSTEM_CLASSES: &[&str] = &[
+        "*", "directory", "folder", "drive", "allfilesystemobjects", "exefile", "dllfile", "lnkfile", "batfile",
+        "cmdfile", "comfile", "regfile", "msi.package", "inffile", "txtfile", "htmlfile", "http", "https", "mailto",
+        "clsid", "interface", "typelib", "appid", "installer", "local settings", "wow6432node", "systemfileassociations",
+        "unknown", "applications", "mime", "protocols", "directshow", "media type", "mediafoundation", "shell",
+        "launcher.systemsettings", "microsoft.website", "ms-settings",
+    ];
+    const SYSTEM_EXTENSIONS: &[&str] = &[
+        ".exe", ".dll", ".lnk", ".bat", ".cmd", ".com", ".reg", ".msi", ".inf", ".sys", ".txt", ".url", ".scr",
+        ".cpl", ".ps1", ".vbs", ".js", ".htm", ".html", ".zip", ".jpg", ".png",
+    ];
+    if top.starts_with('.') {
+        // Una extensión nunca se borra entera (otros programas pueden usarla).
+        return true;
+    }
+    if rest.len() == 1 {
+        return SYSTEM_CLASSES.contains(&top) || top.starts_with("windows.") || top.starts_with("microsoft.");
+    }
+    match top {
+        // Registro de Windows Installer de un producto: Installer\Products\<packed>.
+        "installer" => !(rest.len() == 3 && (rest[1] == "products" || rest[1] == "features")),
+        // CLSID\{guid}, TypeLib\{guid}, Applications\x.exe: permitidas (con pruebas).
+        "clsid" | "typelib" | "applications" => rest.len() != 2,
+        "wow6432node" => !(rest.len() == 3 && rest[1] == "clsid"),
+        // Verbos de shell y manejadores dentro de clases del sistema:
+        // *\shell\Verbo, Directory\Background\shell\Verbo, *\shellex\ContextMenuHandlers\Nombre...
+        _ if SYSTEM_CLASSES.contains(&top) || SYSTEM_EXTENSIONS.contains(&top) => {
+            let r: Vec<&str> = rest.iter().skip(1).copied().collect();
+            let r: Vec<&str> = if r.first() == Some(&"background") { r[1..].to_vec() } else { r };
+            let ok = (r.len() == 2 && r[0] == "shell") || (r.len() == 3 && r[0] == "shellex");
+            !ok
+        }
+        // Subclave de un ProgID del programa: se permite.
+        _ => false,
+    }
+}
+
+/// ¿Es seguro usar esta carpeta como «carpeta del programa»?
+/// Rechaza raíces, carpetas del sistema y carpetas compartidas con otros programas.
+pub fn validate_anchor(p: &Platform, dir: &str, prog: &Program, others: &[Program]) -> Result<(), String> {
+    let n = norm(dir);
+    if is_protected_path(p, dir) {
+        return Err("protegida".into());
+    }
+    // En otras unidades, una carpeta de primer nivel (D:\Juegos) solo vale si se llama como el programa.
+    if winpath::depth(&n) < 2 {
+        let keys = crate::names::NameKeys::new(&prog.name, prog.publisher.as_deref());
+        if keys.product_match(&winpath::file_name(dir)) < crate::names::NameMatch::ExactShort {
+            return Err("demasiado general".into());
+        }
+    }
+    // Directamente bajo una raíz de datos con un nombre genérico (AppData\Local\Programs).
+    let name = winpath::file_name(dir).to_lowercase();
+    if ["programs", "common", "shared", "bin", "temp", "games", "apps", "tools"].contains(&name.as_str()) {
+        return Err("demasiado general".into());
+    }
+    for o in others {
+        if o.id == prog.id {
+            continue;
+        }
+        for od in crate::scan::raw_anchor_dirs(p, o) {
+            let on = norm(&od);
+            // La carpeta contiene la de otro programa (carpeta del fabricante, biblioteca de juegos)
+            // o es la misma.
+            if winpath::within_norm(&on, &n) {
+                return Err(format!("compartida con {}", o.name));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dirs() -> KnownDirs {
+        KnownDirs::standard("Ana")
+    }
+
+    #[test]
+    fn protected_paths() {
+        let d = dirs();
+        for p in [
+            r"C:\", r"C:\Windows", r"C:\Windows\System32\drivers\x.sys", r"C:\Program Files", r"C:\Users",
+            r"C:\Users\Ana", r"C:\Users\Ana\AppData", r"C:\Users\Ana\AppData\Roaming", r"C:\Users\Ana\Documents",
+            r"C:\ProgramData\Microsoft", r"C:\ProgramData\Microsoft\Windows\Start Menu",
+            r"C:\Program Files\Common Files", r"C:\Program Files\Common Files\microsoft shared\ink",
+            r"C:\Program Files\Windows Defender", r"C:\Users\Ana\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup",
+            r"C:\ProgramData\Raiz\quarantine\x", r"C:\Users\Ana\AppData\Local\Packages", r"D:\", r"\\server\share",
+        ] {
+            assert!(is_protected_path_dirs(&d, p), "debería estar protegida: {p}");
+        }
+        for p in [
+            r"C:\Program Files\Mozilla Firefox", r"C:\Program Files (x86)\Common Files\Steam",
+            r"C:\Users\Ana\AppData\Roaming\Mozilla\Firefox", r"C:\ProgramData\SearchBoost",
+            r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Firefox.lnk",
+            r"C:\Users\Ana\AppData\Local\Packages\Microsoft.MicrosoftSolitaireCollection_8wekyb3d8bbwe",
+            r"D:\Juegos\Hollow Grove",
+        ] {
+            assert!(!is_protected_path_dirs(&d, p), "no debería estar protegida: {p}");
+        }
+    }
+
+    #[test]
+    fn protected_keys() {
+        use Hive::*;
+        for k in [
+            "SOFTWARE", r"SOFTWARE\Microsoft", r"SOFTWARE\Mozilla", r"SOFTWARE\Classes", r"SOFTWARE\Classes\CLSID",
+            r"SOFTWARE\Classes\.html", r"SOFTWARE\Classes\exefile", r"SOFTWARE\Classes\*",
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+            r"SYSTEM\CurrentControlSet\Services", r"SYSTEM\CurrentControlSet\Control", r"SOFTWARE\WOW6432Node",
+            r"SOFTWARE\Classes\*\shell", r"SOFTWARE\Policies\Foo",
+        ] {
+            assert!(is_protected_key(LocalMachine, k), "debería estar protegida: {k}");
+        }
+        for k in [
+            r"SOFTWARE\Mozilla\Mozilla Firefox", r"SOFTWARE\WOW6432Node\Valve\Steam",
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam",
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\firefox.exe",
+            r"SOFTWARE\Classes\CLSID\{23170F69-40C1-278A-1000-000100020000}", r"SOFTWARE\Classes\VLC.mp4",
+            r"SOFTWARE\Classes\*\shell\VSCode", r"SOFTWARE\Classes\Directory\Background\shell\VSCode",
+            r"SOFTWARE\Classes\*\shellex\ContextMenuHandlers\7-Zip", r"SYSTEM\CurrentControlSet\Services\MozillaMaintenance",
+            r"SOFTWARE\Classes\Installer\Products\68AB67CA330133017706CB5110E47A00",
+            r"SOFTWARE\Clients\StartMenuInternet\Firefox-308046B0AF4A39CB",
+        ] {
+            assert!(!is_protected_key(LocalMachine, k), "no debería estar protegida: {k}");
+        }
+    }
+}
