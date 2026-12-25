@@ -1,10 +1,11 @@
 //! Inventario de programas instalados (registro + Microsoft Store).
 use std::collections::HashSet;
+use std::io;
 
 use chrono::NaiveDate;
 
 use crate::cmdline;
-use crate::model::{Hive, InstallerKind, Program, ProgramSource, RegKeyRef, StoreInfo};
+use crate::model::{Hive, InstallerKind, Program, ProgramSource, RegKeyRef, StoreApp, StoreInfo};
 use crate::platform::{Platform, RegValue};
 use crate::winpath;
 
@@ -61,28 +62,35 @@ fn is_web(u: &str) -> bool {
     (l.starts_with("https://") || l.starts_with("http://")) && u.len() < 500 && !u.contains(|c: char| c.is_whitespace() || c.is_control() || "\"'<>`|^".contains(c))
 }
 
-fn read_entry(p: &Platform, hive: Hive, base: &str, sub: &str, tag: &str) -> Option<Program> {
+/// `all`: todas las entradas, también las que no son programas para quitar (componentes,
+/// actualizaciones, sin orden de desinstalar); sin nombre, el de la clave.
+fn read_entry(p: &Platform, hive: Hive, base: &str, sub: &str, tag: &str, values: Vec<RegValue>, all: bool) -> Option<Program> {
     let path = format!("{base}\\{sub}");
-    let values = p.reg.values(hive, &path);
-    let name = text(&values, "DisplayName")?;
-    if number(&values, "SystemComponent") == Some(1) || text(&values, "ParentKeyName").is_some() {
-        return None;
-    }
-    if let Some(rt) = text(&values, "ReleaseType") {
-        let rt = rt.to_lowercase();
-        if ["update", "hotfix", "security update", "service pack"].contains(&rt.as_str()) {
+    let name = match text(&values, "DisplayName") {
+        Some(n) => n,
+        None if all => sub.to_string(),
+        None => return None,
+    };
+    if !all {
+        if number(&values, "SystemComponent") == Some(1) || text(&values, "ParentKeyName").is_some() {
             return None;
         }
-    }
-    if is_kb_name(&name) {
-        return None;
+        if let Some(rt) = text(&values, "ReleaseType") {
+            let rt = rt.to_lowercase();
+            if ["update", "hotfix", "security update", "service pack"].contains(&rt.as_str()) {
+                return None;
+            }
+        }
+        if is_kb_name(&name) {
+            return None;
+        }
     }
     let uninstall_string = text(&values, "UninstallString");
     let quiet = text(&values, "QuietUninstallString");
     let install_location = text(&values, "InstallLocation")
         .map(|l| p.expand_path(&l))
         .filter(|l| !l.is_empty());
-    if uninstall_string.is_none() && quiet.is_none() && install_location.is_none() {
+    if !all && uninstall_string.is_none() && quiet.is_none() && install_location.is_none() {
         return None;
     }
 
@@ -149,7 +157,8 @@ pub fn registry_programs(p: &Platform) -> Vec<Program> {
         (Hive::CurrentUser, UNINSTALL_USER, "HKCU"),
     ] {
         for sub in p.reg.subkeys(hive, base) {
-            let Some(prog) = read_entry(p, hive, base, &sub, tag) else { continue };
+            let values = p.reg.values(hive, &format!("{base}\\{sub}"));
+            let Some(prog) = read_entry(p, hive, base, &sub, tag, values, false) else { continue };
             let key = (prog.name.to_lowercase(), prog.version.clone().unwrap_or_default().to_lowercase());
             match tag {
                 "HKLM64" => {
@@ -165,39 +174,82 @@ pub fn registry_programs(p: &Platform) -> Vec<Program> {
     out
 }
 
+fn store_program(a: StoreApp) -> Program {
+    let name = a.display_name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| a.name.clone());
+    Program {
+        id: format!("store:{}", a.full_name),
+        is_runtime: false,
+        name,
+        publisher: a.publisher,
+        version: a.version,
+        install_location: a.install_location.map(|l| winpath::clean(&l)).filter(|l| !l.is_empty()),
+        uninstall_string: None,
+        quiet_uninstall_string: None,
+        display_icon: None,
+        install_date: None,
+        estimated_size: None,
+        registry_key: None,
+        msi_product_code: None,
+        installer: InstallerKind::Unknown,
+        source: ProgramSource::Store,
+        is_broken: false,
+        store: Some(StoreInfo { full_name: a.full_name, family_name: a.family_name }),
+        website: None,
+    }
+}
+
+fn sorted(mut v: Vec<Program>) -> Vec<Program> {
+    v.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
+    v
+}
+
 /// Aplicaciones de Microsoft Store desinstalables.
 pub fn store_programs(p: &Platform) -> Vec<Program> {
-    let mut out: Vec<Program> = p
-        .sys
-        .store_apps()
-        .into_iter()
-        .filter(|a| !a.is_framework && !a.non_removable && (a.signature_kind == "Store" || a.signature_kind == "Developer"))
-        .map(|a| {
-            let name = a.display_name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| a.name.clone());
-            Program {
-                id: format!("store:{}", a.full_name),
-                is_runtime: false,
-                name,
-                publisher: a.publisher,
-                version: a.version,
-                install_location: a.install_location.map(|l| winpath::clean(&l)).filter(|l| !l.is_empty()),
-                uninstall_string: None,
-                quiet_uninstall_string: None,
-                display_icon: None,
-                install_date: None,
-                estimated_size: None,
-                registry_key: None,
-                msi_product_code: None,
-                installer: InstallerKind::Unknown,
-                source: ProgramSource::Store,
-                is_broken: false,
-                store: Some(StoreInfo { full_name: a.full_name, family_name: a.family_name }),
-                website: None,
-            }
-        })
-        .collect();
-    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
-    out
+    let apps = p.sys.store_apps().into_iter();
+    sorted(apps.filter(|a| !a.is_framework && !a.non_removable && (a.signature_kind == "Store" || a.signature_kind == "Developer")).map(store_program).collect())
+}
+
+/// Todo lo que Windows tiene instalado, sin filtrar: también componentes, actualizaciones,
+/// entradas sin desinstalador y apps de la Store de todos los usuarios. Sirve para saber si
+/// algo sigue instalado, no para enseñarlo. Cualquier fallo de lectura es un error: con una
+/// lista incompleta no se puede decir que algo ya no está.
+pub fn everything(p: &Platform) -> io::Result<Vec<Program>> {
+    let mut out = Vec::new();
+    for (hive, base, tag) in [(Hive::LocalMachine, UNINSTALL_64, "HKLM64"), (Hive::LocalMachine, UNINSTALL_32, "HKLM32"), (Hive::CurrentUser, UNINSTALL_USER, "HKCU")] {
+        // Una rama que no existe (nadie instaló nada para este usuario) está vacía; otro fallo, no se sabe.
+        let subs = match p.reg.try_subkeys(hive, base) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            r => r?,
+        };
+        for sub in subs {
+            let values = p.reg.try_values(hive, &format!("{base}\\{sub}"))?;
+            out.extend(read_entry(p, hive, base, &sub, tag, values, true));
+        }
+    }
+    out.extend(p.sys.all_store_apps()?.into_iter().map(store_program));
+    Ok(sorted(out))
+}
+
+const PROFILE_LIST: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
+
+/// ¿Hay en el equipo otra persona además de quien mira la pantalla? Cuentas de persona (SID
+/// `S-1-5-21-` o `S-1-12-1-`) con su carpeta de perfil. Si no se sabe quién mira, vale que haya
+/// más de una; si no se puede leer, se supone que sí.
+pub fn other_people(p: &Platform) -> bool {
+    let Ok(subs) = p.reg.try_subkeys(Hive::LocalMachine, PROFILE_LIST) else { return true };
+    let lives = |sid: &str| match p.reg.try_values(Hive::LocalMachine, &format!(r"{PROFILE_LIST}\{sid}")) {
+        Ok(v) => text(&v, "ProfileImagePath").map(|d| p.expand_path(&d)).is_some_and(|d| !d.is_empty() && !p.fs.missing(&d)),
+        Err(_) => true,
+    };
+    // `S-1-5-21-…-1001.bak` es el perfil de la misma cuenta que `S-1-5-21-…-1001`.
+    let who = |s: &str| s.to_ascii_lowercase().trim_end_matches(".bak").to_string();
+    let mut people: Vec<String> = subs.iter().filter(|s| ["S-1-5-21-", "S-1-12-1-"].iter().any(|pre| s.get(..pre.len()).is_some_and(|h| h.eq_ignore_ascii_case(pre)))).filter(|s| lives(s)).map(|s| who(s)).collect();
+    people.sort();
+    people.dedup();
+    match p.sys.user_sid() {
+        Some(me) => people.iter().any(|s| *s != who(&me)),
+        None => people.len() > 1,
+    }
 }
 
 #[cfg(test)]
@@ -215,6 +267,8 @@ mod tests {
     struct StoreSys {
         inner: NullSystem,
         apps: Vec<StoreApp>,
+        sid: Option<String>,
+        fail_all: bool,
     }
     impl System for StoreSys {
         fn processes(&self) -> Vec<ProcessInfo> { self.inner.processes() }
@@ -233,14 +287,41 @@ mod tests {
         fn notify_changes(&self) { self.inner.notify_changes() }
         fn is_elevated(&self) -> bool { self.inner.is_elevated() }
         fn user_language(&self) -> String { self.inner.user_language() }
+        fn user_sid(&self) -> Option<String> { self.sid.clone() }
+        fn all_store_apps(&self) -> io::Result<Vec<StoreApp>> {
+            if self.fail_all { Err(io::Error::from(io::ErrorKind::PermissionDenied)) } else { Ok(self.apps.clone()) }
+        }
+    }
+
+    /// Registro que falla al leer lo que se le diga.
+    struct Flaky(MemRegistry, &'static str);
+    impl Flaky {
+        fn check(&self, path: &str) -> io::Result<()> {
+            if path.to_lowercase().contains(self.1) { Err(io::Error::from(io::ErrorKind::PermissionDenied)) } else { Ok(()) }
+        }
+    }
+    impl crate::platform::Registry for Flaky {
+        fn subkeys(&self, h: Hive, p: &str) -> Vec<String> { self.0.subkeys(h, p) }
+        fn values(&self, h: Hive, p: &str) -> Vec<RegValue> { self.0.values(h, p) }
+        fn key_exists(&self, h: Hive, p: &str) -> bool { self.0.key_exists(h, p) }
+        fn create_key(&self, h: Hive, p: &str) -> io::Result<()> { self.0.create_key(h, p) }
+        fn set_value(&self, h: Hive, p: &str, v: &RegValue) -> io::Result<()> { self.0.set_value(h, p, v) }
+        fn delete_value(&self, h: Hive, p: &str, n: &str) -> io::Result<()> { self.0.delete_value(h, p, n) }
+        fn delete_key_tree(&self, h: Hive, p: &str) -> io::Result<()> { self.0.delete_key_tree(h, p) }
+        fn try_subkeys(&self, h: Hive, p: &str) -> io::Result<Vec<String>> { self.check(p).map(|()| self.0.subkeys(h, p)) }
+        fn try_values(&self, h: Hive, p: &str) -> io::Result<Vec<RegValue>> { self.check(p).map(|()| self.0.values(h, p)) }
     }
 
     fn plat(reg: MemRegistry, fs: MemFs, apps: Vec<StoreApp>) -> Platform {
+        plat_with(Arc::new(reg), fs, apps, None, false)
+    }
+
+    fn plat_with(reg: Arc<dyn crate::platform::Registry>, fs: MemFs, apps: Vec<StoreApp>, sid: Option<&str>, fail_all: bool) -> Platform {
         let dirs = KnownDirs::standard("Ana");
         Platform {
-            reg: Arc::new(reg),
+            reg,
             fs: Arc::new(fs),
-            sys: Arc::new(StoreSys { inner: NullSystem::default(), apps }),
+            sys: Arc::new(StoreSys { inner: NullSystem::default(), apps, sid: sid.map(String::from), fail_all }),
             env: Arc::new(dirs.env_map().into_iter().collect::<HashMap<_, _>>()),
             dirs,
             demo: true,
@@ -381,5 +462,148 @@ mod tests {
         assert!(is_runtime_name("Microsoft .NET Runtime - 8.0.1"));
         assert!(is_runtime_name("DIRECTX Extra"));
         assert!(!is_runtime_name("Firefox"));
+    }
+
+    #[test]
+    fn everything_no_filtra_nada() {
+        let reg = MemRegistry::new();
+        let b = UNINSTALL_64;
+        entry(&reg, Hive::LocalMachine, b, "Sys", vec![RegValue::sz("DisplayName", "Sys"), RegValue::dword("SystemComponent", 1)]);
+        entry(&reg, Hive::LocalMachine, b, "Par", vec![RegValue::sz("DisplayName", "Par"), RegValue::sz("UninstallString", "x"), RegValue::sz("ParentKeyName", "Foo")]);
+        entry(&reg, Hive::LocalMachine, b, "Upd", vec![RegValue::sz("DisplayName", "Upd"), RegValue::sz("ReleaseType", "Security Update")]);
+        entry(&reg, Hive::LocalMachine, b, "KB1", vec![RegValue::sz("DisplayName", "KB5001234")]);
+        entry(&reg, Hive::LocalMachine, b, "SinNombre", vec![RegValue::sz("UninstallString", "x")]);
+        entry(&reg, Hive::LocalMachine, b, "NombreVacio", vec![RegValue::sz("DisplayName", "  ")]);
+        entry(&reg, Hive::LocalMachine, b, "Nada", vec![RegValue::sz("DisplayName", "Nada")]);
+        entry(&reg, Hive::LocalMachine, UNINSTALL_32, "Foo", vec![RegValue::sz("DisplayName", "Foo")]);
+        entry(&reg, Hive::LocalMachine, UNINSTALL_32, "Foo2", vec![RegValue::sz("DisplayName", "Foo")]);
+        entry(&reg, Hive::CurrentUser, UNINSTALL_USER, "Usr", vec![RegValue::sz("DisplayName", "User App")]);
+        let mut fw = app("Fw", true, false, "Store");
+        fw.display_name = Some("Marco".into());
+        let p = plat(reg, MemFs::new(), vec![fw, app("Sys", false, true, "System")]);
+        let all = everything(&p).unwrap();
+        let names: Vec<&str> = all.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(names, vec!["Foo", "Foo", "KB5001234", "Marco", "Nada", "NombreVacio", "Par", "SinNombre", "Sys", "Sys", "Upd", "User App"]);
+        assert!(all.iter().any(|x| x.is_store() && x.name == "Marco"), "también los marcos de la Store");
+        // Ninguna de esas entradas es un programa para quitar.
+        assert!(registry_programs(&p).is_empty());
+    }
+
+    #[test]
+    fn everything_falla_si_algo_no_se_pudo_leer() {
+        let reg = || {
+            let r = MemRegistry::new();
+            entry(&r, Hive::LocalMachine, UNINSTALL_64, "Ok", vec![RegValue::sz("DisplayName", "Ok")]);
+            entry(&r, Hive::LocalMachine, UNINSTALL_64, "Mala", vec![RegValue::sz("DisplayName", "Mala")]);
+            r
+        };
+        let ok = plat_with(Arc::new(Flaky(reg(), "no-existe")), MemFs::new(), vec![], None, false);
+        assert_eq!(everything(&ok).unwrap().len(), 2);
+        // No se puede listar la rama, ni leer una clave, ni las apps de la Store.
+        assert!(everything(&plat_with(Arc::new(Flaky(reg(), "wow6432node")), MemFs::new(), vec![], None, false)).is_err());
+        assert!(everything(&plat_with(Arc::new(Flaky(reg(), "uninstall\\mala")), MemFs::new(), vec![], None, false)).is_err());
+        assert!(everything(&plat_with(Arc::new(reg()), MemFs::new(), vec![], None, true)).is_err());
+    }
+
+    /// Como Windows: una rama que no existe da `NotFound`.
+    struct Strict(MemRegistry);
+    impl crate::platform::Registry for Strict {
+        fn subkeys(&self, h: Hive, p: &str) -> Vec<String> { self.0.subkeys(h, p) }
+        fn values(&self, h: Hive, p: &str) -> Vec<RegValue> { self.0.values(h, p) }
+        fn key_exists(&self, h: Hive, p: &str) -> bool { self.0.key_exists(h, p) }
+        fn create_key(&self, h: Hive, p: &str) -> io::Result<()> { self.0.create_key(h, p) }
+        fn set_value(&self, h: Hive, p: &str, v: &RegValue) -> io::Result<()> { self.0.set_value(h, p, v) }
+        fn delete_value(&self, h: Hive, p: &str, n: &str) -> io::Result<()> { self.0.delete_value(h, p, n) }
+        fn delete_key_tree(&self, h: Hive, p: &str) -> io::Result<()> { self.0.delete_key_tree(h, p) }
+        fn try_subkeys(&self, h: Hive, p: &str) -> io::Result<Vec<String>> {
+            if self.0.key_exists(h, p) { Ok(self.0.subkeys(h, p)) } else { Err(io::ErrorKind::NotFound.into()) }
+        }
+        fn try_values(&self, h: Hive, p: &str) -> io::Result<Vec<RegValue>> {
+            if self.0.key_exists(h, p) { Ok(self.0.values(h, p)) } else { Err(io::ErrorKind::NotFound.into()) }
+        }
+    }
+
+    #[test]
+    fn everything_sin_alguna_rama_no_es_un_error() {
+        // Un usuario sin nada instalado para él no tiene `HKCU\...\Uninstall`.
+        let reg = MemRegistry::new();
+        entry(&reg, Hive::LocalMachine, UNINSTALL_64, "Ok", vec![RegValue::sz("DisplayName", "Ok")]);
+        let p = plat_with(Arc::new(Strict(reg)), MemFs::new(), vec![], None, false);
+        assert_eq!(everything(&p).unwrap().len(), 1);
+    }
+
+    const PROFILES: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
+
+    fn profile(reg: &MemRegistry, sid: &str, path: Option<&str>) {
+        reg.key(Hive::LocalMachine, &format!(r"{PROFILES}\{sid}"));
+        if let Some(path) = path {
+            reg.put(Hive::LocalMachine, &format!(r"{PROFILES}\{sid}"), RegValue::expand_sz("ProfileImagePath", path));
+        }
+    }
+
+    fn people(profiles: &[(&str, Option<&str>)], me: Option<&str>) -> bool {
+        let reg = MemRegistry::new();
+        let fs = MemFs::new();
+        for d in [r"C:\Users\Ana", r"C:\Users\Bob", r"C:\Windows\ServiceProfiles\LocalService"] {
+            fs.add_dir(d, SystemTime::UNIX_EPOCH);
+        }
+        for (sid, path) in profiles {
+            profile(&reg, sid, *path);
+        }
+        other_people(&plat_with(Arc::new(reg), fs, vec![], me, false))
+    }
+
+    const ANA: (&str, Option<&str>) = ("S-1-5-21-1-1001", Some(r"C:\Users\Ana"));
+    const BOB: (&str, Option<&str>) = ("S-1-5-21-1-1002", Some(r"%SystemDrive%\Users\Bob"));
+    const SYSTEM: (&str, Option<&str>) = ("S-1-5-18", Some(r"C:\Windows\system32\config\systemprofile"));
+    const SERVICE: (&str, Option<&str>) = ("S-1-5-19", Some(r"C:\Windows\ServiceProfiles\LocalService"));
+
+    #[test]
+    fn other_people_cuenta_personas_con_perfil() {
+        assert!(!people(&[ANA, SYSTEM, SERVICE], Some("S-1-5-21-1-1001")), "las cuentas del sistema no son personas");
+        assert!(people(&[ANA, BOB, SYSTEM], Some("S-1-5-21-1-1001")));
+        assert!(people(&[ANA, BOB], Some("s-1-5-21-1-1002")), "sin distinguir mayúsculas: ahora la otra es Ana");
+        assert!(!people(&[ANA, ("S-1-5-21-1-1002", Some(r"C:\Users\Fantasma"))], Some("S-1-5-21-1-1001")), "perfil sin carpeta");
+        assert!(!people(&[ANA, ("S-1-5-21-1-1002", None)], Some("S-1-5-21-1-1001")), "perfil sin ruta");
+        assert!(people(&[ANA, ("S-1-12-1-5-6-7-8", Some(r"C:\Users\Bob"))], Some("S-1-5-21-1-1001")), "cuenta de Microsoft o de la empresa");
+        assert!(!people(&[ANA, ("S-1-12-2-5", Some(r"C:\Users\Bob"))], Some("S-1-5-21-1-1001")));
+    }
+
+    #[test]
+    fn other_people_el_bak_es_la_misma_cuenta() {
+        let bak = ("S-1-5-21-1-1001.bak", Some(r"C:\Users\Ana"));
+        assert!(!people(&[ANA, bak], Some("S-1-5-21-1-1001")));
+        assert!(!people(&[ANA, bak], None));
+        assert!(people(&[BOB, bak], Some("S-1-5-21-1-1001")), "el perfil de Bob sigue siendo de otra persona");
+        assert!(people(&[ANA, ("S-1-5-21-1-1002.bak", Some(r"C:\Users\Bob"))], Some("S-1-5-21-1-1001")));
+    }
+
+    #[test]
+    fn other_people_sin_saber_quien_mira() {
+        assert!(!people(&[ANA, SYSTEM], None));
+        assert!(!people(&[], None));
+        assert!(people(&[ANA, BOB], None), "con dos cuentas y sin saber cuál es, hay otra");
+        assert!(!people(&[ANA, ("S-1-5-21-1-1002", Some(r"C:\Users\Fantasma"))], None));
+    }
+
+    #[test]
+    fn other_people_ante_la_duda_dice_que_si() {
+        // Perfil del que no se sabe si existe (disco sin responder).
+        let reg = MemRegistry::new();
+        let fs = MemFs::new();
+        fs.add_dir(r"C:\Users\Ana", SystemTime::UNIX_EPOCH);
+        profile(&reg, ANA.0, ANA.1);
+        profile(&reg, BOB.0, Some(r"D:\Users\Bob"));
+        fs.unknown.lock().unwrap().push(r"D:\Users\Bob".into());
+        assert!(other_people(&plat_with(Arc::new(reg), fs, vec![], Some(ANA.0), false)));
+        // Lista de perfiles ilegible.
+        let reg = MemRegistry::new();
+        profile(&reg, ANA.0, ANA.1);
+        assert!(other_people(&plat_with(Arc::new(Flaky(reg, "profilelist")), MemFs::new(), vec![], Some(ANA.0), false)));
+        // Perfil ilegible.
+        let reg = MemRegistry::new();
+        profile(&reg, ANA.0, ANA.1);
+        profile(&reg, BOB.0, BOB.1);
+        assert!(other_people(&plat_with(Arc::new(Flaky(reg, "1002")), MemFs::new(), vec![], Some(ANA.0), false)));
     }
 }
