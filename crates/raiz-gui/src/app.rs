@@ -80,6 +80,10 @@ pub struct Inventory {
     pub icons: HashMap<String, TextureHandle>,
     /// Programas medidos en esta carga.
     pub measured: HashSet<String>,
+    /// Los que se midieron alguna vez: su tamaño no es solo lo que declara su instalador.
+    pub sized: HashSet<String>,
+    /// En esta carga ya llegaron también las aplicaciones de la Store.
+    pub complete: bool,
     /// Ya llegó la primera lista.
     pub loaded: bool,
     /// Aún se está midiendo.
@@ -110,6 +114,11 @@ impl Inventory {
     /// Meses sin abrirse, y no es algo que trabaje solo por detrás.
     pub fn idle(&self, p: &Program) -> bool {
         !p.is_runtime && self.days(p).is_some_and(|d| d >= IDLE_DAYS) && self.stats.get(&p.id).is_some_and(|s| !s.autostart && s.running_processes == 0)
+    }
+
+    /// Ya se sabe cuándo se abrió cada programa, aunque aún se mida lo que ocupan.
+    pub fn usage_known(&self) -> bool {
+        self.loaded && (!self.measuring || (self.complete && self.programs.iter().all(|p| self.stats.contains_key(&p.id))))
     }
 
     pub fn vigor(&self, p: &Program) -> Vigor {
@@ -268,6 +277,7 @@ impl RaizApp {
     pub fn reload_inventory(&mut self) {
         self.inv.load = self.next_id();
         self.inv.measuring = true;
+        self.inv.complete = false;
         self.inv.measured.clear();
         worker::load_inventory(self.engine.clone(), self.tx.clone(), self.inv.load, self.settings.expiry_days());
     }
@@ -334,7 +344,11 @@ impl RaizApp {
             Msg::Wiz(wid, m) => self.on_wiz_msg(ctx, wid, m),
             Msg::Batch(bid, m) => self.on_batch_msg(bid, m),
             Msg::Quarantine(op) => self.on_quarantine_op(ctx, op),
-            Msg::Startup(list) => self.startup.set(list),
+            Msg::Startup(changes, list) => {
+                if !self.startup.take(changes, list) {
+                    self.load_startup();
+                }
+            }
             Msg::StartupChanged { id, enabled, result } => self.on_startup_changed(ctx, &id, enabled, result),
             Msg::Orphans(id, m) => self.on_orphans(ctx, id, m),
             Msg::Junk(id, m) => self.on_junk(ctx, id, m),
@@ -354,6 +368,8 @@ impl RaizApp {
                 self.inv.loaded = true;
                 self.look_pending();
                 self.home.restart();
+                // No hace falta esperar a que se mida nada: quien venga a esto lo tiene ya.
+                self.load_startup();
                 if self.shot.is_some() {
                     self.apply_shot();
                 }
@@ -361,10 +377,28 @@ impl RaizApp {
             InvMsg::Store(list) => {
                 self.inv.programs.retain(|p| !p.is_store());
                 self.inv.programs.extend(list);
+                self.inv.complete = true;
+                // Lo que se esté limpiando no se interrumpe con otra búsqueda.
+                if self.cleanup.busy() {
+                    self.load_startup();
+                } else {
+                    let id = self.next_id();
+                    self.cleanup.start(id);
+                    worker::survey(self.engine.clone(), self.tx.clone(), id, self.startup.changes(), self.inv.programs.clone());
+                }
             }
             InvMsg::Stats(id, st) => {
+                let mut st = *st;
+                // Al volver a mirar, el tamaño de antes vale hasta que llegue el nuevo.
+                if let Some(old) = self.inv.stats.get(&id).filter(|_| self.inv.sized.contains(&id)) {
+                    st.size_bytes = old.size_bytes;
+                }
+                self.inv.stats.insert(id, st);
+            }
+            InvMsg::Size(id, size) => {
                 self.inv.measured.insert(id.clone());
-                self.inv.stats.insert(id, *st);
+                self.inv.sized.insert(id.clone());
+                self.inv.stats.entry(id).or_default().size_bytes = size;
             }
             InvMsg::Icon(id, img) => {
                 if let Some(icon) = scaled_icon(ctx, &img) {
@@ -375,17 +409,10 @@ impl RaizApp {
                 self.inv.measuring = false;
                 let alive: HashSet<&str> = self.inv.programs.iter().map(|p| p.id.as_str()).collect();
                 self.inv.stats.retain(|id, _| alive.contains(id.as_str()));
+                self.inv.sized.retain(|id| alive.contains(id.as_str()));
                 self.inv.icons.retain(|id, _| alive.contains(id.as_str()));
                 self.list.checked.retain(|id| alive.contains(id.as_str()));
                 self.home.settle();
-                // Lo que se esté limpiando no se interrumpe con otra búsqueda.
-                if self.cleanup.busy() {
-                    worker::load_startup(self.engine.clone(), self.tx.clone(), self.inv.programs.clone());
-                } else {
-                    let id = self.next_id();
-                    self.cleanup.start(id);
-                    worker::survey(self.engine.clone(), self.tx.clone(), id, self.inv.programs.clone());
-                }
             }
         }
     }
@@ -542,7 +569,7 @@ impl RaizApp {
         match self.page {
             Page::Home | Page::Programs if !self.inv.measuring => self.reload_inventory(),
             Page::Cleanup => self.rescan_cleanup(),
-            Page::Startup => worker::load_startup(self.engine.clone(), self.tx.clone(), self.inv.programs.clone()),
+            Page::Startup => self.load_startup(),
             Page::History => worker::load_records(self.engine.clone(), self.tx.clone()),
             _ => {}
         }
@@ -881,7 +908,7 @@ impl eframe::App for RaizApp {
             self.confirm = Some(Confirm::Close);
         }
         let done = crate::crash::on_frame(|| {
-            format!("{} programas, {} con estadísticas, {} iconos, {} entradas guardadas.", self.inv.programs.len(), self.inv.stats.len(), self.inv.icons.len(), self.records.len())
+            format!("{} programas, {} medidos, {} iconos, {} entradas guardadas.", self.inv.programs.len(), self.inv.sized.len(), self.inv.icons.len(), self.records.len())
         });
         if done {
             self.allow_close = true;

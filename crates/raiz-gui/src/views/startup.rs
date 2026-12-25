@@ -15,13 +15,29 @@ pub struct StartupState {
     entries: Option<Vec<StartupEntry>>,
     /// Los que se están cambiando ahora mismo.
     working: HashSet<String>,
+    /// Cuántas veces se ha cambiado algo: una lista que se empezó a leer antes ya no vale.
+    changes: u64,
+    /// Llegó una lista mientras se cambiaba algo: hay que volver a leerla.
+    again: bool,
     show_services: bool,
 }
 
 impl StartupState {
-    pub fn set(&mut self, list: Vec<StartupEntry>) {
+    pub fn changes(&self) -> u64 {
+        self.changes
+    }
+
+    /// Guarda la lista. Falso si hay que leerla otra vez, porque algo cambió mientras se leía.
+    pub fn take(&mut self, changes: u64, list: Vec<StartupEntry>) -> bool {
+        if !self.working.is_empty() {
+            self.again = true;
+            return true;
+        }
+        if changes != self.changes {
+            return false;
+        }
         self.entries = Some(list);
-        self.working.clear();
+        true
     }
 
     /// Cuántos programas se abren solos y se podrían apagar: ni servicios, que no se ven, ni lo que es mejor dejar.
@@ -50,8 +66,16 @@ impl RaizApp {
         }
     }
 
+    pub fn load_startup(&self) {
+        worker::load_startup(self.engine.clone(), self.tx.clone(), self.startup.changes, self.inv.programs.clone());
+    }
+
     pub fn on_startup_changed(&mut self, ctx: &Context, id: &str, on: bool, result: Result<(), String>) {
         self.startup.working.remove(id);
+        self.startup.changes += 1;
+        if self.startup.working.is_empty() && std::mem::take(&mut self.startup.again) {
+            self.load_startup();
+        }
         match result {
             Ok(()) => {
                 if let Some(e) = self.startup.entries.iter_mut().flatten().find(|e| e.id == id) {
@@ -265,11 +289,31 @@ mod tests {
         assert_eq!(st.enabled(), None);
         let mut list = e.startup_entries(&e.programs());
         assert!(list.iter().any(is_service) && list.iter().any(|e| e.missing) && list.iter().any(|e| e.keep));
-        st.set(list.clone());
+        assert!(st.take(0, list.clone()));
         let n = st.enabled().unwrap();
         assert!(n > 0 && n < list.len());
         list.iter_mut().for_each(|e| e.enabled = false);
-        st.set(list);
+        assert!(st.take(0, list));
+        assert_eq!(st.enabled(), Some(0));
+    }
+
+    /// Una lista que se leyó antes de un cambio no lo deshace en la pantalla.
+    #[test]
+    fn una_lista_atrasada_no_pisa_un_cambio() {
+        let e = Engine::demo();
+        let list = e.startup_entries(&e.programs());
+        let mut st = StartupState::default();
+        assert!(st.take(0, list.clone()));
+        let n = st.enabled();
+        let off: Vec<StartupEntry> = list.into_iter().map(|e| StartupEntry { enabled: false, ..e }).collect();
+        st.working.insert("x".into());
+        assert!(st.take(0, off.clone()) && st.again, "se está cambiando algo: se deja para luego");
+        assert_eq!(st.enabled(), n);
+        st.working.clear();
+        st.changes = 1;
+        assert!(!st.take(0, off.clone()), "se leyó antes del cambio: hay que leerla otra vez");
+        assert_eq!(st.enabled(), n);
+        assert!(st.take(1, off));
         assert_eq!(st.enabled(), Some(0));
     }
 }

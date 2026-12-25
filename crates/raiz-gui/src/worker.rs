@@ -61,7 +61,8 @@ pub enum Msg {
     Wiz(u64, WizMsg),
     Batch(u64, BatchMsg),
     Quarantine(QOp),
-    Startup(Vec<StartupEntry>),
+    /// El número es cuántos cambios había hecho el usuario al empezar a leer.
+    Startup(u64, Vec<StartupEntry>),
     StartupChanged { id: String, enabled: bool, result: Res<()> },
     Orphans(u64, OrphanMsg),
     Junk(u64, JunkMsg),
@@ -72,7 +73,10 @@ pub enum Msg {
 pub enum InvMsg {
     Programs(Vec<Program>),
     Store(Vec<Program>),
+    /// Uso y actividad. El tamaño que trae es el que declara su instalador.
     Stats(String, Box<ProgramStats>),
+    /// Lo que ocupa de verdad.
+    Size(String, Option<u64>),
     Icon(String, IconImage),
     /// Ya se midió todo.
     Done,
@@ -213,26 +217,52 @@ pub fn load_inventory(engine: Engine, tx: Tx, generation: u64, days: u32) {
         let progs = catch(|| engine.programs()).unwrap_or_default();
         send(InvMsg::Programs(progs.clone()));
 
-        let (e2, tx2) = (engine.clone(), tx.clone());
-        let store_h = thread::spawn(move || {
-            let s = catch(|| e2.store_programs()).unwrap_or_default();
-            tx2.send(Msg::Inventory(generation, InvMsg::Store(s.clone())));
-            s
+        // Lo rápido de todos (icono y uso) y después cuánto ocupa cada uno, que es recorrer sus
+        // carpetas y puede tardar. Las aplicaciones de la Store llegan más tarde y van por su lado.
+        let (know, known) = std::sync::mpsc::channel::<Arc<(Vec<ProcessInfo>, UsageIndex)>>();
+        thread::scope(|s| {
+            let (engine, send, progs) = (&engine, &send, &progs);
+            let store = s.spawn(move || {
+                let list = catch(|| engine.store_programs()).unwrap_or_default();
+                send(InvMsg::Store(list.clone()));
+                let all: Vec<Program> = progs.iter().chain(&list).cloned().collect();
+                if let Ok(k) = known.recv() {
+                    glance(engine, send, &list, &all, &k.0, &k.1);
+                }
+                (list, all)
+            });
+            let k = Arc::new((catch(|| engine.processes()).unwrap_or_default(), catch(|| engine.usage_index()).unwrap_or_default()));
+            let _ = know.send(k.clone());
+            glance(engine, send, progs, progs, &k.0, &k.1);
+            weigh(engine, send, progs, progs);
+            if let Ok((list, all)) = store.join() {
+                weigh(engine, send, &list, &all);
+            }
         });
-        let usage = catch(|| engine.usage_index()).unwrap_or_default();
-        let procs = catch(|| engine.processes()).unwrap_or_default();
-        measure(&engine, &send, progs.clone(), &progs, &procs, &usage);
-        if let Ok(store) = store_h.join() {
-            let mut all = progs;
-            all.extend(store.iter().cloned());
-            measure(&engine, &send, store, &all, &procs, &usage);
-        }
         send(InvMsg::Done);
     });
 }
 
-/// Tamaño, uso e icono de cada programa, en cuatro hilos.
-fn measure(engine: &Engine, send: &(dyn Fn(InvMsg) + Sync), todo: Vec<Program>, all: &[Program], procs: &[ProcessInfo], usage: &UsageIndex) {
+/// Icono y uso de cada programa.
+fn glance(engine: &Engine, send: &(dyn Fn(InvMsg) + Sync), todo: &[Program], all: &[Program], procs: &[ProcessInfo], usage: &UsageIndex) {
+    four_at_once(todo.iter().collect(), |p| {
+        if let Ok(Some(img)) = catch(|| engine.icon(p, ICON_SIZE)) {
+            send(InvMsg::Icon(p.id.clone(), img));
+        }
+        // Si el motor falla con este programa, se envían datos vacíos y se sigue.
+        let st = catch(|| engine.activity(p, all, procs, usage)).unwrap_or_else(|_| ProgramStats { size_bytes: p.estimated_size, ..Default::default() });
+        send(InvMsg::Stats(p.id.clone(), Box::new(st)));
+    });
+}
+
+/// Lo que ocupa cada uno. Primero los que no declaran nada y los más grandes: los que más cambian lo que se ve.
+fn weigh(engine: &Engine, send: &(dyn Fn(InvMsg) + Sync), todo: &[Program], all: &[Program]) {
+    let mut todo: Vec<&Program> = todo.iter().collect();
+    todo.sort_by_key(|p| std::cmp::Reverse(p.estimated_size.unwrap_or(u64::MAX)));
+    four_at_once(todo, |p| send(InvMsg::Size(p.id.clone(), catch(|| engine.size(p, all)).unwrap_or(p.estimated_size))));
+}
+
+fn four_at_once<T: Send>(todo: Vec<T>, work: impl Fn(T) + Sync) {
     let queue = Mutex::new(VecDeque::from(todo));
     thread::scope(|s| {
         for _ in 0..4 {
@@ -240,13 +270,8 @@ fn measure(engine: &Engine, send: &(dyn Fn(InvMsg) + Sync), todo: Vec<Program>, 
                 loop {
                     // Un mutex envenenado sigue sirviendo: la cola no queda a medias.
                     let next = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
-                    let Some(p) = next else { break };
-                    if let Ok(Some(img)) = catch(|| engine.icon(&p, ICON_SIZE)) {
-                        send(InvMsg::Icon(p.id.clone(), img));
-                    }
-                    // Si el motor falla con este programa, se envían datos vacíos y se sigue.
-                    let st = catch(|| engine.stats(&p, all, procs, usage)).unwrap_or_default();
-                    send(InvMsg::Stats(p.id.clone(), Box::new(st)));
+                    let Some(x) = next else { break };
+                    work(x);
                 }
             });
         }
@@ -524,9 +549,9 @@ pub fn q_delete_all(engine: Engine, tx: Tx, ids: Vec<String>) {
 // ---------------------------------------------------------------- limpieza, arranque y avisos
 
 /// Repaso en segundo plano al abrir: arranque, temporales y sobras, uno detrás de otro.
-pub fn survey(engine: Engine, tx: Tx, id: u64, programs: Vec<Program>) {
+pub fn survey(engine: Engine, tx: Tx, id: u64, changes: u64, programs: Vec<Program>) {
     thread::spawn(move || {
-        tx.send(Msg::Startup(catch(|| engine.startup_entries(&programs)).unwrap_or_default()));
+        tx.send(Msg::Startup(changes, catch(|| engine.startup_entries(&programs)).unwrap_or_default()));
         junk_inner(&engine, &tx, id);
         orphans_inner(&engine, &tx, id);
     });
@@ -575,8 +600,8 @@ pub fn remove_orphans(engine: Engine, tx: Tx, id: u64, name: String, report: Sca
     });
 }
 
-pub fn load_startup(engine: Engine, tx: Tx, programs: Vec<Program>) {
-    thread::spawn(move || tx.send(Msg::Startup(catch(|| engine.startup_entries(&programs)).unwrap_or_default())));
+pub fn load_startup(engine: Engine, tx: Tx, changes: u64, programs: Vec<Program>) {
+    thread::spawn(move || tx.send(Msg::Startup(changes, catch(|| engine.startup_entries(&programs)).unwrap_or_default())));
 }
 
 pub fn set_startup(engine: Engine, tx: Tx, entry: StartupEntry, enabled: bool) {
@@ -619,6 +644,38 @@ mod tests {
         assert_eq!(sum_bytes([u64::MAX, 5, u64::MAX]), u64::MAX);
         assert_eq!(sum_bytes(std::iter::empty()), 0);
         assert_eq!(sum_bytes([1, 2, 3]), 6);
+    }
+
+    /// El uso de todos se sabe antes de ponerse a medir, y al acabar no falta nada.
+    #[test]
+    fn el_uso_llega_antes_que_el_tamano() {
+        let engine = Engine::demo();
+        let (tx, rx) = channel();
+        load_inventory(engine.clone(), Tx::new(tx, egui::Context::default()), 7, 7);
+        let (mut progs, mut store, mut stats, mut sizes) = (Vec::new(), Vec::new(), std::collections::HashMap::new(), std::collections::HashMap::new());
+        loop {
+            match rx.recv_timeout(Duration::from_secs(60)).expect("no termina de mirar") {
+                Msg::Inventory(7, InvMsg::Programs(v)) => progs = v,
+                Msg::Inventory(7, InvMsg::Store(v)) => store = v,
+                Msg::Inventory(7, InvMsg::Stats(id, st)) => assert!(stats.insert(id, st).is_none()),
+                Msg::Inventory(7, InvMsg::Size(id, size)) => {
+                    assert!(stats.contains_key(&id), "{id}: tamaño antes que uso");
+                    assert!(store.iter().any(|p| p.id == id) || progs.iter().all(|p| stats.contains_key(&p.id)), "se pone a medir sin saber aún el uso de todos");
+                    assert!(sizes.insert(id, size).is_none());
+                }
+                Msg::Inventory(7, InvMsg::Done) => break,
+                _ => {}
+            }
+        }
+        assert!(!progs.is_empty() && !store.is_empty());
+        let all: Vec<Program> = progs.iter().chain(&store).cloned().collect();
+        let (procs, usage) = (engine.processes(), engine.usage_index());
+        for p in &all {
+            let full = engine.stats(p, &all, &procs, &usage);
+            assert_eq!(sizes[&p.id], full.size_bytes, "{}", p.name);
+            assert_eq!((stats[&p.id].last_used.is_some(), stats[&p.id].autostart), (full.last_used.is_some(), full.autostart), "{}", p.name);
+        }
+        assert_eq!((stats.len(), sizes.len()), (all.len(), all.len()));
     }
 
     /// Varios programas de la demo: saltar uno no para los demás, y parar sí.
