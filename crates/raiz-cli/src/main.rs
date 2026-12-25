@@ -4,7 +4,7 @@ mod fmt;
 mod resolve;
 
 use std::cell::{Cell, RefCell};
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,6 +57,9 @@ enum Cmd {
         /// Incluye los que usan otros programas y las apps de la Store · Include programs used by others and Store apps
         #[arg(long)]
         all: bool,
+        /// El tamaño que declara cada programa, sin medir sus carpetas · The size each program declares, without measuring its folders
+        #[arg(long)]
+        fast: bool,
     },
     /// Muestra los restos de un programa sin desinstalar nada · Show a program's leftovers without uninstalling
     Scan {
@@ -351,7 +354,7 @@ fn run(cx: &Ctx, cmd: Cmd) -> Result<()> {
         eprintln!("{}", cx.t("[modo demostración: nada se toca en tu equipo]", "[demo mode: nothing on your computer is touched]"));
     }
     match cmd {
-        Cmd::List { json, all } => cmd_list(cx, json, all),
+        Cmd::List { json, all, fast } => cmd_list(cx, json, all, fast),
         Cmd::Scan { programa, json } => cmd_scan(cx, &programa, json),
         Cmd::Uninstall(a) => cmd_uninstall(cx, &a),
         Cmd::Quarantine(q) => cmd_quarantine(cx, q),
@@ -457,7 +460,7 @@ fn progress_fn(lang: Lang, quiet: bool) -> impl Fn(ScanEvent) {
 
 // ---------------------------------------------------------------- list
 
-fn cmd_list(cx: &Ctx, json: bool, all: bool) -> Result<()> {
+fn cmd_list(cx: &Ctx, json: bool, all: bool, fast: bool) -> Result<()> {
     let e = &cx.engine;
     let mut progs = e.programs();
     if all {
@@ -467,7 +470,18 @@ fn cmd_list(cx: &Ctx, json: bool, all: bool) -> Result<()> {
     let usage = e.usage_index();
     let mut visible: Vec<&Program> = progs.iter().filter(|p| all || !p.is_runtime).collect();
     visible.sort_by_key(|p| p.name.to_lowercase());
-    let rows: Vec<(&Program, ProgramStats)> = visible.into_iter().map(|p| (p, e.stats(p, &progs, &procs, &usage))).collect();
+    // Medir las carpetas de todos puede llevar un rato: se ve por dónde va.
+    let (total, live) = (visible.len(), !json && !fast && std::io::stderr().is_terminal());
+    let measure = |(i, p)| {
+        if live {
+            eprint!("\r{} {}/{total} ", cx.t("Midiendo lo que ocupan…", "Measuring their size…"), i + 1);
+        }
+        (p, if fast { e.activity(p, &progs, &procs, &usage) } else { e.stats(p, &progs, &procs, &usage) })
+    };
+    let rows: Vec<(&Program, ProgramStats)> = visible.into_iter().enumerate().map(measure).collect();
+    if live {
+        eprint!("\r{:40}\r", "");
+    }
 
     if json {
         let v: Vec<_> = rows.iter().map(|(p, s)| json!({ "program": p, "stats": s })).collect();
@@ -1059,6 +1073,12 @@ mod tests {
         assert!(es.contains("Nombre") && es.contains("sin datos") && es.contains("programas.") && es.contains("5,0 MB"), "{es}");
         assert!(en.contains("Name") && en.contains("no data") && en.contains("programs.") && en.contains("5.0 MB"), "{en}");
         assert_eq!(es.lines().count(), en.lines().count());
+        // Sin medir: lo que declara cada uno.
+        let fast: serde_json::Value = serde_json::from_str(&ok(&e, Lang::Es, &["list", "--fast", "--json"])).unwrap();
+        let rows = fast.as_array().unwrap();
+        assert!(rows.len() > 10 && rows.iter().all(|r| r["stats"]["size_bytes"] == r["program"]["estimated_size"]));
+        let measured: serde_json::Value = serde_json::from_str(&ok(&e, Lang::Es, &["list", "--json"])).unwrap();
+        assert!(measured.as_array().unwrap().iter().zip(rows).any(|(m, f)| m["stats"]["size_bytes"] != f["stats"]["size_bytes"]));
     }
 
     #[test]
