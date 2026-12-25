@@ -1331,6 +1331,7 @@ fn store_apps_list(c: &Ctx) -> Vec<StoreApp> {
         StoreApp {
             name: name.into(),
             display_name: Some(display.into()),
+            opens_several: false,
             app_id: None,
             in_start: None,
             publisher: Some(publisher.into()),

@@ -274,6 +274,19 @@ fn devolver_va_antes_que_borrar_y_el_dialogo_no_pierde_el_foco() {
     assert_eq!(ui.focused_name(), "Vaciar todo");
 }
 
+#[test]
+fn lo_que_se_busca_y_esta_en_otro_filtro_se_encuentra() {
+    let mut ui = Ui::new(Page::Programs);
+    ui.app.list.query = "visual c++".into();
+    ui.settle();
+    assert_eq!(ui.find("No está en este filtro").len(), 1, "{}", ui.dump());
+    ui.click("Ver en «Componentes»");
+    assert!(!ui.find("Microsoft Visual C++").is_empty(), "{}", ui.dump());
+    ui.app.list.query = "no hay nada que se llame así".into();
+    ui.settle();
+    assert_eq!((ui.find("Nada con ese nombre").len(), ui.find("Ver en ").len()), (1, 0));
+}
+
 /// También al terminar con un programa: lo que no se puede deshacer se pregunta antes.
 #[test]
 fn borrar_ya_lo_guardado_se_pregunta() {

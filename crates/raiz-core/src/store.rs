@@ -97,7 +97,8 @@ pub(crate) fn describe(p: &Platform, app: StoreApp) -> Program {
         };
     let m = m.unwrap_or_default();
     let id = app.app_id.clone().or_else(|| m.opens.map(|o| format!("{}!{o}", app.family_name)));
-    let name = app.display_name.clone().filter(|n| !n.trim().is_empty()).or_else(|| words(p, &app, m.name)).unwrap_or_else(|| readable(&app.name));
+    let (shown, own) = (app.display_name.clone().filter(|n| !n.trim().is_empty()), words(p, &app, m.name));
+    let name = if app.opens_several { own.or(shown) } else { shown.or(own) }.unwrap_or_else(|| readable(&app.name));
     let publisher = words(p, &app, m.publisher).or_else(|| app.publisher.clone().filter(|s| !is_code(s)));
     Program { name, publisher, is_runtime: piece, display_icon: id.map(|i| format!("{APPS_FOLDER}{i}")), ..program(app) }
 }

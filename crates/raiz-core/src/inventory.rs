@@ -321,6 +321,7 @@ mod tests {
         StoreApp {
             name: name.into(),
             display_name: None,
+            opens_several: false,
             app_id: None,
             in_start: None,
             publisher: None,
@@ -454,6 +455,7 @@ mod tests {
         };
         card("Microsoft.Calc", &xml("ms-resource:AppStoreName", "Microsoft Corporation", "default"));
         card("Microsoft.WebpImageExtension", &xml("Webp Image Extensions", "Microsoft Corporation", "none"));
+        card("Acme.Oficina", &xml("Oficina", "Acme", "default"));
         card("453637B3.Music", &xml("ms-resource:NoSeSabe", "Music AB", "default"));
         let with = |name: &str, publisher: &str, shown: Option<&str>, in_start: Option<bool>| StoreApp {
             publisher: Some(publisher.into()),
@@ -470,6 +472,9 @@ mod tests {
             with("Acme.Chat", code, Some("Chat"), Some(true)),
             with("Microsoft.Xbox.TCUI", "Microsoft Corporation", None, Some(false)),
             with("Acme.Desconocida", code, None, None),
+            // Pone varias cosas en el menú Inicio: vale el nombre de todo, si se sabe.
+            StoreApp { opens_several: true, ..with("Acme.Oficina", "Acme", Some("Hojas"), Some(true)) },
+            StoreApp { opens_several: true, ..with("Acme.Correo", "Acme", Some("Agenda"), Some(true)) },
         ];
         let p = plat(MemRegistry::new(), fs, apps);
         let list = store_programs(&p);
@@ -477,11 +482,13 @@ mod tests {
         assert_eq!(
             seen,
             [
+                ("Agenda", Some("Acme"), false, r"shell:AppsFolder\Acme.Correo_abc!Main"),
                 ("Calculadora", Some("Microsoft Corporation"), false, r"shell:AppsFolder\Microsoft.Calc_abc!App"),
                 ("Chat", None, false, r"shell:AppsFolder\Acme.Chat_abc!Main"),
                 // Su ficha no se puede leer y no se sabe si sale en el menú Inicio: mejor enseñarla.
                 ("Desconocida", None, false, ""),
                 ("Music", Some("Music AB"), false, r"shell:AppsFolder\453637B3.Music_abc!App"),
+                ("Oficina", Some("Acme"), false, r"shell:AppsFolder\Acme.Oficina_abc!Main"),
                 ("Webp Image Extensions", Some("Microsoft Corporation"), true, ""),
                 ("Xbox TCUI", Some("Microsoft Corporation"), true, ""),
             ]

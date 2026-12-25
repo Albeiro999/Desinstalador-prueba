@@ -414,6 +414,8 @@ pub struct StoreApp {
     pub name: String,
     /// Como sale en el menú Inicio.
     pub display_name: Option<String>,
+    /// Pone varias cosas en el menú Inicio (Word, Excel…): `display_name` es solo la primera.
+    pub opens_several: bool,
     /// Con qué la abre el menú Inicio (`familia!App`).
     pub app_id: Option<String>,
     /// ¿Sale en el menú Inicio? `None`: no se pudo mirar.

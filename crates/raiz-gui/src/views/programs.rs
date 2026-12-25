@@ -102,6 +102,11 @@ pub struct ListState {
     scroll_to: bool,
 }
 
+/// ¿Se llama así, o lo hace alguien que se llama así? `query` ya viene sin tildes ni mayúsculas.
+fn named(p: &Program, query: &str) -> bool {
+    fold(&p.name).contains(query) || p.publisher.as_deref().is_some_and(|x| fold(x).contains(query))
+}
+
 impl ListState {
     /// Elige un programa quitando lo que pueda esconderlo.
     pub fn focus(&mut self, id: &str) {
@@ -135,7 +140,7 @@ impl ListState {
         for (n, f) in self.counts.iter_mut().zip(Filter::ALL) {
             *n = inv.programs.iter().filter(|p| f.matches(inv, p, components)).count();
         }
-        let mut v: Vec<&Program> = inv.programs.iter().filter(|p| self.filter.matches(inv, p, components) && (key.query.is_empty() || fold(&p.name).contains(&key.query) || p.publisher.as_deref().is_some_and(|x| fold(x).contains(&key.query)))).collect();
+        let mut v: Vec<&Program> = inv.programs.iter().filter(|p| self.filter.matches(inv, p, components) && (key.query.is_empty() || named(p, &key.query))).collect();
         v.sort_by_cached_key(|p| fold(&p.name));
         let used = |p: &Program| inv.stats.get(&p.id).and_then(|s| s.last_used);
         match self.sort {
@@ -414,7 +419,22 @@ impl RaizApp {
         if st.order.is_empty() {
             return match (self.inv.loaded, st.query.is_empty()) {
                 (false, _) => kit::waiting(ui, lang.pick("Mirando qué hay instalado…", "Looking at what is installed…")),
-                (_, false) => kit::empty(ui, "lupa", lang.pick("Nada con ese nombre", "Nothing with that name"), lang.pick("Prueba con otra palabra, o arrastra aquí el acceso directo del programa.", "Try another word, or drag the program's shortcut here.")),
+                (_, false) => {
+                    let query = fold(&st.query);
+                    let hits = |f: Filter| self.inv.programs.iter().filter(|q| f.matches(&self.inv, q, self.settings.show_components) && named(q, &query)).count();
+                    // Puede estar, pero no en este filtro.
+                    let Some((to, n)) = [Filter::All, Filter::Components].into_iter().map(|f| (f, hits(f))).find(|(_, n)| *n > 0) else {
+                        return kit::empty(ui, "lupa", lang.pick("Nada con ese nombre", "Nothing with that name"), lang.pick("Prueba con otra palabra, o arrastra aquí el acceso directo del programa.", "Try another word, or drag the program's shortcut here."));
+                    };
+                    let text = lang.count(n, ("programa coincide", "programas coinciden"), ("program matches", "programs match"));
+                    kit::empty(ui, "lupa", lang.pick("No está en este filtro", "Not in this filter"), &lang.fill("{} en «{}».", "{} in “{}”.", &[&text, &to.label(lang)]));
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(14.0);
+                        if kit::btn(&lang.fill("Ver en «{}»", "See in “{}”", &[&to.label(lang)])).show(ui).clicked() {
+                            st.filter = to;
+                        }
+                    });
+                }
                 (_, true) if st.filter == Filter::Idle => {
                     let text = if !self.inv.usage_known() { lang.pick("Aún se está mirando cuándo se abrió cada uno.", "Still checking when each one was opened.") } else { lang.pick("Windows no recuerda ninguno que lleve meses sin abrirse.", "Windows does not remember any that has not been opened for months.") };
                     kit::empty(ui, "hoja", lang.pick("Nada olvidado", "Nothing forgotten"), text)

@@ -940,11 +940,12 @@ fn publisher_cn(dn: &str) -> String {
 
 /// `mine`: el menú Inicio que se leyó es el de la persona a la que pertenecen las apps.
 fn parse_store_apps(packages: &serde_json::Value, start_apps: &serde_json::Value, mine: bool) -> Vec<StoreApp> {
-    let mut start: HashMap<String, (String, String)> = HashMap::new();
+    // Familia → nombre y app de la primera entrada, y cuántas tiene.
+    let mut start: HashMap<String, (String, String, usize)> = HashMap::new();
     for sa in json_items(start_apps) {
         let (Some(id), Some(name)) = (json_str(sa, "AppID"), json_str(sa, "Name")) else { continue };
         if let Some((family, _)) = id.split_once('!') {
-            start.entry(family.to_lowercase()).or_insert((name, id));
+            start.entry(family.to_lowercase()).or_insert((name, id, 0)).2 += 1;
         }
     }
     // Un menú Inicio vacío es que no se pudo leer.
@@ -954,13 +955,13 @@ fn parse_store_apps(packages: &serde_json::Value, start_apps: &serde_json::Value
         .filter_map(|p| {
             let full_name = json_str(p, "PackageFullName")?;
             let family_name = json_str(p, "PackageFamilyName").unwrap_or_default();
-            let entry = start.get(&family_name.to_lowercase()).cloned();
+            let entry = start.get(&family_name.to_lowercase());
             let in_start = if entry.is_some() { Some(true) } else { known.then_some(false) };
-            let (display_name, app_id) = entry.unzip();
             Some(StoreApp {
                 name: json_str(p, "Name").unwrap_or_else(|| full_name.clone()),
-                display_name,
-                app_id,
+                display_name: entry.map(|e| e.0.clone()),
+                opens_several: entry.is_some_and(|e| e.2 > 1),
+                app_id: entry.map(|e| e.1.clone()),
                 in_start,
                 publisher: json_str(p, "Publisher").map(|d| publisher_cn(&d)),
                 version: json_str(p, "Version"),
@@ -1721,7 +1722,10 @@ mod tests {
         let apps = parse_store_apps(&pk, &sa, true);
         assert_eq!(apps.len(), 1);
         assert_eq!(apps[0].display_name.as_deref(), Some("Foo Pretty"));
-        assert_eq!((apps[0].app_id.as_deref(), apps[0].in_start), (Some("Foo.App_abc!App"), Some(true)));
+        assert_eq!((apps[0].app_id.as_deref(), apps[0].in_start, apps[0].opens_several), (Some("Foo.App_abc!App"), Some(true), false));
+        let two: serde_json::Value = serde_json::from_str(r#"[{"Name":"Agenda","AppID":"Foo.App_abc!A"},{"Name":"Correo","AppID":"foo.app_abc!B"}]"#).unwrap();
+        let app = &parse_store_apps(&pk, &two, true)[0];
+        assert_eq!((app.display_name.as_deref(), app.opens_several), (Some("Agenda"), true));
         // Sin menú Inicio, o con el de otra persona, no se sabe si sale.
         let other: serde_json::Value = serde_json::from_str(r#"[{"Name":"Otra","AppID":"Otra_abc!App"}]"#).unwrap();
         let listed = |start: &serde_json::Value, mine| parse_store_apps(&pk, start, mine)[0].in_start;
