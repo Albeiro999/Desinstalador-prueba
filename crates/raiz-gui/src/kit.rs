@@ -46,6 +46,49 @@ fn focus_ring(ui: &Ui, p: &Palette, rect: Rect, radius: u8, resp: &Response) {
     }
 }
 
+/// Foco sobre algo que pisa la tierra: el color de foco solo no se ve sobre marrón, así que lleva una línea clara dentro.
+pub fn soil_focus_ring(painter: &Painter, rect: Rect, radius: u8, p: &Palette, s: &Soil) {
+    painter.rect_stroke(rect, radius, Stroke::new(2.0, p.info), StrokeKind::Inside);
+    painter.rect_stroke(rect.shrink(2.0), radius.saturating_sub(2), Stroke::new(1.5, s.text), StrokeKind::Inside);
+}
+
+// ================================================================== Lector de pantalla y teclado
+
+/// Cambia el nombre que oye el lector de pantalla, sin tocar lo que se ve: para que «Devolver»
+/// diga qué devuelve.
+pub fn named(resp: &Response, name: impl Into<String>) {
+    let name = name.into();
+    resp.ctx.accesskit_node_builder(resp.id, |n| n.set_label(name));
+}
+
+/// Explicación que se oye después del nombre.
+pub fn described(resp: &Response, text: impl Into<String>) {
+    let text = text.into();
+    resp.ctx.accesskit_node_builder(resp.id, |n| n.set_description(text));
+}
+
+/// Un texto pintado a mano: que el lector de pantalla también lo encuentre.
+pub fn read(ui: &Ui, rect: Rect, salt: impl std::hash::Hash + std::fmt::Debug, text: impl Into<String>) {
+    let text = text.into();
+    ui.interact(rect, ui.scope_id().with(("leer", salt)), Sense::hover()).widget_info(|| WidgetInfo::labeled(Role::Label, true, text.clone()));
+}
+
+/// Un icono suelto. Es un dibujo de la fuente: el lector no tiene que intentar leerlo.
+pub fn glyph(ui: &mut Ui, icon: &str, font: FontId, color: Color32) -> Response {
+    let r = ui.label(RichText::new(icon).font(font).color(color));
+    ui.ctx().accesskit_node_builder(r.id, |n| n.set_hidden());
+    r
+}
+
+/// Si el tabulador ha llevado el foco a algo que no se ve, se desplaza hasta ello. Se llama al
+/// final del contenido de cada zona que se desplaza (egui no lo hace solo).
+pub fn follow_focus(ui: &Ui) {
+    let Some(r) = ui.memory(|m| m.focused()).and_then(|id| ui.ctx().read_response(id)) else { return };
+    if r.gained_focus() && r.layer_id == ui.layer_id() && ui.min_rect().contains(r.rect.center()) && !ui.clip_rect().contains_rect(r.rect) {
+        ui.scroll_to_rect(r.rect.expand(12.0), None);
+    }
+}
+
 // ================================================================== Botones
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -66,10 +109,11 @@ pub struct Btn<'a> {
     min_w: f32,
     height: f32,
     size: f32,
+    leave: f32,
 }
 
 pub fn btn(text: &str) -> Btn<'_> {
-    Btn { text, short: None, icon: None, look: Look::Secondary, enabled: true, min_w: 0.0, height: 38.0, size: 14.5 }
+    Btn { text, short: None, icon: None, look: Look::Secondary, enabled: true, min_w: 0.0, height: 38.0, size: 14.5, leave: 0.0 }
 }
 
 impl<'a> Btn<'a> {
@@ -99,6 +143,11 @@ impl<'a> Btn<'a> {
         self.short = Some(text);
         self
     }
+    /// Ancho que tiene que quedar libre para lo que va detrás: antes usa el texto corto.
+    pub fn leave(mut self, w: f32) -> Self {
+        self.leave = w;
+        self
+    }
     pub fn width(mut self, w: f32) -> Self {
         self.min_w = w;
         self
@@ -119,6 +168,15 @@ impl<'a> Btn<'a> {
         }
     }
 
+    /// Lo que va a ocupar de ancho (con el texto entero): para colocar varios de izquierda a
+    /// derecha pegados al borde derecho.
+    pub fn measure(&self, ui: &Ui) -> f32 {
+        let ig = self.icon.map_or(0.0, |i| galley(ui.painter(), i, theme::icon(self.size + 3.5), Color32::WHITE).size().x);
+        let gap = if self.icon.is_some() && !self.text.is_empty() { 8.0 } else { 0.0 };
+        let pad = if self.height < 34.0 { 12.0 } else { 17.0 };
+        (galley(ui.painter(), self.text, theme::strong(self.size), Color32::WHITE).size().x + gap + ig + pad * 2.0).max(self.min_w)
+    }
+
     pub fn show(self, ui: &mut Ui) -> Response {
         let p = Palette::of(ui);
         let (fill, hover, text, stroke) = self.colors(&p);
@@ -129,7 +187,7 @@ impl<'a> Btn<'a> {
         let pad = if self.height < 34.0 { 12.0 } else { 17.0 };
         let mut g = galley(ui.painter(), self.text, theme::strong(self.size), color);
         let extra = gap + ig.as_ref().map_or(0.0, |i| i.size().x);
-        if let Some(short) = self.short.filter(|_| g.size().x + extra + pad * 2.0 > ui.available_width()) {
+        if let Some(short) = self.short.filter(|_| g.size().x + extra + pad * 2.0 > ui.available_width() - self.leave) {
             g = galley(ui.painter(), short, theme::strong(self.size), color);
         }
         let content = g.size().x + extra;
@@ -197,7 +255,7 @@ pub fn chip(ui: &mut Ui, text: &str, count: Option<usize>, selected: bool) -> Re
     let cg = count.map(|c| galley(ui.painter(), c.to_string(), theme::body(12.5), if selected { p.bg.gamma_multiply(0.75) } else { p.faint }));
     let extra = cg.as_ref().map_or(0.0, |c| c.size().x + 7.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + extra + 26.0, 32.0), Sense::click());
-    resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, text));
+    resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, count.map_or_else(|| text.to_string(), |c| format!("{text}, {c}"))));
     let t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() || resp.has_focus(), ui.style().animation_time);
     let fill = if selected { p.text } else { p.card.lerp_to_gamma(p.press(), t) };
     let stroke = if selected { Stroke::NONE } else { Stroke::new(1.0, p.border) };
@@ -206,7 +264,13 @@ pub fn chip(ui: &mut Ui, text: &str, count: Option<usize>, selected: bool) -> Re
     let w = g.size().x;
     ui.painter().galley(pos2(x, rect.center().y - g.size().y / 2.0), g, color);
     if let Some(c) = cg {
-        ui.painter().galley(pos2(x + w + 7.0, rect.center().y - c.size().y / 2.0), c, color);
+        // Bajo el ratón el fondo se oscurece y el recuento tenue sube a atenuado.
+        let at = pos2(x + w + 7.0, rect.center().y - c.size().y / 2.0);
+        if selected {
+            ui.painter().galley(at, c, color);
+        } else {
+            ui.painter().galley_with_override_text_color(at, c, p.faint.lerp_to_gamma(p.dim, t));
+        }
     }
     focus_ring(ui, &p, rect, 16, &resp);
     resp.on_hover_cursor(CursorIcon::PointingHand)
@@ -251,10 +315,11 @@ pub fn switch(ui: &mut Ui, on: bool, enabled: bool, label: &str) -> Response {
     resp.widget_info(|| WidgetInfo::selected(Role::Switch, enabled, on, label));
     let t = ui.ctx().animate_bool_with_time(resp.id, on, ui.style().animation_time);
     let fade = if enabled { 1.0 } else { 0.45 };
-    let off = if p.dark { p.press() } else { p.border };
+    let (off, edge, off_knob) = p.switch_off();
     ui.painter().rect_filled(rect, 12, off.lerp_to_gamma(p.accent, t).gamma_multiply(fade));
+    ui.painter().rect_stroke(rect, 12, Stroke::new(1.5, edge.gamma_multiply((1.0 - t) * fade)), StrokeKind::Inside);
     let c = pos2(lerp(rect.left() + 12.0..=rect.right() - 12.0, t), rect.center().y);
-    let knob = if p.dark { p.dim.lerp_to_gamma(p.on_accent, t) } else { Color32::WHITE };
+    let knob = off_knob.lerp_to_gamma(if p.dark { p.on_accent } else { Color32::WHITE }, t);
     ui.painter().circle_filled(c, if resp.hovered() && enabled { 9.0 } else { 8.0 }, knob);
     focus_ring(ui, &p, rect, 12, &resp);
     if resp.clicked() {
@@ -308,6 +373,9 @@ pub fn check_row(ui: &mut Ui, value: &mut bool, title: &str, hint: &str) -> bool
     let h = g.size().y + hg.as_ref().map_or(0.0, |x| x.size().y + 2.0) + 10.0;
     let (rect, mut resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
     resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, *value, title));
+    if !hint.is_empty() {
+        described(&resp, hint);
+    }
     paint_tick(ui.painter(), pos2(rect.left() + 12.0, rect.top() + 5.0 + g.size().y / 2.0), if *value { Tick::On } else { Tick::Off }, resp.hovered(), &p);
     let y = rect.top() + 5.0 + g.size().y + 2.0;
     ui.painter().galley(pos2(rect.left() + 34.0, rect.top() + 5.0), g, p.text);
@@ -373,7 +441,7 @@ pub fn notice(ui: &mut Ui, icon: &str, color: Color32, text: &str) {
         ui.set_width(ui.available_width());
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            ui.label(RichText::new(icon).font(theme::icon_fill(18.0)).color(color));
+            glyph(ui, icon, theme::icon_fill(18.0), color);
             ui.add(egui::Label::new(RichText::new(text).font(theme::body(14.0)).color(p.text)).wrap());
         });
     });
@@ -419,12 +487,25 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerRespon
     Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(14).inner_margin(Margin::same(18)).show(ui, add)
 }
 
+/// Ancho del texto de cada una de dos cifras puestas una al lado de otra en `total`.
+pub fn figure_width(total: f32) -> f32 {
+    // 38: margen y borde de cada tarjeta; 14: el hueco entre las dos.
+    ((total - 14.0) / 2.0 - 38.0).clamp(110.0, 192.0)
+}
+
+/// Varias líneas, partiendo por las palabras; lo que pase de `rows` se corta con «…».
+pub fn galley_rows(painter: &Painter, text: &str, font: FontId, color: Color32, width: f32, rows: usize) -> Arc<Galley> {
+    let mut job = egui::text::LayoutJob::simple(truncate_chars(text, 300), font, color, width.max(8.0));
+    job.wrap.max_rows = rows;
+    painter.layout_job(job)
+}
+
 /// Cifra grande con su nombre y una aclaración.
-pub fn figure(ui: &mut Ui, name: &str, value: &str, note: &str, color: Color32) {
+pub fn figure(ui: &mut Ui, name: &str, value: &str, note: &str, color: Color32, width: f32) {
     let p = Palette::of(ui);
     Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(14).inner_margin(Margin::symmetric(18, 14)).show(ui, |ui| {
         ui.vertical(|ui| {
-            ui.set_width(ui.available_width().min(192.0));
+            ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 1.0;
             ui.label(RichText::new(name).font(theme::strong(13.5)).color(p.dim));
             ui.label(RichText::new(value).font(theme::display(29.0)).color(color));
@@ -442,7 +523,9 @@ pub fn page<R>(ui: &mut Ui, max_w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
                 .inner_margin(Margin { left: 28, right: 28, top: 22, bottom: 32 })
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width().min(max_w));
-                    add(ui)
+                    let out = add(ui);
+                    follow_focus(ui);
+                    out
                 })
                 .inner
         })
@@ -460,10 +543,13 @@ pub fn search(ui: &mut Ui, id: egui::Id, value: &mut String, hint: &str, clear: 
     let inner = Rect::from_min_max(pos2(rect.left() + 38.0, rect.top()), pos2(rect.right() - 36.0, rect.bottom()));
     ui.painter().rect(rect, 11, ui.visuals().extreme_bg_color, Stroke::new(1.0, p.border), StrokeKind::Inside);
     ui.painter().text(pos2(rect.left() + 21.0, rect.center().y), Align2::CENTER_CENTER, icons::MAGNIFYING_GLASS, theme::icon(17.0), p.dim);
-    let mut resp = ui.put(
+    // `place` y no `put`: lo siguiente va después de la caja entera, no del texto.
+    let mut resp = ui.place(
         inner,
         egui::TextEdit::singleline(value).id(id).hint_text(RichText::new(hint).color(p.faint)).frame(Frame::NONE).align(Align2::LEFT_CENTER).font(theme::body(14.5)).desired_width(inner.width()),
     );
+    // Sin esto el campo no tiene nombre: lo que se ve dentro es solo una pista.
+    named(&resp, hint);
     if resp.has_focus() {
         ui.painter().rect_stroke(rect, 11, Stroke::new(1.5, p.accent), StrokeKind::Inside);
     }
@@ -473,6 +559,7 @@ pub fn search(ui: &mut Ui, id: egui::Id, value: &mut String, hint: &str, clear: 
         let x = ui.interact(r, id.with("x"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(clear);
         x.widget_info(|| WidgetInfo::labeled(Role::Button, true, clear));
         ui.painter().text(r.center(), Align2::CENTER_CENTER, icons::X, theme::icon(15.0), if x.hovered() { p.text } else { p.dim });
+        focus_ring(ui, &p, r.shrink(2.0), 8, &x);
         wipe |= x.clicked();
     }
     if wipe && !value.is_empty() {
@@ -550,11 +637,30 @@ pub fn paint_path(painter: &Painter, pos: Pos2, anchor: Align2, path: &str, size
     painter.text(pos, anchor, s, font, color)
 }
 
+/// Un fotograma con las fuentes de verdad, `width` puntos de ancho: para medir que algo cabe.
+#[cfg(test)]
+pub fn measure(width: f32, f: impl FnMut(&mut Ui)) {
+    let ctx = egui::Context::default();
+    ctx.set_fonts(theme::fonts());
+    let screen = Rect::from_min_size(Pos2::ZERO, vec2(width, 600.0));
+    let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, f);
+    out.textures_delta.clear();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const S: &str = "Configuración 测试程序 🎮";
+
+    #[test]
+    fn dos_cifras_caben_una_al_lado_de_otra() {
+        // 376: el asistente con letra muy grande en la ventana mínima. 661: a tamaño normal.
+        for total in [376.0, 464.0, 661.0] {
+            assert!(2.0 * (figure_width(total) + 38.0) + 14.0 <= total, "{total}");
+        }
+        assert_eq!(figure_width(661.0), 192.0);
+    }
 
     #[test]
     fn recorte_por_el_final() {

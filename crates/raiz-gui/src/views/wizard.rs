@@ -384,24 +384,35 @@ impl RaizApp {
         let Some(mut wz) = self.wizard.take() else { return };
         let p = Palette::of(ui);
         let now = ui.input(|i| i.time);
-        let side = (ui.available_width() * 0.42).clamp(340.0, 620.0);
+        let side = side_width(ui.available_width());
+        // Con poco ancho los márgenes también se estrechan: los botones tienen que caber.
+        let margin = if side < 340.0 { 20 } else { 34 };
         Panel::left("tierra").exact_size(side).resizable(false).show_separator_line(false).frame(Frame::NONE).show(ui, |ui| self.soil_pane(ui, &mut wz, now));
         let mut act = None;
-        let bar = Frame::new().fill(p.panel).inner_margin(Margin::symmetric(34, 0));
-        if let Some(h) = bar_height(&wz) {
-            Panel::bottom("acciones").exact_size(h).resizable(false).show_separator_line(false).frame(bar).show(ui, |ui| self.actions_bar(ui, &wz, &mut act));
-        }
-        CentralPanel::default().frame(Frame::new().fill(p.bg).inner_margin(Margin { left: 34, right: 24, top: 20, bottom: 0 })).show(ui, |ui| {
-            self.wiz_head(ui, &wz, &mut act);
-            match wz.step {
-                Step::Prepare => self.prepare(ui, &mut wz, &mut act),
-                Step::RestorePoint | Step::Uninstall => self.running(ui, &wz, now, &mut act),
-                Step::Scan => self.scanning(ui, &wz),
-                Step::Review => self.reviewing(ui, &mut wz),
-                Step::StillThere => self.still_there(ui, &wz),
-                Step::Done => self.finished(ui, &wz),
-            }
+        let bar = Frame::new().fill(p.panel).inner_margin(Margin::symmetric(margin, 0));
+        let height = bar_height(&wz);
+        // Se reserva el sitio de la barra y se añade después del contenido: el tabulador va de
+        // arriba abajo.
+        let rest = ui.available_rect_before_wrap();
+        let cut = rest.bottom() - height.unwrap_or(0.0);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rest.with_max_y(cut)), |ui| {
+            CentralPanel::default().frame(Frame::new().fill(p.bg).inner_margin(Margin { left: margin, right: if margin < 34 { 14 } else { 24 }, top: 20, bottom: 0 })).show(ui, |ui| {
+                self.wiz_head(ui, &wz, &mut act);
+                match wz.step {
+                    Step::Prepare => self.prepare(ui, &mut wz, &mut act),
+                    Step::RestorePoint | Step::Uninstall => self.running(ui, &wz, now, &mut act),
+                    Step::Scan => self.scanning(ui, &wz),
+                    Step::Review => self.reviewing(ui, &mut wz),
+                    Step::StillThere => self.still_there(ui, &wz),
+                    Step::Done => self.finished(ui, &wz),
+                }
+            });
         });
+        if let Some(h) = height {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rest.with_min_y(cut)), |ui| {
+                Panel::bottom("acciones").exact_size(h).resizable(false).show_separator_line(false).frame(bar).show(ui, |ui| self.actions_bar(ui, &wz, &mut act));
+            });
+        }
         let quiet = matches!(wz.step, Step::Prepare | Step::StillThere | Step::Done) || wz.mode == Mode::Look;
         if quiet && !wz.busy() && self.confirm.is_none() && ui.input(|i| i.key_pressed(Key::Escape)) {
             act = Some(Act::Close);
@@ -429,7 +440,11 @@ impl RaizApp {
         ui.horizontal(|ui| {
             ui.set_min_height(34.0);
             if wz.mode == Mode::Look {
-                kit::dim(ui, lang.pick("Solo mirar: aquí no se quita nada", "Just looking: nothing is removed here"));
+                // Sin llegar al botón de cerrar: si no cabe, en dos líneas.
+                ui.scope(|ui| {
+                    ui.set_max_width(ui.available_width() - 44.0);
+                    kit::dim(ui, lang.pick("Solo mirar: aquí no se quita nada", "Just looking: nothing is removed here"));
+                });
             } else {
                 let names: &[&str] = match (wz.mode, lang) {
                     (Mode::Normal, Lang::Es) => &["Preparar", "Desinstalar", "Revisar", "Listo"],
@@ -448,7 +463,7 @@ impl RaizApp {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let free = !wz.executing && !matches!(wz.done, DoneState::Working);
-                if kit::icon_btn(ui, icons::X, lang.pick("Cerrar", "Close"), free).clicked() {
+                if kit::icon_btn(ui, icons::X, lang.pick("Cerrar esta pantalla", "Close this screen"), free).clicked() {
                     *act = Some(Act::Close);
                 }
             });
@@ -496,8 +511,13 @@ impl RaizApp {
                     } else {
                         lang.fill("Se guarda {} por si acaso", "Kept for {} just in case", &[&lang.count(self.settings.quarantine_days as usize, ("día", "días"), ("day", "days"))])
                     };
-                    let size = if bytes > 0 { format!("{} · ", fmt_size(lang, bytes)) } else { String::new() };
-                    ui.add(egui::Label::new(RichText::new(size + &after).font(theme::body(14.0)).color(if permanent { p.danger } else { p.dim })).truncate());
+                    let color = if permanent { p.danger } else { p.dim };
+                    let mut text = if bytes > 0 { format!("{} · {after}", fmt_size(lang, bytes)) } else { after.clone() };
+                    // Si no cabe de una vez, el total arriba y los días debajo.
+                    if bytes > 0 && kit::galley(ui.painter(), text.as_str(), theme::body(14.0), color).size().x > ui.available_width() {
+                        text = format!("{}\n{after}", fmt_size(lang, bytes));
+                    }
+                    ui.add(egui::Label::new(RichText::new(text).font(theme::body(14.0)).color(color)).wrap());
                 }
             }
             Step::StillThere => {
@@ -511,12 +531,22 @@ impl RaizApp {
                 let working = matches!(wz.done, DoneState::Working);
                 put(kit::btn(lang.pick("Listo", "Done")).icon(icons::CHECK).primary().enabled(!working).show(ui), Act::Close);
                 let Some(rec) = wz.record.as_ref().filter(|r| !r.permanent && !r.id.is_empty() && matches!(wz.done, DoneState::Idle | DoneState::Working)) else { return };
-                if rec.bytes > 0 && !rec.personal {
-                    let text = lang.fill("Borrar ya esos {} para siempre", "Delete those {} for good now", &[&fmt_size(lang, rec.bytes)]);
-                    let short = lang.fill("Borrar {}", "Delete {}", &[&fmt_size(lang, rec.bytes)]);
-                    put(kit::btn(&text).short(&short).enabled(!working).show(ui).on_hover_text(lang.pick("Los restos guardados ya no se podrán devolver.", "The leftovers kept can no longer be put back.")), Act::Empty);
+                let mut back = kit::btn(lang.pick("Devolver los restos", "Put the leftovers back")).short(lang.pick("Devolver", "Put back")).ghost().enabled(!working);
+                if rec.bytes == 0 || rec.personal {
+                    put(back.show(ui), Act::Undo);
+                    return;
                 }
-                put(kit::btn(lang.pick("Devolver los restos", "Put the leftovers back")).short(lang.pick("Devolver", "Put back")).ghost().enabled(!working).show(ui), Act::Undo);
+                let text = lang.fill("Borrar ya esos {} para siempre", "Delete those {} for good now", &[&fmt_size(lang, rec.bytes)]);
+                // El corto se queda sin la cifra (está en la tarjeta de arriba), nunca sin el «para siempre».
+                let short = lang.pick("Borrar para siempre", "Delete for good").to_string();
+                // «Devolver» va antes y es el primero en acortarse: «para siempre» no se pierde si cabe.
+                // Si no cabe ni así, «Devolver» solo cede lo que necesita el corto.
+                let gap = ui.spacing().item_spacing.x;
+                let full = kit::btn(&text).measure(ui);
+                let fits = kit::btn(lang.pick("Devolver", "Put back")).measure(ui) + gap + full <= ui.available_width();
+                back = back.leave(gap + if fits { full } else { kit::btn(&short).measure(ui) });
+                put(back.show(ui), Act::Undo);
+                put(kit::btn(&text).short(&short).enabled(!working).show(ui).on_hover_text(lang.pick("Los restos guardados ya no se podrán devolver.", "The leftovers kept can no longer be put back.")), Act::Empty);
             }
             _ => {}
         });
@@ -572,6 +602,7 @@ impl RaizApp {
                 let w = ui.available_width();
                 let g = ui.painter().layout(text.clone(), theme::body(15.0), p.text, w - 44.0);
                 let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y.max(26.0)), Sense::hover());
+                kit::read(ui, r, ("paso", i), format!("{}. {text}", i + 1));
                 let c = pos2(r.left() + 13.0, r.top() + 13.0);
                 ui.painter().circle_filled(c, 13.0, p.soft(p.accent));
                 ui.painter().text(c, Align2::CENTER_CENTER, i + 1, theme::display(14.0), p.accent);
@@ -585,6 +616,7 @@ impl RaizApp {
             }
             kit::check_row(ui, &mut wz.restore_point, lang.pick("Crear antes un punto de restauración de Windows", "Create a Windows restore point first"), lang.pick("Tarda un minuto. Sirve para volver atrás todo el sistema si algo sale mal.", "It takes a minute. It lets you roll the whole system back if something goes wrong."));
             ui.add_space(16.0);
+            kit::follow_focus(ui);
         });
     }
 
@@ -598,7 +630,7 @@ impl RaizApp {
         Frame::new().fill(p.soft(p.warn)).corner_radius(12).inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new(icons::APP_WINDOW).font(theme::icon(20.0)).color(p.warn));
+                kit::glyph(ui, icons::APP_WINDOW, theme::icon(20.0), p.warn);
                 let w = ui.available_width() - 120.0;
                 ui.vertical(|ui| {
                     ui.set_width(w);
@@ -635,7 +667,7 @@ impl RaizApp {
         ui.ctx().request_repaint_after(Duration::from_millis(1000 - ((now - wz.since).max(0.0).fract() * 1000.0) as u64));
         let p = Palette::of(ui);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(icons::TIMER).font(theme::icon(20.0)).color(p.accent));
+            kit::glyph(ui, icons::TIMER, theme::icon(20.0), p.accent);
             ui.label(RichText::new(format!("{}:{:02}", secs / 60, secs % 60)).font(theme::display(20.0)).color(p.text));
         });
         if wz.step == Step::Uninstall && !store {
@@ -665,6 +697,12 @@ impl RaizApp {
                 std::cmp::Ordering::Equal => (icons::MAGNIFYING_GLASS, theme::icon(18.0), p.text, p.text),
                 std::cmp::Ordering::Greater => (icons::MINUS, theme::icon(14.0), p.faint, p.faint),
             };
+            let state = match i.cmp(&at) {
+                std::cmp::Ordering::Less => lang.pick("hecho", "done"),
+                std::cmp::Ordering::Equal => lang.pick("buscando ahora", "searching now"),
+                std::cmp::Ordering::Greater => lang.pick("pendiente", "waiting"),
+            };
+            kit::read(ui, r, ("fase", i), format!("{}, {state}", stage_label(lang, *s)));
             ui.painter().text(pos2(r.left() + 10.0, r.center().y), Align2::CENTER_CENTER, icon, font, color);
             ui.painter().text(pos2(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, stage_label(lang, *s), if i == at { theme::strong(14.5) } else { theme::body(14.5) }, text);
         }
@@ -698,22 +736,37 @@ impl RaizApp {
             _ if forced => (lang.fill("{} de {}", "{} from {}", &[&things, &name]), lang.pick("Lo marcado es suyo con seguridad. Quítalo y el programa desaparece.", "What is ticked surely belongs to it. Remove it and the program is gone.").to_string()),
             _ => (lang.fill("Ha dejado {}", "It left {}", &[&things]), lang.fill("{} se ha desinstalado, pero esto se ha quedado. Lo marcado es suyo con seguridad.", "{} has been uninstalled, but this stayed. What is ticked surely belongs to it.", &[&name])),
         };
-        kit::title(ui, &title, 25.0);
-        if !sub.is_empty() {
-            kit::dim(ui, sub);
+        let exec_error = wz.exec_error.clone();
+        let head = |ui: &mut Ui, wz: &Wizard| {
+            kit::title(ui, &title, 25.0);
+            if !sub.is_empty() {
+                kit::dim(ui, sub.as_str());
+            }
+            self.scan_note(ui, wz);
+            if let Some(e) = &exec_error {
+                ui.add_space(6.0);
+                kit::notice(ui, icons::WARNING_CIRCLE, p.danger, &lang.fill("No se pudo quitar: {}", "Could not remove it: {}", &[&i18n::reason(lang, e)]));
+            }
+            ui.add_space(10.0);
+        };
+        // Con la ventana baja la cabecera se desplaza con la lista: fija, casi no la dejaría ver.
+        let short = ui.available_height() < 400.0;
+        if !short {
+            head(ui, wz);
         }
-        self.scan_note(ui, wz);
-        if let Some(e) = &wz.exec_error {
-            ui.add_space(6.0);
-            kit::notice(ui, icons::WARNING_CIRCLE, p.danger, &lang.fill("No se pudo quitar: {}", "Could not remove it: {}", &[&i18n::reason(lang, e)]));
-        }
-        ui.add_space(10.0);
         let mut lit = Vec::new();
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            if short {
+                ui.scope(|ui| {
+                    ui.set_max_width(ui.available_width() - 10.0);
+                    head(ui, wz);
+                });
+            }
             Frame::new().inner_margin(Margin { left: 0, right: 10, top: 2, bottom: 20 }).show(ui, |ui| {
                 if let Some(report) = wz.report.as_mut() {
                     ui.add_enabled_ui(!wz.executing, |ui| lit = review::list(ui, lang, report, &mut wz.review, By::Category, mode != Mode::Look).hovered);
                 }
+                kit::follow_focus(ui);
             });
         });
         if lit != wz.lit {
@@ -761,14 +814,15 @@ impl RaizApp {
                 _ if rec.permanent => (direct.saturating_add(rec.bytes), 0),
                 _ => (direct, rec.bytes),
             };
+            let wide = kit::figure_width(ui.available_width());
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
                 if freed > 0 || kept == 0 {
-                    kit::figure(ui, lang.pick("Liberado ya", "Freed now"), &fmt_size(lang, freed), lang.pick("en tu disco", "on your disk"), p.accent);
+                    kit::figure(ui, lang.pick("Liberado ya", "Freed now"), &fmt_size(lang, freed), lang.pick("en tu disco", "on your disk"), p.accent, wide);
                 }
                 if kept > 0 {
                     let when = if rec.personal { lang.pick("tiene cosas tuyas: se queda hasta que lo vacíes tú", "has things of yours: it stays until you empty it").to_string() } else { lang.fill("se borra al abrir Raíz, desde el {}", "deleted when you open Raíz, from {} on", &[&i18n::fmt_day(lang, rec.created, self.settings.quarantine_days)]) };
-                    kit::figure(ui, lang.pick("Guardado por si acaso", "Kept just in case"), &fmt_size(lang, kept), &when, p.dim);
+                    kit::figure(ui, lang.pick("Guardado por si acaso", "Kept just in case"), &fmt_size(lang, kept), &when, p.dim, wide);
                 }
             });
             ui.add_space(16.0);
@@ -787,6 +841,7 @@ impl RaizApp {
                 for (place, why) in failed.iter().take(40) {
                     let w = ui.available_width() - 12.0;
                     let (r, _) = ui.allocate_exact_size(vec2(w, 38.0), Sense::hover());
+                    kit::read(ui, r, ("fallo", *place), format!("{place}: {}", i18n::reason(lang, why)));
                     kit::paint_path(ui.painter(), pos2(r.left() + 12.0, r.top() + 9.0), Align2::LEFT_CENTER, place, 12.0, p.text, w - 16.0);
                     kit::text_fit(ui.painter(), pos2(r.left() + 12.0, r.top() + 28.0), Align2::LEFT_CENTER, &i18n::reason(lang, why), theme::body(13.0), p.dim, w - 16.0);
                 }
@@ -885,8 +940,15 @@ impl RaizApp {
 
         // ---- Nombres de los grupos y rutas bajo el ratón
         if matches!(wz.step, Step::Scan | Step::Review) {
-            for (cat, n, at) in wz.roots.labels(origin) {
-                caption(&painter, at, r, &lang.number(n as u64), cat.label(lang), &s);
+            let narrow = r.width() < NARROW_SOIL;
+            let mut labels: Vec<_> = wz.roots.labels(origin).into_iter().collect();
+            // De arriba abajo: el que choca con uno ya puesto baja.
+            labels.sort_by(|a, b| a.2.y.total_cmp(&b.2.y));
+            let mut placed = Vec::new();
+            for (cat, n, at) in labels {
+                let n = lang.number(n as u64);
+                // Sin sitio para los nombres: el icono del grupo, el mismo que en la lista.
+                if narrow { tag_caption(&painter, at, r, &n, cat.icon(), &s) } else { caption(&painter, at, r, &n, cat.label(lang), &s, &mut placed) }
             }
             let hit = ui.interact(r, egui::Id::unique("raices"), Sense::hover());
             hit.widget_info(|| WidgetInfo::labeled(Role::Image, true, lang.fill("Dibujo de {} con {} raíces", "Drawing of {} with {} roots", &[&wz.prog.name, &wz.roots.len()])));
@@ -917,6 +979,16 @@ impl Wizard {
     }
 }
 
+/// Lo mínimo que necesita el lado de la derecha: la lista, los pasos y los botones.
+const CONTENT: f32 = 420.0;
+/// Por debajo de este ancho de tierra, los nombres de las raíces se montarían unos sobre otros.
+const NARROW_SOIL: f32 = 300.0;
+
+/// Ancho del panel de tierra. Con la ventana estrecha cede sitio a lo que hay que leer.
+fn side_width(total: f32) -> f32 {
+    (total * 0.42).clamp(340.0, 620.0).min((total - CONTENT).max(180.0))
+}
+
 /// Parte del hueco de tierra que baja la raíz de antes de buscar, según lo que ocupa.
 fn how_deep(bytes: u64) -> f32 {
     (0.56 + (1.0 + bytes as f32 / 1_048_576.0).log10() * 0.1).min(1.0)
@@ -934,8 +1006,10 @@ fn bar_height(wz: &Wizard) -> Option<f32> {
 fn stepper(ui: &mut Ui, names: &[&str], at: usize) {
     let p = Palette::of(ui);
     let gs: Vec<_> = names.iter().enumerate().map(|(i, n)| kit::galley(ui.painter(), *n, if i == at { theme::strong(13.5) } else { theme::body(13.5) }, if i == at { p.text } else { p.dim })).collect();
-    let gap = 34.0;
-    let w: f32 = gs.iter().map(|g| g.size().x).sum::<f32>() + gap * (names.len() - 1) as f32;
+    let text: f32 = gs.iter().map(|g| g.size().x).sum();
+    // Deja sitio al botón de cerrar; si hace falta, los pasos se juntan.
+    let gap = ((ui.available_width() - 44.0 - text) / (names.len() - 1) as f32).clamp(14.0, 34.0);
+    let w: f32 = text + gap * (names.len() - 1) as f32;
     let (r, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{}/{}: {}", at + 1, names.len(), names[at])));
     let mut x = r.left();
@@ -953,8 +1027,19 @@ fn stepper(ui: &mut Ui, names: &[&str], at: usize) {
     }
 }
 
+/// Cuántas cosas hay en un grupo y su icono, bajo su raíz: para la tierra estrecha.
+fn tag_caption(painter: &egui::Painter, at: Pos2, r: Rect, n: &str, icon: &str, s: &Soil) {
+    let (a, b) = (kit::galley(painter, icon, theme::icon(13.0), s.dim), kit::galley(painter, n, theme::display(14.0), s.text));
+    let size = vec2(a.size().x + 3.0 + b.size().x, a.size().y.max(b.size().y));
+    let top = pos2((at.x - size.x / 2.0).clamp(r.left() + 6.0, r.right() - size.x - 6.0), at.y.min(r.bottom() - size.y - 4.0));
+    let c = s.layers[2].gamma_multiply(0.9);
+    painter.rect_filled(Rect::from_min_size(top, size).expand2(vec2(4.0, 0.0)), 8, c);
+    painter.galley(pos2(top.x, top.y + (size.y - a.size().y) / 2.0), a, s.dim);
+    painter.galley(pos2(top.x + size.x - b.size().x, top.y + (size.y - b.size().y) / 2.0), b, s.text);
+}
+
 /// Cuántas cosas hay en un grupo y cómo se llama, bajo su raíz.
-fn caption(painter: &egui::Painter, at: Pos2, r: Rect, n: &str, label: &str, s: &Soil) {
+fn caption(painter: &egui::Painter, at: Pos2, r: Rect, n: &str, label: &str, s: &Soil, placed: &mut Vec<Rect>) {
     let line = |text: &str, font, color, rows| {
         let mut job = LayoutJob::simple(text.into(), font, color, 88.0);
         job.halign = Align::Center;
@@ -963,7 +1048,11 @@ fn caption(painter: &egui::Painter, at: Pos2, r: Rect, n: &str, label: &str, s: 
     };
     let (a, b) = (line(n, theme::display(15.0), s.text, 1), line(label, theme::body(11.5), s.dim, 2));
     let h = a.size().y + b.size().y;
-    let top = pos2(at.x.clamp(r.left() + 48.0, r.right() - 48.0), at.y.min(r.bottom() - h - 4.0));
+    let wide = a.size().x.max(b.size().x);
+    let spot = Rect::from_min_size(pos2(at.x.clamp(r.left() + 48.0, r.right() - 48.0) - wide / 2.0, at.y), vec2(wide, h));
+    let spot = clear_of(spot, placed, r.bottom() - 4.0);
+    placed.push(spot);
+    let top = spot.center_top();
     let dy = a.size().y - 1.0;
     // Un poco de tierra detrás: ni raíces ni líneas cruzan las letras.
     let mut back = Mesh::default();
@@ -972,4 +1061,54 @@ fn caption(painter: &egui::Painter, at: Pos2, r: Rect, n: &str, label: &str, s: 
     painter.add(Shape::mesh(back));
     painter.galley(top, a, s.text);
     painter.galley(top + vec2(0.0, dy), b, s.dim);
+}
+
+/// Baja un rótulo hasta que no pise ninguno de los ya puestos, sin salirse por abajo.
+fn clear_of(mut spot: Rect, placed: &[Rect], floor: f32) -> Rect {
+    for _ in 0..=placed.len() {
+        let Some(hit) = placed.iter().find(|p| p.intersects(spot)) else { break };
+        spot = spot.translate(vec2(0.0, hit.bottom() + 1.0 - spot.top()));
+    }
+    spot.translate(vec2(0.0, (floor - spot.bottom()).min(0.0)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn los_rotulos_de_las_raices_no_se_pisan() {
+        let at = |x, y| Rect::from_min_size(pos2(x, y), vec2(90.0, 32.0));
+        let first = at(100.0, 500.0);
+        let second = clear_of(at(140.0, 518.0), &[first], 640.0);
+        assert!(!second.intersects(first) && second.top() > first.bottom());
+        // El que no choca no se mueve, y ninguno se sale por abajo.
+        assert_eq!(clear_of(at(300.0, 500.0), &[first], 640.0), at(300.0, 500.0));
+        assert!(clear_of(at(300.0, 630.0), &[], 640.0).bottom() <= 640.0);
+    }
+
+    #[test]
+    fn el_panel_de_tierra_cede_sitio() {
+        // Letra muy grande en 900×620: la lista se queda con lo que necesita.
+        assert!(643.0 - side_width(643.0) >= CONTENT);
+        assert!(side_width(643.0) < NARROW_SOIL);
+        // A tamaño normal, como siempre.
+        for total in [900.0, 1240.0, 1600.0f32] {
+            assert_eq!(side_width(total), (total * 0.42).clamp(340.0, 620.0), "{total}");
+        }
+    }
+
+    #[test]
+    fn los_pasos_caben_con_el_boton_de_cerrar() {
+        // Lo que queda a la derecha en la ventana mínima con letra muy grande.
+        let room = 643.0 - side_width(643.0) - 34.0;
+        for names in [["Preparar", "Desinstalar", "Revisar", "Listo"], ["Prepare", "Uninstall", "Review", "Done"]] {
+            kit::measure(room, |ui| {
+                ui.horizontal(|ui| {
+                    stepper(ui, &names, 2);
+                    assert!(ui.min_rect().width() + 42.0 <= room, "{names:?}: {}", ui.min_rect().width());
+                });
+            });
+        }
+    }
 }

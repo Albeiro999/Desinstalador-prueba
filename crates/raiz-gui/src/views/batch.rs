@@ -128,11 +128,18 @@ impl RaizApp {
     pub fn ui_batch(&mut self, ui: &mut Ui) {
         let Some(mut b) = self.batch.take() else { return };
         let p = Palette::of(ui);
-        let strip = (ui.available_height() * 0.36).clamp(214.0, 340.0);
+        let strip = strip_height(ui.available_height());
         let mut act = None;
         Panel::top("plantas").exact_size(strip).resizable(false).show_separator_line(false).frame(Frame::NONE).show(ui, |ui| self.batch_garden(ui, &mut b));
-        Panel::bottom("acciones-varios").exact_size(74.0).resizable(false).show_separator_line(false).frame(Frame::new().fill(p.panel).inner_margin(Margin::symmetric(34, 0))).show(ui, |ui| self.batch_bar(ui, &b, &mut act));
-        CentralPanel::default().frame(Frame::new().fill(p.bg).inner_margin(Margin { left: 34, right: 20, top: 20, bottom: 0 })).show(ui, |ui| self.batch_list(ui, &mut b, &mut act));
+        // La barra se añade después de la lista: el tabulador va de arriba abajo.
+        let rest = ui.available_rect_before_wrap();
+        let cut = rest.bottom() - 74.0;
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rest.with_max_y(cut)), |ui| {
+            CentralPanel::default().frame(Frame::new().fill(p.bg).inner_margin(Margin { left: 34, right: 20, top: 20, bottom: 0 })).show(ui, |ui| self.batch_list(ui, &mut b, &mut act));
+        });
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rest.with_min_y(cut)), |ui| {
+            Panel::bottom("acciones-varios").exact_size(74.0).resizable(false).show_separator_line(false).frame(Frame::new().fill(p.panel).inner_margin(Margin::symmetric(34, 0))).show(ui, |ui| self.batch_bar(ui, &b, &mut act));
+        });
         if b.finished && self.confirm.is_none() && ui.input(|i| i.key_pressed(Key::Escape)) {
             act = Some(Act::Back);
         }
@@ -226,14 +233,15 @@ impl RaizApp {
         area.show(ui, |ui| {
             ui.set_width(ui.available_width() - 14.0);
             if b.finished && gone > 0 {
+                let wide = kit::figure_width(ui.available_width());
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 14.0;
                     if freed > 0 || kept == 0 {
-                        kit::figure(ui, lang.pick("Liberado ya", "Freed now"), &fmt_size(lang, freed), lang.pick("en tu disco", "on your disk"), p.accent);
+                        kit::figure(ui, lang.pick("Liberado ya", "Freed now"), &fmt_size(lang, freed), lang.pick("en tu disco", "on your disk"), p.accent, wide);
                     }
                     if kept > 0 {
                         let days = lang.count(self.settings.quarantine_days as usize, ("día", "días"), ("day", "days"));
-                        kit::figure(ui, lang.pick("Guardado por si acaso", "Kept just in case"), &fmt_size(lang, kept), &lang.fill("se borra al abrir Raíz, pasados {}", "deleted when you open Raíz, after {}", &[&days]), p.dim);
+                        kit::figure(ui, lang.pick("Guardado por si acaso", "Kept just in case"), &fmt_size(lang, kept), &lang.fill("se borra al abrir Raíz, pasados {}", "deleted when you open Raíz, after {}", &[&days]), p.dim, wide);
                     }
                 });
                 ui.add_space(12.0);
@@ -248,6 +256,7 @@ impl RaizApp {
                 }
             }
             ui.add_space(20.0);
+            kit::follow_focus(ui);
         });
     }
 
@@ -292,7 +301,7 @@ impl RaizApp {
                 crumbs(&mut hole, foot, plant_seed(&it.prog), t - 0.35, &s, f);
                 painter.add(Shape::mesh(hole));
                 let k = ((t - 1.0) * 3.0).clamp(0.0, 1.0);
-                painter.text(foot + vec2(0.0, 30.0), Align2::CENTER_CENTER, icons::CHECK_CIRCLE, theme::icon_fill(21.0), s.grass.lerp_to_gamma(s.text, 0.25).gamma_multiply(k));
+                painter.text(foot + vec2(0.0, 30.0), Align2::CENTER_CENTER, icons::CHECK_CIRCLE, theme::icon_fill(21.0), s.grass.lerp_to_gamma(s.text, 0.45).gamma_multiply(k));
             }
             if t.is_some_and(|t| t < 1.8) {
                 ui.ctx().request_repaint();
@@ -335,6 +344,12 @@ impl RaizApp {
     }
 }
 
+/// Alto de la hilera de plantas. Con la ventana baja cede sitio a la lista.
+fn strip_height(total: f32) -> f32 {
+    // 74 de la barra de abajo y 220 de título y un par de filas.
+    (total * 0.36).clamp(214.0, 340.0).min((total - 294.0).max(140.0))
+}
+
 /// No salió: se puede intentar aparte.
 fn failed(s: &BatchStatus) -> bool {
     matches!(s, BatchStatus::StillInstalled | BatchStatus::NoUninstaller | BatchStatus::NeedsAdmin | BatchStatus::Error(_))
@@ -368,9 +383,18 @@ fn status_text(lang: Lang, s: &BatchStatus) -> String {
 
 fn batch_row(ui: &mut Ui, lang: Lang, it: &Item, i: usize, finished: bool, act: &mut Option<Act>) -> Rect {
     let p = Palette::of(ui);
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
     let status = status_text(lang, &it.status);
-    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{}: {status}", it.prog.name)));
+    // Lo que ocupan la semilla y, a la derecha, la marca, la cifra o el botón.
+    let taken = 60.0 + if failed(&it.status) && finished { 190.0 } else { 100.0 };
+    let two = kit::galley(ui.painter(), status.as_str(), theme::body(13.0), p.dim).size().x > ui.available_width() - taken;
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if two { 74.0 } else { 58.0 }), Sense::hover());
+    resp.widget_info(|| {
+        let size = match it.status {
+            BatchStatus::Done { bytes, freed, .. } if freed.saturating_add(bytes) > 0 => format!(" {}", fmt_size(lang, freed.saturating_add(bytes))),
+            _ => String::new(),
+        };
+        WidgetInfo::labeled(Role::Label, true, format!("{}: {status}{size}", it.prog.name))
+    });
     if !ui.is_rect_visible(rect) {
         return rect;
     }
@@ -405,6 +429,7 @@ fn batch_row(ui: &mut Ui, lang: Lang, it: &Item, i: usize, finished: bool, act: 
                 let slot = Rect::from_min_max(pos2(right - 190.0, rect.top()), pos2(right - 30.0, rect.bottom()));
                 let mut sub = ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(Layout::right_to_left(Align::Center)));
                 let b = kit::btn(lang.pick("Hacerlo aparte", "Do it separately")).small().show(&mut sub);
+                kit::named(&b, lang.fill("Hacer {} aparte", "Do {} separately", &[&it.prog.name]));
                 if b.clicked() {
                     *act = Some(Act::Open(i));
                 }
@@ -418,9 +443,12 @@ fn batch_row(ui: &mut Ui, lang: Lang, it: &Item, i: usize, finished: bool, act: 
     }
     let x = rect.left() + 46.0;
     let w = right - x - 14.0;
-    kit::text_fit(&painter, pos2(x, y - 9.5), Align2::LEFT_CENTER, &it.prog.name, theme::strong(14.5), if quiet { p.dim } else { p.text }, w);
+    let up = if two { 8.0 } else { 0.0 };
+    kit::text_fit(&painter, pos2(x, y - 9.5 - up), Align2::LEFT_CENTER, &it.prog.name, theme::strong(14.5), if quiet { p.dim } else { p.text }, w);
     let color = if matches!(it.status, BatchStatus::Launcher(_)) || failed(&it.status) { p.warn } else if running { p.text } else { p.dim };
-    kit::text_fit(&painter, pos2(x, y + 10.0), Align2::LEFT_CENTER, &status, theme::body(13.0), color, w);
+    let g = kit::galley_rows(&painter, &status, theme::body(13.0), color, w, if two { 2 } else { 1 });
+    let first = g.rows.first().map_or(0.0, |r| r.height());
+    painter.galley(pos2(x, y + 10.0 - up - first / 2.0), g, color);
     if ui.rect_contains_pointer(Rect::from_min_max(pos2(x, rect.top()), pos2(right, rect.bottom()))) && matches!(it.status, BatchStatus::Error(_)) {
         resp.on_hover_ui_at_pointer(|ui| {
             ui.set_max_width(420.0);
@@ -452,6 +480,16 @@ mod tests {
         b.kept = Kept::Emptying;
         b.on_emptied(true);
         assert_eq!(b.sums().1, 0);
+    }
+
+    #[test]
+    fn las_plantas_dejan_sitio_a_la_lista() {
+        // Ventana mínima con letra muy grande (443 puntos de alto): quedan al menos 220 para la lista.
+        assert!(443.0 - 74.0 - strip_height(443.0) >= 220.0);
+        // A tamaño normal, como siempre.
+        for total in [620.0, 800.0, 1000.0f32] {
+            assert_eq!(strip_height(total), (total * 0.36).clamp(214.0, 340.0), "{total}");
+        }
     }
 
     #[test]

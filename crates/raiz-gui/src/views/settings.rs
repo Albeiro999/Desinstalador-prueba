@@ -219,7 +219,9 @@ pub fn menu_text(lang: Lang) -> &'static str {
 fn switch_row(ui: &mut Ui, title: &str, hint: &str, value: &mut bool) -> bool {
     let mut changed = false;
     row(ui, title, hint, |ui| {
-        if kit::switch(ui, *value, true, title).clicked() {
+        let sw = kit::switch(ui, *value, true, title);
+        kit::described(&sw, hint);
+        if sw.clicked() {
             *value = !*value;
             changed = true;
         }

@@ -2,8 +2,9 @@
 
 use std::collections::HashSet;
 
+use egui::accesskit::SortDirection;
 use egui::epaint::Mesh;
-use egui::{Align, Align2, CentralPanel, Color32, CursorIcon, EventFilter, Frame, Id, Key, Layout, Margin, Modifiers, Panel, Pos2, Rect, Response, RichText, Role, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
+use egui::{Align, Align2, CentralPanel, Color32, CursorIcon, EventFilter, FocusDirection, Frame, Id, Key, Layout, Margin, Modifiers, Panel, Pos2, Rect, Response, RichText, Role, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use raiz_core::model::Program;
 
 use crate::app::{Confirm, Inventory, RaizApp, ToastKind, plant_seed};
@@ -224,8 +225,10 @@ impl Cols {
         };
         let act = take(w > 560.0 && !card, 122.0);
         let installed = take(w > 850.0, 112.0);
-        let used = take(w > 470.0, 130.0);
-        let size = take(true, 128.0).unwrap_or_default();
+        // Estrecha (letra grande): las columnas se juntan para que el nombre se lea.
+        let tight = w < 640.0;
+        let used = take(w > 470.0, if tight { 112.0 } else { 130.0 });
+        let size = take(true, if tight { 100.0 } else { 128.0 }).unwrap_or_default();
         Cols { size, used, installed, act, name_to: size - 14.0 }
     }
 }
@@ -270,65 +273,79 @@ impl RaizApp {
 
     fn programs_page(&mut self, ui: &mut Ui, st: &mut ListState) -> Option<Act> {
         let p = Palette::of(ui);
-        let lang = self.lang;
         let mut act = None;
         st.arrange(&self.inv, self.settings.show_components, ui.input(|i| i.time));
         if st.selected.as_ref().is_some_and(|id| self.inv.loaded && self.inv.get(id).is_none()) {
             st.selected = None;
         }
-        // ---- Barra de los marcados
-        if !st.checked.is_empty() {
-            Panel::bottom("marcados").exact_size(66.0).resizable(false).show_separator_line(false).frame(Frame::new().fill(p.panel).inner_margin(Margin::symmetric(28, 0))).show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    let bytes = worker::sum_bytes(st.checked.iter().filter_map(|id| self.inv.get(id)).filter_map(|q| self.inv.size(q)));
-                    let n = lang.count(st.checked.len(), ("programa", "programas"), ("program", "programs"));
-                    ui.label(RichText::new(n).font(theme::strong(15.5)).color(p.text));
-                    ui.label(RichText::new(fmt_size(lang, bytes)).font(theme::body(15.0)).color(p.dim));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if kit::btn(&lang.fill("Desinstalar {}", "Uninstall {}", &[&st.checked.len()])).icon(icons::TRASH).primary().show(ui).clicked() {
-                            if st.checked.len() == 1 {
-                                act = st.checked.iter().next().cloned().map(Act::Uninstall);
-                            } else {
-                                self.confirm = Some(Confirm::BatchStart);
-                            }
-                        }
-                        if kit::btn(lang.pick("Desmarcar", "Clear")).ghost().show(ui).clicked() {
-                            st.checked.clear();
-                        }
-                    });
+        // Las zonas se reservan a mano y se añaden en el orden en que se ven, que es el del
+        // tabulador: lista, ficha y barra de los marcados.
+        let full = ui.available_rect_before_wrap();
+        let cut = full.bottom() - if st.checked.is_empty() { 0.0 } else { 66.0 };
+        let body = full.with_max_y(cut);
+        let chosen = st.selected.as_ref().and_then(|id| self.inv.get(id)).cloned();
+        // La ficha, al lado si cabe; si no, por encima de la lista.
+        let beside = full.width() > 960.0;
+        let card_w = if beside && chosen.is_some() { DETAILS } else { 0.0 };
+        ui.scope_builder(egui::UiBuilder::new().max_rect(body.with_max_x(body.right() - card_w)), |ui| {
+            CentralPanel::default().frame(Frame::new().fill(p.bg)).show(ui, |ui| {
+                Frame::new().inner_margin(Margin { left: 28, right: 22, top: 22, bottom: 0 }).show(ui, |ui| {
+                    self.programs_head(ui, st);
+                    ui.add_space(12.0);
+                    self.table(ui, st, &mut act);
                 });
             });
-        }
-        // ---- Ficha: al lado si cabe; si no, por encima de la lista
-        let chosen = st.selected.as_ref().and_then(|id| self.inv.get(id)).cloned();
-        let beside = ui.available_width() > 960.0;
-        if let Some(prog) = chosen.as_ref().filter(|_| beside) {
-            Panel::right("ficha").exact_size(DETAILS).resizable(false).show_separator_line(false).frame(Frame::new().fill(p.panel)).show(ui, |ui| self.details(ui, prog, &mut act));
-        }
-        CentralPanel::default().frame(Frame::new().fill(p.bg)).show(ui, |ui| {
-            let full = ui.max_rect();
-            Frame::new().inner_margin(Margin { left: 28, right: 22, top: 22, bottom: 0 }).show(ui, |ui| {
-                self.programs_head(ui, st);
-                ui.add_space(12.0);
-                self.table(ui, st, &mut act);
-            });
-            if let Some(prog) = chosen.as_ref().filter(|_| !beside) {
-                let rect = Rect::from_min_max(pos2(full.right() - DETAILS, full.top()), full.max);
+        });
+        if let Some(prog) = chosen.as_ref() {
+            let rect = Rect::from_min_max(pos2(body.right() - DETAILS, body.top()), body.max);
+            if !beside {
                 // Tapa la lista: lo de debajo no recibe el ratón.
                 ui.interact(rect, Id::unique("ficha-fondo"), Sense::click());
                 ui.painter().add(kit::shadow(&p).as_shape(rect, 0));
-                ui.painter().rect_filled(rect, 0, p.panel);
-                ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)), |ui| {
-                    ui.set_clip_rect(rect);
-                    self.details(ui, prog, &mut act);
-                });
             }
-        });
+            ui.painter().rect_filled(rect, 0, p.panel);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)), |ui| {
+                ui.set_clip_rect(rect);
+                self.details(ui, prog, &mut act);
+            });
+        }
+        // ---- Barra de los marcados
+        if !st.checked.is_empty() {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(full.with_min_y(cut)), |ui| self.ticked_bar(ui, st, &mut act));
+        }
         let free = self.confirm.is_none() && !ui.memory(|m| m.focused().is_some_and(|f| f == search_id()));
         if free && st.selected.is_some() && ui.input(|i| i.key_pressed(Key::Escape)) {
             act = Some(Act::Close);
         }
         act
+    }
+
+    fn ticked_bar(&mut self, ui: &mut Ui, st: &mut ListState, act: &mut Option<Act>) {
+        let (p, lang) = (Palette::of(ui), self.lang);
+        Panel::bottom("marcados").exact_size(66.0).resizable(false).show_separator_line(false).frame(Frame::new().fill(p.panel).inner_margin(Margin::symmetric(28, 0))).show(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                let bytes = worker::sum_bytes(st.checked.iter().filter_map(|id| self.inv.get(id)).filter_map(|q| self.inv.size(q)));
+                let n = lang.count(st.checked.len(), ("programa", "programas"), ("program", "programs"));
+                ui.label(RichText::new(n).font(theme::strong(15.5)).color(p.text));
+                ui.label(RichText::new(fmt_size(lang, bytes)).font(theme::body(15.0)).color(p.dim));
+                let text = lang.fill("Desinstalar {}", "Uninstall {}", &[&st.checked.len()]);
+                let go = kit::btn(&text).icon(icons::TRASH).primary();
+                let clear = kit::btn(lang.pick("Desmarcar", "Clear")).ghost();
+                // A la derecha, pero añadidos de izquierda a derecha.
+                let room = go.measure(ui) + clear.measure(ui) + ui.spacing().item_spacing.x;
+                ui.add_space((ui.available_width() - room).max(0.0));
+                if clear.show(ui).clicked() {
+                    st.checked.clear();
+                }
+                if go.show(ui).clicked() {
+                    if st.checked.len() == 1 {
+                        *act = st.checked.iter().next().cloned().map(Act::Uninstall);
+                    } else {
+                        self.confirm = Some(Confirm::BatchStart);
+                    }
+                }
+            });
+        });
     }
 
     fn programs_head(&mut self, ui: &mut Ui, st: &mut ListState) {
@@ -348,25 +365,31 @@ impl RaizApp {
                 };
                 kit::dim(ui, sub);
             });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // Pegados a la derecha, pero de izquierda a derecha: así los recorre el tabulador.
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                if kit::icon_btn(ui, icons::ARROWS_CLOCKWISE, lang.pick("Volver a mirar (F5)", "Look again (F5)"), !self.inv.measuring).clicked() {
-                    self.reload_inventory();
-                }
-                let tip = lang.pick("Señala una ventana y Raíz te dice de qué programa es", "Point at a window and Raíz tells you which program it belongs to");
-                if kit::icon_btn(ui, icons::CROSSHAIR, tip, self.hunter.is_none() && self.inv.loaded).clicked() {
-                    self.start_hunter();
-                }
-                let w = (ui.available_width() - 12.0).clamp(150.0, 300.0);
+                let rest = ui.available_width();
+                let buttons = 2.0 * (34.0 + 6.0);
+                let w = (rest - buttons - 12.0).clamp(150.0, 300.0);
+                ui.add_space((rest - w - buttons).max(0.0));
                 let r = kit::search(ui, search_id(), &mut st.query, lang.pick("Buscar", "Search"), lang.pick("Borrar la búsqueda", "Clear the search"), w);
                 if std::mem::take(&mut st.want_search) {
                     r.request_focus();
                 }
                 if r.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown)) {
                     st.want_focus = true;
+                    st.keys = true;
+                    st.scroll_to = true;
                     if st.selected.is_none() {
                         st.step(1);
                     }
+                }
+                let tip = lang.pick("Señala una ventana y Raíz te dice de qué programa es", "Point at a window and Raíz tells you which program it belongs to");
+                if kit::icon_btn(ui, icons::CROSSHAIR, tip, self.hunter.is_none() && self.inv.loaded).clicked() {
+                    self.start_hunter();
+                }
+                if kit::icon_btn(ui, icons::ARROWS_CLOCKWISE, lang.pick("Volver a mirar (F5)", "Look again (F5)"), !self.inv.measuring).clicked() {
+                    self.reload_inventory();
                 }
             });
         });
@@ -407,14 +430,17 @@ impl RaizApp {
         let place = st.selected.as_ref().and_then(|s| st.order.iter().position(|x| x == s));
         list.widget_info(|| {
             let now = place.and_then(|i| Some((i, self.inv.get(st.order.get(i)?)?)));
-            let text = now.map_or_else(|| lang.pick("Programas", "Programs").to_string(), |(i, q)| format!("{}, {}, {}, {}", q.name, self.inv.size(q).map(|b| fmt_size(lang, b)).unwrap_or_default(), self.last_use(q).0, lang.fill("{} de {}", "{} of {}", &[&(i + 1), &st.order.len()])));
+            let text = now.map_or_else(|| lang.pick("Programas", "Programs").to_string(), |(i, q)| format!("{}, {}", self.spoken(q, st.checked.contains(&q.id)), lang.fill("{} de {}", "{} of {}", &[&(i + 1), &st.order.len()])));
             WidgetInfo::labeled(Role::List, true, text)
         });
+        kit::described(&list, lang.pick("Flechas para moverse, Espacio para marcar, Intro para desinstalar.", "Arrows to move, Space to tick, Enter to uninstall."));
         if std::mem::take(&mut st.want_focus) {
             list.request_focus();
         }
-        if list.gained_focus() && ui.input(|i| i.key_pressed(Key::Tab)) {
+        // Con Tab o Mayús+Tab (que llega un fotograma más tarde): se enseña dónde se está.
+        if list.gained_focus() && ui.memory(|m| matches!(m.focused_via(), Some(FocusDirection::Next | FocusDirection::Previous))) {
             st.keys = true;
+            st.scroll_to = true;
         }
         let ring = list.has_focus() && st.keys;
         if list.has_focus() {
@@ -448,6 +474,10 @@ impl RaizApp {
         st.order = order;
         ui.data_mut(|d| d.insert_temp(id, out.state.clamped_offset().y));
         st.over = ui.rect_contains_pointer(view);
+        // Sin ninguno elegido no hay fila que rodear: se rodea la lista.
+        if list.has_focus() && st.selected.as_ref().is_none_or(|s| !st.order.contains(s)) {
+            ui.painter().rect_stroke(view.with_max_x(view.right() - 6.0), 12, Stroke::new(2.0, p.info), StrokeKind::Inside);
+        }
         // La lista se difumina al llegar a la barra de abajo.
         if out.state.clamped_offset().y + view.height() < out.content_size.y - 4.0 {
             fade(ui, Rect::from_min_max(pos2(view.left() - 6.0, view.bottom() - 26.0), pos2(view.right(), view.bottom())), p.bg);
@@ -499,6 +529,10 @@ impl RaizApp {
             let r = Rect::from_min_size(pos2(x - 6.0, rect.top()), vec2(g.size().x + 28.0, rect.height()));
             let resp = ui.interact(r, Id::unique("orden").with(text), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             resp.widget_info(|| WidgetInfo::selected(Role::ColumnHeader, true, current, text));
+            if current {
+                let up = matches!(sort, Sort::Name | Sort::Used) != st.flip;
+                ui.ctx().accesskit_node_builder(resp.id, |n| n.set_sort_direction(if up { SortDirection::Ascending } else { SortDirection::Descending }));
+            }
             let w = g.size().x;
             ui.painter().galley_with_override_text_color(pos2(x, rect.center().y - g.size().y / 2.0), g, if resp.hovered() { p.text } else { color });
             if current {
@@ -525,6 +559,21 @@ impl RaizApp {
         ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, p.border));
     }
 
+    /// Una fila tal como la oye el lector de pantalla.
+    fn spoken(&self, q: &Program, ticked: bool) -> String {
+        let lang = self.lang;
+        let mut parts = vec![q.name.clone()];
+        parts.extend(self.inv.size(q).map(|b| fmt_size(lang, b)));
+        parts.push(self.last_use(q).0);
+        parts.push(if ticked { lang.pick("marcado", "ticked") } else { lang.pick("sin marcar", "not ticked") }.into());
+        if q.is_broken {
+            parts.push(lang.pick("se desinstala mal", "hard to uninstall").into());
+        } else if q.is_runtime {
+            parts.push(lang.pick("componente", "component").into());
+        }
+        parts.join(", ")
+    }
+
     /// Texto y color del último uso.
     fn last_use(&self, q: &Program) -> (String, bool) {
         let lang = self.lang;
@@ -547,6 +596,12 @@ impl RaizApp {
         let painter = ui.painter().clone();
         let fill = if chosen { p.card_hover } else if hot { p.card } else { Color32::TRANSPARENT };
         painter.rect_filled(rect, 12, fill);
+        resp.widget_info(|| WidgetInfo::labeled(Role::ListItem, true, self.spoken(q, ticked)));
+        ui.ctx().accesskit_node_builder(id, |n| n.set_selected(chosen));
+        if chosen {
+            // El fondo solo apenas se distingue (sobre todo en claro): además, una marca.
+            painter.rect_filled(Rect::from_min_max(pos2(rect.left(), rect.top() + 11.0), pos2(rect.left() + 3.0, rect.bottom() - 11.0)), 2, p.accent);
+        }
         if chosen && focus {
             painter.rect_stroke(rect, 12, Stroke::new(2.0, p.info), StrokeKind::Inside);
         }
@@ -554,6 +609,7 @@ impl RaizApp {
 
         let box_rect = Rect::from_center_size(pos2(rect.left() + 18.0, y), vec2(34.0, ROW - 6.0));
         let tick = ui.interact(box_rect, id.with("casilla"), Sense::CLICK).on_hover_cursor(CursorIcon::PointingHand);
+        tick.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, ticked, lang.fill("Marcar {}", "Tick {}", &[&q.name])));
         kit::paint_tick(&painter, box_rect.center(), if ticked { Tick::On } else { Tick::Off }, tick.hovered(), &p);
         if tick.clicked() && !st.checked.remove(&q.id) {
             st.checked.insert(q.id.clone());
@@ -609,6 +665,7 @@ impl RaizApp {
             let b = Rect::from_min_size(pos2(cx, y - 15.0), vec2(112.0, 30.0));
             let text = lang.pick("Desinstalar", "Uninstall");
             let r = ui.interact(b, id.with("quitar"), Sense::CLICK).on_hover_cursor(CursorIcon::PointingHand);
+            r.widget_info(|| WidgetInfo::labeled(Role::Button, true, lang.fill("Desinstalar {}", "Uninstall {}", &[&q.name])));
             painter.rect(b, 9, if r.hovered() { p.accent } else { p.press() }, Stroke::new(1.0, if r.hovered() { p.accent } else { p.border }), StrokeKind::Inside);
             painter.text(b.center(), Align2::CENTER_CENTER, text, theme::strong(13.5), if r.hovered() { p.on_accent } else { p.text });
             if r.clicked() {
@@ -662,7 +719,9 @@ impl RaizApp {
 
     fn details(&self, ui: &mut Ui, q: &Program, act: &mut Option<Act>) {
         let (p, lang) = (Palette::of(ui), self.lang);
-        let (top, _) = ui.allocate_exact_size(vec2(ui.available_width(), 176.0), Sense::hover());
+        // Con la ventana baja el retrato cede sitio a los botones y los datos.
+        let tall = if ui.available_height() < 520.0 { 140.0 } else { 176.0 };
+        let (top, _) = ui.allocate_exact_size(vec2(ui.available_width(), tall), Sense::hover());
         self.portrait(ui, top, q);
         let x = Rect::from_center_size(pos2(top.right() - 26.0, top.top() + 26.0), vec2(34.0, 34.0));
         if kit::icon_btn(&mut ui.new_child(egui::UiBuilder::new().max_rect(x)), icons::X, lang.pick("Cerrar la ficha (Esc)", "Close (Esc)"), true).clicked() {
@@ -692,7 +751,9 @@ impl RaizApp {
                 }
                 let w = ui.available_width();
                 let main = if q.is_broken { lang.pick("Quitar lo que queda", "Remove what is left") } else { lang.pick("Desinstalar", "Uninstall") };
-                if kit::btn(main).icon(icons::TRASH).primary().width(w).show(ui).clicked() {
+                let go = kit::btn(main).icon(icons::TRASH).primary().width(w).show(ui);
+                kit::named(&go, format!("{main}: {}", q.name));
+                if go.clicked() {
                     *act = Some(Act::Uninstall(q.id.clone()));
                 }
                 ui.add_space(3.0);
@@ -722,6 +783,7 @@ impl RaizApp {
                 facts.push((lang.pick("Instalador", "Installer"), installer_label(lang, q).into()));
                 for (name, value) in facts {
                     let (r, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+                    kit::read(ui, r, ("dato", name), format!("{name}: {value}"));
                     ui.painter().text(r.left_center(), Align2::LEFT_CENTER, name, theme::body(13.5), p.dim);
                     kit::text_fit(ui.painter(), pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, &value, theme::strong(13.5), p.text, w - 96.0);
                 }
@@ -731,6 +793,9 @@ impl RaizApp {
                     let text = lang.pick("Copiar la ruta", "Copy the path");
                     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{text}: {dir}")));
                     kit::paint_path(ui.painter(), r.left_center(), Align2::LEFT_CENTER, dir, 12.0, if resp.hovered() { p.text } else { p.dim }, w);
+                    if resp.has_focus() {
+                        ui.painter().rect_stroke(r.expand2(vec2(6.0, 0.0)), 6, Stroke::new(2.0, p.info), StrokeKind::Inside);
+                    }
                     if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!("{dir}\n{text}")).clicked() {
                         ui.ctx().copy_text(dir.clone());
                     }
@@ -747,6 +812,7 @@ impl RaizApp {
                         *act = Some(a);
                     }
                 }
+                kit::follow_focus(ui);
             });
         });
     }
@@ -757,17 +823,19 @@ impl RaizApp {
         let f = kit::feather(ui);
         let painter = ui.painter().with_clip_rect(r);
         painter.rect_filled(r, 0, p.bg.lerp_to_gamma(p.accent, if p.dark { 0.05 } else { 0.08 }));
-        let surface = r.top() + 96.0;
+        // 1 con el retrato entero; menos, todo más pequeño.
+        let k = r.height() / 176.0;
+        let surface = r.top() + 96.0 * k;
         let x = r.center().x;
-        let g = Ground { rect: Rect::from_min_max(pos2(r.left(), surface), r.max), surface, bounds: vec![surface + 52.0], mounds: vec![x], seed: plant_seed(q) };
+        let g = Ground { rect: Rect::from_min_max(pos2(r.left(), surface), r.max), surface, bounds: vec![surface + 52.0 * k], mounds: vec![x], seed: plant_seed(q) };
         let foot: Pos2 = pos2(x, g.top(x) + 2.0);
         let mut m = Mesh::default();
         g.paint(&mut m, &s, f);
-        Roots::new(plant_seed(q), 60.0, 74.0).paint(&mut m, foot + vec2(0.0, 32.0), 1.0, s.root, s.tip, 1.0, f);
-        Plant { seed: plant_seed(q), vigor: self.inv.vigor(q), height: 74.0 }.paint(&mut m, foot, 0.0, 1.0, &s, f);
+        Roots::new(plant_seed(q), 60.0 * k, 74.0).paint(&mut m, foot + vec2(0.0, 32.0 * k), 1.0, s.root, s.tip, 1.0, f);
+        Plant { seed: plant_seed(q), vigor: self.inv.vigor(q), height: 74.0 * k }.paint(&mut m, foot, 0.0, 1.0, &s, f);
         g.grass(&mut m, &s, f);
         painter.add(Shape::mesh(m));
-        kit::seed(&painter, Rect::from_center_size(foot + vec2(0.0, 18.0), vec2(36.0, 36.0)), &q.name, self.inv.icons.get(&q.id), p.dark);
+        kit::seed(&painter, Rect::from_center_size(foot + vec2(0.0, 18.0 * k), vec2(36.0, 36.0) * k), &q.name, self.inv.icons.get(&q.id), p.dark);
     }
 }
 

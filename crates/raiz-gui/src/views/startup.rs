@@ -2,11 +2,11 @@
 
 use std::collections::HashSet;
 
-use egui::{Align2, Color32, Context, Frame, Margin, Rect, RichText, Role, Sense, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2};
+use egui::{Align2, Context, Frame, Margin, Rect, RichText, Role, Sense, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2};
 use raiz_core::startup::{StartupEntry, StartupSource};
 
 use crate::app::{Confirm, Page, RaizApp, ToastKind};
-use crate::i18n::{self, startup_source_label};
+use crate::i18n::{self, Lang, startup_source_label};
 use crate::theme::{self, Palette};
 use crate::{icons, kit, worker};
 
@@ -149,7 +149,7 @@ impl RaizApp {
             Frame::new().fill(p.soft(p.warn)).corner_radius(12).inner_margin(Margin::symmetric(14, 9)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
-                    ui.label(RichText::new(icons::GHOST).font(theme::icon_fill(19.0)).color(p.warn));
+                    kit::glyph(ui, icons::GHOST, theme::icon_fill(19.0), p.warn);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if kit::btn(lang.pick("Ver en Limpieza", "See in Clean-up")).small().show(ui).clicked() {
                             *act = Some(Act::Cleanup);
@@ -186,15 +186,21 @@ impl RaizApp {
         });
     }
 
+    /// «Discord, arranca con Windows». Si se llaman igual dos cosas distintas, se añade desde
+    /// dónde se abre cada una.
+    fn switch_name(&self, e: &StartupEntry) -> String {
+        let lang = self.lang;
+        let name = lang.fill("{}, arranca con Windows", "{}, starts with Windows", &[&e.name]);
+        let twin = self.startup.entries.iter().flatten().any(|x| x.id != e.id && !is_service(x) && x.name == e.name);
+        if twin { format!("{name}, {}", startup_source_label(lang, &e.source)) } else { name }
+    }
+
     fn startup_row(&self, ui: &mut Ui, e: &StartupEntry, first: bool, last: bool, act: &mut Option<Act>) {
         let (p, lang) = (Palette::of(ui), self.lang);
         let prog = e.program.as_deref().and_then(|id| self.inv.get(id));
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
         let state = if e.enabled { lang.pick("encendido", "on") } else { lang.pick("apagado", "off") };
         resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{}, {state}", e.name)));
-        if !ui.is_rect_visible(rect) {
-            return;
-        }
         let r = |b: bool| if b { 13 } else { 0 };
         let painter = ui.painter().clone();
         painter.rect_filled(rect, egui::CornerRadius { nw: r(first), ne: r(first), sw: r(last), se: r(last) }, p.card);
@@ -202,19 +208,12 @@ impl RaizApp {
             painter.hline(rect.shrink2(vec2(16.0, 0.0)).x_range(), rect.top(), Stroke::new(1.0, p.border.gamma_multiply(0.6)));
         }
         let y = rect.center().y;
-        let fade = |c: Color32| if e.enabled { c } else { c.gamma_multiply(0.6) };
         kit::seed(&painter, Rect::from_center_size(pos2(rect.left() + 32.0, y), Vec2::splat(32.0)), prog.map_or(e.name.as_str(), |q| q.name.as_str()), prog.and_then(|q| self.inv.icons.get(&q.id)), p.dark);
 
-        // ---- Interruptor y atajo a su programa
+        // ---- Atajo a su programa e interruptor, añadidos de izquierda a derecha
         let mut right = rect.right() - 16.0;
-        if !is_service(e) {
-            let slot = Rect::from_center_size(pos2(right - 21.0, y), vec2(42.0, 24.0));
-            let mut sub = ui.new_child(egui::UiBuilder::new().max_rect(slot).id_salt(&e.id));
-            if self.startup.working.contains(&e.id) {
-                sub.put(Rect::from_center_size(slot.center(), Vec2::splat(18.0)), egui::Spinner::new().size(18.0).color(p.accent));
-            } else if kit::switch(&mut sub, e.enabled, true, &lang.fill("Abrir {} al encender", "Open {} at startup", &[&e.name])).clicked() {
-                *act = Some(Act::Toggle(e.id.clone()));
-            }
+        let switch_slot = (!is_service(e)).then(|| Rect::from_center_size(pos2(right - 21.0, y), vec2(42.0, 24.0)));
+        if let Some(slot) = switch_slot {
             right = slot.left() - 8.0;
         }
         if let Some(q) = prog {
@@ -225,20 +224,26 @@ impl RaizApp {
             }
             right = slot.left();
         }
+        if let Some(slot) = switch_slot {
+            let mut sub = ui.new_child(egui::UiBuilder::new().max_rect(slot).id_salt(&e.id));
+            if self.startup.working.contains(&e.id) {
+                sub.put(Rect::from_center_size(slot.center(), Vec2::splat(18.0)), egui::Spinner::new().size(18.0).color(p.accent));
+            } else {
+                let sw = kit::switch(&mut sub, e.enabled, true, &self.switch_name(e));
+                kit::described(&sw, lang.fill("Arranque: {}", "Startup: {}", &[&startup_source_label(lang, &e.source)]));
+                if sw.clicked() {
+                    *act = Some(Act::Toggle(e.id.clone()));
+                }
+            }
+        }
 
         // ---- Nombre, de quién es y desde dónde se abre
         let x = rect.left() + 60.0;
         let w = right - x - 14.0;
-        kit::text_fit(&painter, pos2(x, y - 9.5), Align2::LEFT_CENTER, &e.name, theme::strong(14.5), fade(p.text), w);
-        let mut facts: Vec<&str> = Vec::new();
-        if let Some(q) = prog.filter(|q| !q.name.eq_ignore_ascii_case(&e.name)) {
-            facts.push(&q.name);
-        }
-        facts.extend(e.publisher.as_deref());
-        if !is_service(e) {
-            facts.push(startup_source_label(lang, &e.source));
-        }
-        kit::text_fit(&painter, pos2(x, y + 10.0), Align2::LEFT_CENTER, &facts.join(" · "), theme::body(13.0), fade(p.dim), w);
+        kit::text_fit(&painter, pos2(x, y - 9.5), Align2::LEFT_CENTER, &e.name, theme::strong(14.5), if e.enabled { p.text } else { p.dim }, w);
+        let facts = facts(lang, e, prog.map(|q| q.name.as_str()));
+        kit::read(ui, Rect::from_min_size(pos2(x, y + 2.0), vec2(w.max(0.0), 16.0)), ("datos", &e.id), facts.replace(" · ", ", "));
+        kit::text_fit(&painter, pos2(x, y + 10.0), Align2::LEFT_CENTER, &facts, theme::body(13.0), p.dim, w);
         let text = Rect::from_min_max(pos2(x, rect.top()), pos2(right, rect.bottom()));
         if ui.rect_contains_pointer(text) && !e.command.is_empty() {
             // Qué se ejecuta exactamente, para quien quiera saberlo.
@@ -248,6 +253,20 @@ impl RaizApp {
             });
         }
     }
+}
+
+/// La línea de datos de una fila. «Apagado» va delante: es lo que no se puede perder si no cabe.
+fn facts(lang: Lang, e: &StartupEntry, program: Option<&str>) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    if !e.enabled {
+        out.push(lang.pick("Apagado", "Off"));
+    }
+    out.extend(program.filter(|n| !n.eq_ignore_ascii_case(&e.name)));
+    out.extend(e.publisher.as_deref());
+    if !is_service(e) {
+        out.push(startup_source_label(lang, &e.source));
+    }
+    out.join(" · ")
 }
 
 fn section(ui: &mut Ui, title: &str, hint: &str) {
@@ -266,7 +285,8 @@ fn fold_head(ui: &mut Ui, text: &str, open: bool) -> egui::Response {
     let p = Palette::of(ui);
     let g = kit::galley(ui.painter(), text, theme::display(18.0), p.text);
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 30.0, 30.0), Sense::click());
-    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, open, text));
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
+    ui.ctx().accesskit_node_builder(resp.id, |n| n.set_expanded(open));
     let w = g.size().x;
     ui.painter().galley(pos2(rect.left(), rect.center().y - g.size().y / 2.0), g, p.text);
     let c = if resp.hovered() { p.text } else { p.dim };
@@ -281,6 +301,19 @@ fn fold_head(ui: &mut Ui, text: &str, open: bool) -> egui::Response {
 mod tests {
     use super::*;
     use raiz_core::Engine;
+
+    #[test]
+    fn lo_apagado_se_dice_con_palabras() {
+        let e = Engine::demo();
+        let mut x = e.startup_entries(&e.programs()).into_iter().find(|e| !is_service(e)).unwrap();
+        for (lang, off) in [(Lang::Es, "Apagado · "), (Lang::En, "Off · ")] {
+            x.enabled = true;
+            let on = facts(lang, &x, None);
+            assert!(on.ends_with(startup_source_label(lang, &x.source)) && !on.starts_with(off));
+            x.enabled = false;
+            assert_eq!(facts(lang, &x, None), format!("{off}{on}"));
+        }
+    }
 
     #[test]
     fn cuenta_solo_lo_que_se_abre() {

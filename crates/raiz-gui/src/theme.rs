@@ -35,6 +35,8 @@ pub struct Palette {
     pub on_danger: Color32,
     pub warn: Color32,
     pub info: Color32,
+    /// Lo que delimita un control sin texto (el interruptor apagado): al menos 3:1.
+    pub control: Color32,
 }
 
 impl Palette {
@@ -48,14 +50,15 @@ impl Palette {
             border: hex(0x42342A),
             text: hex(0xF3EADB),
             dim: hex(0xBCAC98),
-            faint: hex(0x8D7D6C),
+            faint: hex(0x9F9284),
             accent: hex(0xA3CB5C),
             accent_hover: hex(0xB6DB74),
             on_accent: hex(0x1A2409),
-            danger: hex(0xEB7A60),
+            danger: hex(0xF19A85),
             on_danger: hex(0x2C0D05),
             warn: hex(0xEDB544),
             info: hex(0x86BAC9),
+            control: hex(0x756B64),
         }
     }
 
@@ -69,14 +72,15 @@ impl Palette {
             border: hex(0xCBD5C0),
             text: hex(0x1E281A),
             dim: hex(0x53604B),
-            faint: hex(0x7C8873),
-            accent: hex(0x3B7A22),
-            accent_hover: hex(0x2F661A),
+            faint: hex(0x5F6959),
+            accent: hex(0x31661C),
+            accent_hover: hex(0x27551A),
             on_accent: hex(0xFFFFFF),
-            danger: hex(0xB43C22),
+            danger: hex(0xA4371F),
             on_danger: hex(0xFFFFFF),
-            warn: hex(0x8A5A00),
-            info: hex(0x2A6C80),
+            warn: hex(0x7C5100),
+            info: hex(0x276477),
+            control: hex(0x848A7D),
         }
     }
 
@@ -112,6 +116,12 @@ impl Palette {
 
     pub fn press(&self) -> Color32 {
         if self.dark { hex(0x46382D) } else { hex(0xDFE7D4) }
+    }
+
+    /// Interruptor apagado: (pista, contorno, pomo). En claro la pista entera lleva el color de control;
+    /// en oscuro basta el contorno y el pomo sigue destacando.
+    pub fn switch_off(&self) -> (Color32, Color32, Color32) {
+        if self.dark { (self.press(), self.control, self.dim) } else { (self.control, self.control, Color32::WHITE) }
     }
 }
 
@@ -166,7 +176,7 @@ impl Soil {
                 stone: hex(0x9A7F69),
                 speck: hex(0xA68A72),
                 text: hex(0xFBF5EA),
-                dim: hex(0xE0CFBB),
+                dim: hex(0xEDDFCD),
                 root: hex(0xDCC29D),
                 tip: hex(0xFBF0D9),
                 ghost: hex(0xF0A184),
@@ -277,7 +287,7 @@ fn visuals(p: &Palette) -> Visuals {
     v.warn_fg_color = p.warn;
     v.error_fg_color = p.danger;
     v.selection.bg_fill = p.accent.gamma_multiply(if p.dark { 0.34 } else { 0.26 });
-    v.selection.stroke = Stroke::new(1.0, if p.dark { p.text } else { p.accent });
+    v.selection.stroke = Stroke::new(1.0, if p.dark { p.text } else { p.accent_hover });
     v.slider_trailing_fill = true;
     v.window_shadow = egui::Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_black_alpha(if p.dark { 130 } else { 45 }) };
     v.popup_shadow = egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(if p.dark { 110 } else { 40 }) };
@@ -376,22 +386,89 @@ mod tests {
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
     }
 
+    /// `c` (con su alfa ya multiplicado, como en egui) pintado encima de `bg`.
+    fn over(c: Color32, bg: Color32) -> Color32 {
+        let k = u16::from(255 - c.a());
+        let mix = |c: u8, b: u8| c.saturating_add(((u16::from(b) * k + 127) / 255) as u8);
+        Color32::from_rgb(mix(c.r(), bg.r()), mix(c.g(), bg.g()), mix(c.b(), bg.b()))
+    }
+
+    #[track_caller]
+    fn at_least(min: f32, fg: Color32, bg: Color32, what: &str, dark: bool) {
+        let c = contrast(fg, bg);
+        assert!(c >= min, "{what}, oscuro={dark}: {c:.2} < {min} ({fg:?} sobre {bg:?})");
+    }
+
     #[test]
     fn el_texto_se_lee_en_los_dos_temas() {
         for dark in [true, false] {
             let p = Palette::get(dark);
-            for bg in [p.bg, p.panel, p.card, p.card_hover] {
-                assert!(contrast(p.text, bg) >= 7.0, "texto, oscuro={dark}: {}", contrast(p.text, bg));
-                assert!(contrast(p.dim, bg) >= 4.5, "secundario, oscuro={dark}: {}", contrast(p.dim, bg));
-                assert!(contrast(p.accent, bg) >= 4.0, "acento, oscuro={dark}: {}", contrast(p.accent, bg));
-                assert!(contrast(p.danger, bg) >= 4.0, "peligro, oscuro={dark}: {}", contrast(p.danger, bg));
-                assert!(contrast(p.warn, bg) >= 4.0, "aviso, oscuro={dark}: {}", contrast(p.warn, bg));
+            let pages = [("fondo", p.bg), ("panel", p.panel), ("tarjeta", p.card), ("tarjeta bajo el ratón", p.card_hover)];
+            let signals = [("acento", p.accent), ("peligro", p.danger), ("aviso", p.warn), ("info", p.info)];
+            // El recuadro de las filas desplegadas.
+            let fold = p.card.lerp_to_gamma(p.bg, 0.45);
+            for (name, bg) in pages.into_iter().chain([("desplegado", fold)]) {
+                at_least(7.0, p.text, bg, &format!("texto sobre {name}"), dark);
+                for (fg, c) in [("atenuado", p.dim), ("tenue", p.faint)].into_iter().chain(signals) {
+                    at_least(4.5, c, bg, &format!("{fg} sobre {name}"), dark);
+                }
+                // Etiquetas, avisos y notas de la barra lateral: cada color sobre su propio fondo suave.
+                for (fg, c) in signals.into_iter().chain([("atenuado", p.dim)]) {
+                    let soft = over(p.soft(c), bg);
+                    at_least(4.5, c, soft, &format!("{fg} sobre su fondo suave en {name}"), dark);
+                    at_least(4.5, p.text, soft, &format!("texto sobre fondo suave de {fg} en {name}"), dark);
+                }
             }
-            assert!(contrast(p.on_accent, p.accent) >= 4.5);
-            assert!(contrast(p.on_danger, p.danger) >= 4.5);
+            // El cielo de las pantallas con jardín, los botones bajo el ratón y el campo de buscar.
+            for (name, bg) in [("horizonte", p.horizon()), ("pulsable", p.press())] {
+                at_least(4.5, p.text, bg, &format!("texto sobre {name}"), dark);
+                at_least(4.5, p.dim, bg, &format!("atenuado sobre {name}"), dark);
+            }
+            let field = visuals(&p).extreme_bg_color;
+            at_least(4.5, p.text, field, "texto en el campo", dark);
+            at_least(4.5, p.faint, field, "pista del campo", dark);
+            let v = visuals(&p);
+            at_least(4.5, v.selection.stroke.color, over(v.selection.bg_fill, field), "texto seleccionado", dark);
+            // Recuento del filtro elegido.
+            at_least(4.5, over(p.bg.gamma_multiply(0.75), p.text), p.text, "recuento elegido", dark);
+            // Botones llenos, quietos y bajo el ratón.
+            for (name, fg, bg) in [
+                ("acento", p.on_accent, p.accent),
+                ("acento bajo el ratón", p.on_accent, p.accent_hover),
+                ("peligro", p.on_danger, p.danger),
+                ("peligro bajo el ratón", p.on_danger, p.danger.lerp_to_gamma(p.text, 0.12)),
+            ] {
+                at_least(4.5, fg, bg, &format!("botón de {name}"), dark);
+            }
+            // Rótulos sobre la tierra: capas y tarjetas de hallazgos.
+            let s = Soil::get(dark);
+            let find = s.layers[3].lerp_to_gamma(Color32::BLACK, if dark { 0.28 } else { 0.18 });
+            for l in s.layers.into_iter().chain([find, find.lerp_to_gamma(s.layers[2], 0.8)]) {
+                at_least(4.5, s.text, l, "rótulo en la tierra", dark);
+                at_least(4.5, s.dim, l, "rótulo atenuado en la tierra", dark);
+            }
+        }
+    }
+
+    #[test]
+    fn los_dibujos_con_significado_se_ven() {
+        for dark in [true, false] {
+            let p = Palette::get(dark);
+            let (track, edge, knob) = p.switch_off();
+            for (name, bg) in [("fondo", p.bg), ("tarjeta", p.card)] {
+                at_least(3.0, edge, bg, &format!("interruptor apagado en {name}"), dark);
+                at_least(3.0, p.accent, bg, &format!("interruptor encendido en {name}"), dark);
+                at_least(3.0, p.faint, bg, &format!("casilla sin marcar en {name}"), dark);
+            }
+            at_least(3.0, knob, track, "pomo apagado", dark);
+            at_least(3.0, p.on_accent, p.accent, "pomo encendido", dark);
+            for (name, bg) in [("fondo", p.bg), ("panel", p.panel), ("tarjeta", p.card), ("tarjeta bajo el ratón", p.card_hover)] {
+                at_least(3.0, p.info, bg, &format!("anillo de foco en {name}"), dark);
+            }
+            // Sobre la tierra el anillo lleva además una línea clara por dentro.
             let s = Soil::get(dark);
             for l in s.layers {
-                assert!(contrast(s.text, l) >= 4.5, "texto en la tierra, oscuro={dark}: {}", contrast(s.text, l));
+                at_least(3.0, s.text, l, "anillo de foco en la tierra", dark);
             }
         }
     }
