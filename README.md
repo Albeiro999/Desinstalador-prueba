@@ -84,7 +84,7 @@ Y además:
 
 1. Descarga **[Raiz-instalador.exe](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-instalador.exe)** y ábrelo.
 2. Si Windows dice que «protegió su PC», pulsa **Más información** y luego **Ejecutar de todas formas**.
-3. Pulsa **Instalar**.
+3. Pulsa **Siguiente** y después **Instalar**.
 
 > **¿Por qué avisa Windows?** Porque Raíz es nueva y no lleva una firma de pago. No significa que haya encontrado nada malo. Si quieres comprobar que el archivo es el original, mira [cómo verificarlo](#comprobar-la-descarga).
 

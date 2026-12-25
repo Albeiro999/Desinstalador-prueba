@@ -8,6 +8,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
+use egui::accesskit::Live;
 use egui::epaint::Mesh;
 use egui::{Align, Align2, CentralPanel, Color32, Context, CursorIcon, Frame, Key, Layout, Margin, Modifiers, Panel, Pos2, RichText, Role, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, WidgetInfo, pos2, vec2};
 use raiz_core::Engine;
@@ -80,6 +81,10 @@ pub struct Inventory {
     pub icons: HashMap<String, TextureHandle>,
     /// Programas medidos en esta carga.
     pub measured: HashSet<String>,
+    /// Los que se midieron alguna vez: su tamaño no es solo lo que declara su instalador.
+    pub sized: HashSet<String>,
+    /// En esta carga ya llegaron también las aplicaciones de la Store.
+    pub complete: bool,
     /// Ya llegó la primera lista.
     pub loaded: bool,
     /// Aún se está midiendo.
@@ -110,6 +115,11 @@ impl Inventory {
     /// Meses sin abrirse, y no es algo que trabaje solo por detrás.
     pub fn idle(&self, p: &Program) -> bool {
         !p.is_runtime && self.days(p).is_some_and(|d| d >= IDLE_DAYS) && self.stats.get(&p.id).is_some_and(|s| !s.autostart && s.running_processes == 0)
+    }
+
+    /// Ya se sabe cuándo se abrió cada programa, aunque aún se mida lo que ocupan.
+    pub fn usage_known(&self) -> bool {
+        self.loaded && (!self.measuring || (self.complete && self.programs.iter().all(|p| self.stats.contains_key(&p.id))))
     }
 
     pub fn vigor(&self, p: &Program) -> Vigor {
@@ -150,6 +160,8 @@ pub enum Confirm {
     BatchStart,
     EmptyAll,
     EmptyOne { id: String, name: String },
+    /// Borrar ya lo que se acaba de guardar, al terminar con uno o con varios programas.
+    EmptyNow { bytes: u64 },
     CleanJunk,
     PermanentOn,
     /// Apagar algo que conviene dejar encendido.
@@ -268,6 +280,7 @@ impl RaizApp {
     pub fn reload_inventory(&mut self) {
         self.inv.load = self.next_id();
         self.inv.measuring = true;
+        self.inv.complete = false;
         self.inv.measured.clear();
         worker::load_inventory(self.engine.clone(), self.tx.clone(), self.inv.load, self.settings.expiry_days());
     }
@@ -334,7 +347,11 @@ impl RaizApp {
             Msg::Wiz(wid, m) => self.on_wiz_msg(ctx, wid, m),
             Msg::Batch(bid, m) => self.on_batch_msg(bid, m),
             Msg::Quarantine(op) => self.on_quarantine_op(ctx, op),
-            Msg::Startup(list) => self.startup.set(list),
+            Msg::Startup(changes, list) => {
+                if !self.startup.take(changes, list) {
+                    self.load_startup();
+                }
+            }
             Msg::StartupChanged { id, enabled, result } => self.on_startup_changed(ctx, &id, enabled, result),
             Msg::Orphans(id, m) => self.on_orphans(ctx, id, m),
             Msg::Junk(id, m) => self.on_junk(ctx, id, m),
@@ -354,6 +371,8 @@ impl RaizApp {
                 self.inv.loaded = true;
                 self.look_pending();
                 self.home.restart();
+                // No hace falta esperar a que se mida nada: quien venga a esto lo tiene ya.
+                self.load_startup();
                 if self.shot.is_some() {
                     self.apply_shot();
                 }
@@ -361,10 +380,28 @@ impl RaizApp {
             InvMsg::Store(list) => {
                 self.inv.programs.retain(|p| !p.is_store());
                 self.inv.programs.extend(list);
+                self.inv.complete = true;
+                // Lo que se esté limpiando no se interrumpe con otra búsqueda.
+                if self.cleanup.busy() {
+                    self.load_startup();
+                } else {
+                    let id = self.next_id();
+                    self.cleanup.start(id);
+                    worker::survey(self.engine.clone(), self.tx.clone(), id, self.startup.changes(), self.inv.programs.clone());
+                }
             }
             InvMsg::Stats(id, st) => {
+                let mut st = *st;
+                // Al volver a mirar, el tamaño de antes vale hasta que llegue el nuevo.
+                if let Some(old) = self.inv.stats.get(&id).filter(|_| self.inv.sized.contains(&id)) {
+                    st.size_bytes = old.size_bytes;
+                }
+                self.inv.stats.insert(id, st);
+            }
+            InvMsg::Size(id, size) => {
                 self.inv.measured.insert(id.clone());
-                self.inv.stats.insert(id, *st);
+                self.inv.sized.insert(id.clone());
+                self.inv.stats.entry(id).or_default().size_bytes = size;
             }
             InvMsg::Icon(id, img) => {
                 if let Some(icon) = scaled_icon(ctx, &img) {
@@ -375,17 +412,10 @@ impl RaizApp {
                 self.inv.measuring = false;
                 let alive: HashSet<&str> = self.inv.programs.iter().map(|p| p.id.as_str()).collect();
                 self.inv.stats.retain(|id, _| alive.contains(id.as_str()));
+                self.inv.sized.retain(|id| alive.contains(id.as_str()));
                 self.inv.icons.retain(|id, _| alive.contains(id.as_str()));
                 self.list.checked.retain(|id| alive.contains(id.as_str()));
                 self.home.settle();
-                // Lo que se esté limpiando no se interrumpe con otra búsqueda.
-                if self.cleanup.busy() {
-                    worker::load_startup(self.engine.clone(), self.tx.clone(), self.inv.programs.clone());
-                } else {
-                    let id = self.next_id();
-                    self.cleanup.start(id);
-                    worker::survey(self.engine.clone(), self.tx.clone(), id, self.inv.programs.clone());
-                }
             }
         }
     }
@@ -542,7 +572,7 @@ impl RaizApp {
         match self.page {
             Page::Home | Page::Programs if !self.inv.measuring => self.reload_inventory(),
             Page::Cleanup => self.rescan_cleanup(),
-            Page::Startup => worker::load_startup(self.engine.clone(), self.tx.clone(), self.inv.programs.clone()),
+            Page::Startup => self.load_startup(),
             Page::History => worker::load_records(self.engine.clone(), self.tx.clone()),
             _ => {}
         }
@@ -571,13 +601,13 @@ impl RaizApp {
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 if self.engine.is_demo() {
-                    side_note(ui, icons::EYE, p.info, lang.pick("Demostración", "Demo"), lang.pick("Programas inventados: nada de lo que hagas aquí toca tu equipo.", "Made-up programs: nothing you do here touches your computer."), narrow);
+                    side_note(ui, icons::EYE, p.info, lang.pick("Demostración", "Demo"), lang.pick("Programas inventados: nada de lo que hagas aquí toca tu equipo.", "Made-up programs: nothing you do here touches your computer."), narrow, false);
                 } else if !self.is_admin {
-                    side_note(ui, icons::WARNING, p.warn, lang.pick("Sin permisos", "No permissions"), lang.pick("Raíz no tiene permisos de administrador: habrá cosas que no podrá ver ni quitar. Ciérrala y ábrela con «Ejecutar como administrador».", "Raíz has no administrator permissions: some things cannot be seen or removed. Close it and open it with “Run as administrator”."), narrow);
+                    side_note(ui, icons::WARNING, p.warn, lang.pick("Sin permisos", "No permissions"), lang.pick("Raíz no tiene permisos de administrador: habrá cosas que no podrá ver ni quitar. Ciérrala y ábrela con «Ejecutar como administrador».", "Raíz has no administrator permissions: some things cannot be seen or removed. Close it and open it with “Run as administrator”."), narrow, false);
                 }
                 if let Some(r) = self.update.clone() {
                     let text = lang.fill("Versión {}", "Version {}", &[&r.version]);
-                    if side_note(ui, icons::DOWNLOAD_SIMPLE, p.accent, &text, lang.pick("Hay una versión nueva de Raíz. Pulsa para ver la página de descarga.", "There is a new version of Raíz. Click to see the download page."), narrow).clicked() {
+                    if side_note(ui, icons::DOWNLOAD_SIMPLE, p.accent, &text, lang.pick("Hay una versión nueva de Raíz. Pulsa para ver la página de descarga.", "There is a new version of Raíz. Click to see the download page."), narrow, true).clicked() {
                         let _ = self.engine.p.sys.open_web(&r.url);
                     }
                 }
@@ -603,11 +633,19 @@ impl RaizApp {
                     ui.set_max_width(400.0);
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
-                        ui.label(RichText::new(icon).font(theme::icon_fill(19.0)).color(color));
-                        ui.add(egui::Label::new(RichText::new(&toast.text).font(theme::body(14.0)).color(p.text)).wrap());
+                        kit::glyph(ui, icon, theme::icon_fill(19.0), color);
+                        let text = ui.add(egui::Label::new(RichText::new(&toast.text).font(theme::body(14.0)).color(p.text)).wrap());
+                        // El lector lo dice solo, sin que haya que ir a buscarlo.
+                        let live = if toast.kind == ToastKind::Error { Live::Assertive } else { Live::Polite };
+                        ui.ctx().accesskit_node_builder(text.id, |n| n.set_live(live));
                     });
                 });
-                if r.response.interact(Sense::click()).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                let all = r.response.interact(Sense::click());
+                all.widget_info(|| WidgetInfo::labeled(Role::Button, true, self.lang.fill("Cerrar el aviso: {}", "Dismiss the notice: {}", &[&toast.text])));
+                if all.has_focus() {
+                    ui.painter().rect_stroke(all.rect.expand(2.0), 13, Stroke::new(2.0, p.info), StrokeKind::Outside);
+                }
+                if all.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     dismiss = Some(i);
                 }
             }
@@ -629,7 +667,7 @@ impl RaizApp {
             Frame::new().fill(p.card).stroke(Stroke::new(1.5, p.accent)).corner_radius(14).inner_margin(Margin::symmetric(18, 14)).shadow(kit::shadow(&p)).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 14.0;
-                    ui.label(RichText::new(icons::CROSSHAIR).font(theme::icon(28.0)).color(p.accent));
+                    kit::glyph(ui, icons::CROSSHAIR, theme::icon(28.0), p.accent);
                     ui.label(RichText::new(lang.pick("Haz clic en la ventana del programa que buscas", "Click the window of the program you are looking for")).font(theme::strong(15.0)).color(p.text));
                     ui.label(RichText::new(format!("{} s", left.max(0.0).ceil() as i32)).font(theme::display(20.0)).color(p.accent));
                     cancel = kit::btn(lang.pick("Cancelar", "Cancel")).small().show(ui).clicked();
@@ -669,7 +707,20 @@ impl RaizApp {
     // ------------------------------------------------------------ diálogos
 
     fn confirm_ui(&mut self, ctx: &Context) {
-        let Some(confirm) = self.confirm.clone() else { return };
+        // El foco vuelve a donde estaba antes del diálogo. Hay que esperar a que egui lo dé por
+        // cerrado: mientras, lo de detrás no puede tenerlo.
+        let back = egui::Id::unique("confirm-volver");
+        let pass = ctx.cumulative_pass_nr();
+        let Some(confirm) = self.confirm.clone() else {
+            if let Some((closed, id)) = ctx.data(|d| d.get_temp::<(u64, egui::Id)>(back)) {
+                if pass > closed + 1 {
+                    ctx.memory_mut(|m| m.request_focus(id));
+                    ctx.data_mut(|d| d.remove::<(u64, egui::Id)>(back));
+                }
+                ctx.request_repaint();
+            }
+            return;
+        };
         let lang = self.lang;
         let days = lang.count(self.settings.quarantine_days as usize, ("día", "días"), ("day", "days"));
         let cancel = lang.pick("Cancelar", "Cancel");
@@ -705,6 +756,13 @@ impl RaizApp {
                 lang.fill("¿Vaciar lo de {}?", "Empty {}?", &[name]),
                 lang.pick("Ya no se podrá devolver a su sitio.", "It can no longer be put back.").to_string(),
                 lang.pick("Vaciar", "Empty"),
+                cancel,
+                true,
+            ),
+            Confirm::EmptyNow { bytes } => (
+                lang.fill("¿Borrar esos {} para siempre?", "Delete those {} for good?", &[&fmt_size(lang, *bytes)]),
+                lang.pick("Se guardan por si echas algo en falta. Si los borras ya, no se podrán devolver.", "They are kept in case you miss something. If you delete them now, they can't be put back.").to_string(),
+                lang.pick("Borrar", "Delete"),
                 cancel,
                 true,
             ),
@@ -751,8 +809,20 @@ impl RaizApp {
         let p = Palette::of_ctx(ctx);
         let mut answer: Option<bool> = None;
         let frame = Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(18).shadow(kit::shadow(&p)).inner_margin(26);
+        // Al abrirse, el foco va a la respuesta que no hace nada (así el lector lo anuncia y un
+        // Intro distraído no acepta); al cerrarse, vuelve a donde estaba.
+        let memo = egui::Id::unique("confirm-antes");
+        let seen = ctx.data(|d| d.get_temp::<(u64, Option<egui::Id>)>(memo)).filter(|(last, _)| last + 2 >= pass);
+        let fresh = seen.is_none();
+        let before = seen.map_or_else(|| ctx.memory(|m| m.focused()), |(_, b)| b);
+        ctx.data_mut(|d| d.insert_temp(memo, (pass, before)));
         let modal = egui::Modal::new(egui::Id::unique("confirm")).frame(frame).show(ctx, |ui| {
             ui.set_width(430.0);
+            ui.ctx().accesskit_node_builder(ui.unique_id(), |n| {
+                n.set_role(Role::AlertDialog);
+                n.set_label(title.as_str());
+                n.set_description(body.as_str());
+            });
             kit::title(ui, &title, 22.0);
             ui.add_space(4.0);
             ui.add(egui::Label::new(RichText::new(&body).font(theme::body(14.5)).color(p.dim)).wrap());
@@ -764,7 +834,7 @@ impl RaizApp {
                 }
                 let no = kit::btn(no).show(ui);
                 // Lo peligroso no se acepta con un Intro distraído.
-                if danger && ui.memory(|m| m.focused().is_none()) {
+                if fresh || (danger && ui.memory(|m| m.focused().is_none())) {
                     no.request_focus();
                 }
                 if no.clicked() {
@@ -777,6 +847,11 @@ impl RaizApp {
         }
         let Some(yes) = answer else { return };
         self.confirm = None;
+        ctx.data_mut(|d| d.remove::<(u64, Option<egui::Id>)>(memo));
+        if let Some(id) = before {
+            ctx.data_mut(|d| d.insert_temp(back, (pass, id)));
+            ctx.request_repaint();
+        }
         self.on_answer(ctx, confirm, yes);
     }
 
@@ -794,6 +869,10 @@ impl RaizApp {
             Confirm::EmptyOne { id, name } => {
                 self.history.working(&id, true);
                 worker::q_delete(engine, tx, id, name);
+            }
+            Confirm::EmptyNow { .. } => {
+                self.wiz_empty();
+                self.batch_empty();
             }
             Confirm::CleanJunk => self.clean_junk(),
             Confirm::PermanentOn => self.settings.permanent_delete = true,
@@ -881,7 +960,7 @@ impl eframe::App for RaizApp {
             self.confirm = Some(Confirm::Close);
         }
         let done = crate::crash::on_frame(|| {
-            format!("{} programas, {} con estadísticas, {} iconos, {} entradas guardadas.", self.inv.programs.len(), self.inv.stats.len(), self.inv.icons.len(), self.records.len())
+            format!("{} programas, {} medidos, {} iconos, {} entradas guardadas.", self.inv.programs.len(), self.inv.sized.len(), self.inv.icons.len(), self.records.len())
         });
         if done {
             self.allow_close = true;
@@ -984,7 +1063,7 @@ pub fn logo(m: &mut Mesh, foot: Pos2, scale: f32, s: &Soil, f: f32) {
 fn nav_item(ui: &mut Ui, icon: &'static str, label: &str, badge: Option<&str>, n: usize, selected: bool, narrow: bool) -> egui::Response {
     let p = Palette::of(ui);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
-    resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, selected, label));
+    resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, selected, badge.map_or_else(|| label.to_string(), |b| format!("{label}, {b}"))));
     let t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() || resp.has_focus(), ui.style().animation_time);
     let on = ui.ctx().animate_bool_with_time(resp.id.with("on"), selected, ui.style().animation_time);
     let painter = ui.painter();
@@ -1009,11 +1088,12 @@ fn nav_item(ui: &mut Ui, icon: &'static str, label: &str, badge: Option<&str>, n
     resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip)
 }
 
-/// Aviso fijo al pie de la barra lateral.
-fn side_note(ui: &mut Ui, icon: &'static str, color: Color32, label: &str, tip: &str, narrow: bool) -> egui::Response {
+/// Aviso fijo al pie de la barra lateral. Solo es un botón (y parada del tabulador) si hace algo.
+#[allow(clippy::too_many_arguments)]
+fn side_note(ui: &mut Ui, icon: &'static str, color: Color32, label: &str, tip: &str, narrow: bool, button: bool) -> egui::Response {
     let p = Palette::of(ui);
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{label}. {tip}")));
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), if button { Sense::click() } else { Sense::hover() });
+    resp.widget_info(|| WidgetInfo::labeled(if button { Role::Button } else { Role::Label }, true, format!("{label}. {tip}")));
     ui.painter().rect_filled(rect, 11, p.soft(color));
     let ix = if narrow { rect.center().x } else { rect.left() + 21.0 };
     ui.painter().text(pos2(ix, rect.center().y), Align2::CENTER_CENTER, icon, theme::icon(18.0), color);

@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use egui::epaint::Mesh;
 use egui::text::LayoutJob;
+use egui::Galley;
 use egui::{Align, Align2, Color32, CursorIcon, Rect, Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use raiz_core::model::Program;
 
@@ -24,7 +25,10 @@ const COLUMN: f32 = 98.0;
 const MARKS: [(u64, &str); 3] = [(100 << 20, "100 MB"), (1 << 30, "1 GB"), (10 << 30, "10 GB")];
 /// Del pie de la planta al nacimiento de la raíz: en medio va el icono.
 pub(super) const SEED: f32 = 34.0;
+/// Alto de las tarjetas de hallazgos cuando cada texto va en una línea.
 const FINDINGS: f32 = 104.0;
+/// Con menos alto que esto (letra muy grande en una ventana pequeña) todo se aprieta.
+const LOW: f32 = 520.0;
 
 /// Hondura de una raíz a escala 1. Logarítmica: un juego de 100 GB cabe junto a una utilidad de 5 MB.
 pub(super) fn depth(bytes: u64) -> f32 {
@@ -128,7 +132,8 @@ impl RaizApp {
         let mut go = None;
 
         // ---- Medidas
-        let surface = r.top() + (r.height() * 0.31).clamp(196.0, 320.0);
+        let low = r.height() < LOW;
+        let surface = r.top() + (r.height() * 0.31).clamp(if low { 180.0 } else { 196.0 }, 320.0);
         let (left, right) = (r.left() + 84.0, r.right() - 26.0);
         let n = (((right - left) / COLUMN) as usize).clamp(4, 16);
         if st.choose || (self.inv.loaded && st.slots.len() != n.min(self.inv.real().count())) {
@@ -137,17 +142,25 @@ impl RaizApp {
         let cols = st.slots.len().max(1);
         let col = ((right - left) / cols as f32).min(COLUMN * 1.5);
         let start = (left + right) / 2.0 - col * cols as f32 / 2.0;
-        let floor = r.bottom() - 24.0 - FINDINGS;
+        let gap = 14.0;
+        let w = (r.width() - 52.0 - gap * 2.0) / 3.0;
+        let cards = self.findings(lang);
+        let faces: Vec<CardText> = cards.iter().map(|c| card_text(ui.painter(), c, w, &s)).collect();
+        // Las tres igual de altas: lo que pida la que más líneas tiene.
+        let tall = faces.iter().map(|t| t.height(low)).fold(0.0, f32::max);
+        let floor = r.bottom() - if low { 10.0 } else { 24.0 } - tall;
         // Lo que puede bajar la raíz más honda dejando sitio a su nombre.
         let room = floor - 62.0 - surface - SEED;
         let deepest = st.slots.iter().filter_map(|s| self.inv.get(&s.id)).filter_map(|q| self.inv.size(q)).max().unwrap_or(0);
-        let k = (room / depth(deepest).max(300.0)).clamp(0.5, 1.7);
+        // Antes una raíz corta que un nombre escondido detrás de las tarjetas.
+        let k = (room / depth(deepest).max(300.0)).clamp(0.1, 1.7);
 
         // ---- Cielo y tierra
         let mut air = Mesh::default();
         sky(&mut air, r, surface, p.bg, p.horizon());
         ui.painter().add(Shape::mesh(air));
-        let glide = |id: egui::Id, v: f32| if still { v } else { ui.ctx().animate_value_with_time(id, v, 0.7) };
+        let ctx = ui.ctx().clone();
+        let glide = |id: egui::Id, v: f32| if still { v } else { ctx.animate_value_with_time(id, v, 0.7) };
         let id = egui::Id::unique("jardin");
         let xs: Vec<f32> = st.slots.iter().enumerate().map(|(i, slot)| glide(id.with(("x", &slot.id)), start + col * (i as f32 + 0.5))).collect();
         let ground = Ground {
@@ -159,11 +172,17 @@ impl RaizApp {
         };
         let (soil, grass) = st.plot.meshes(&ground, p.dark, f);
         ui.painter().add(Shape::Mesh(soil));
+        let mut last = f32::NEG_INFINITY;
         for ((_, name), y) in MARKS.iter().zip(&ground.bounds) {
-            if *y < floor - 24.0 {
+            // Con las raíces muy cortas las capas se juntan: mejor sin un rótulo que dos montados.
+            if *y < floor - 24.0 && *y - last >= 16.0 {
+                last = *y;
                 ui.painter().text(pos2(r.left() + 26.0, y - 5.0), Align2::LEFT_BOTTOM, name, theme::strong(12.0), s.dim);
             }
         }
+
+        // ---- Titulares: antes que las plantas, para que el tabulador vaya de arriba abajo.
+        self.headline(ui, r, &p, &mut go);
 
         // ---- Plantas
         let mut texts = Vec::new();
@@ -186,7 +205,7 @@ impl RaizApp {
                 foot,
                 depth: deep,
                 spread: col * 0.42,
-                height: 72.0,
+                height: if low { 60.0 } else { 72.0 },
                 grow,
                 sway: (t * std::f32::consts::PI * 3.0).sin() * (1.0 - t) * 0.55,
                 lit: t,
@@ -202,7 +221,7 @@ impl RaizApp {
             }
             texts.push((*x, foot, deep, grow, t, prog, size_text));
             if resp.has_focus() {
-                ui.painter().rect_stroke(hit, 12, Stroke::new(2.0, p.info), StrokeKind::Inside);
+                kit::soil_focus_ring(ui.painter(), hit, 12, &p, &s);
             }
             if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_ui(|ui| self.plant_tip(ui, prog, &used)).clicked() {
                 go = Some(Go::Program(prog.id.clone()));
@@ -222,18 +241,14 @@ impl RaizApp {
             }
         }
 
-        // ---- Titulares
-        self.headline(ui, r, &p, &mut go);
         if self.inv.loaded && self.inv.programs.is_empty() {
             ui.painter().text(pos2(r.center().x, surface + 90.0), Align2::CENTER_CENTER, lang.pick("Aquí no hay ningún programa que quitar.", "There are no programs to remove here."), theme::strong(16.0), s.text);
         }
 
         // ---- Hallazgos
-        let gap = 14.0;
-        let w = (r.width() - 52.0 - gap * 2.0) / 3.0;
-        for (i, card) in self.findings(lang).into_iter().enumerate() {
-            let rect = Rect::from_min_size(pos2(r.left() + 26.0 + (w + gap) * i as f32, floor), vec2(w, FINDINGS));
-            if finding(ui, rect, i, &card, &s, &p).clicked() {
+        for (i, (card, text)) in cards.into_iter().zip(faces).enumerate() {
+            let rect = Rect::from_min_size(pos2(r.left() + 26.0 + (w + gap) * i as f32, floor), vec2(w, tall));
+            if finding(ui, rect, i, &card, text, low, &s, &p).clicked() {
                 go = Some(card.go);
             }
         }
@@ -292,33 +307,50 @@ impl RaizApp {
             };
             (format!("{count} {}", fmt_size(lang, total)), sub)
         };
-        let wide = r.width() - 60.0 - 250.0;
         let painter = ui.painter().clone();
-        let big = kit::text_fit(&painter, pos2(r.left() + 30.0, r.top() + 24.0), Align2::LEFT_TOP, &title, theme::display(33.0), p.text, wide);
-        kit::text_fit(&painter, pos2(r.left() + 31.0, big.bottom() + 5.0), Align2::LEFT_TOP, &sub, theme::body(15.0), p.dim, wide);
+        let beside = r.width() - 60.0 - 250.0;
+        let fits = |text: &str, font, width: f32| kit::galley(&painter, text, font, p.text).size().x <= width;
+        // Si no caben junto al disco, el disco pasa debajo y el titular tiene todo el ancho.
+        let below = !fits(&title, theme::display(33.0), beside) || !fits(&sub, theme::body(15.0), beside);
+        let wide = if below { r.width() - 56.0 } else { beside };
+        let size = if !below || fits(&title, theme::display(33.0), wide) { 33.0 } else { 27.0 };
+        let g = kit::galley_rows(&painter, &title, theme::display(size), p.text, wide, 2);
+        let big = Rect::from_min_size(pos2(r.left() + 30.0, r.top() + if below { 16.0 } else { 24.0 }), g.size());
+        painter.galley(big.min, g, p.text);
+        let g = kit::galley_rows(&painter, &sub, theme::body(15.0), p.dim, wide, 2);
+        let under = big.bottom() + 5.0 + g.size().y;
+        painter.galley(pos2(r.left() + 31.0, big.bottom() + 5.0), g, p.dim);
         ui.interact(big, egui::Id::unique("titular"), Sense::hover()).widget_info(|| WidgetInfo::labeled(Role::Heading, true, format!("{title}. {sub}")));
 
         // Sitio en el disco, a la derecha.
         let Some(d) = self.disk.filter(|d| d.total > 0) else { return };
-        let (x1, y, w) = (r.right() - 30.0, r.top() + 34.0, 208.0);
+        let w = 208.0;
+        let (x1, y) = if below { (r.left() + 31.0 + w, under + 6.0) } else { (r.right() - 30.0, r.top() + 34.0) };
         let free = kit::galley(&painter, lang.fill("{} libres", "{} free", &[&fmt_size(lang, d.free)]), theme::strong(15.0), p.text);
         let of = kit::galley(&painter, lang.fill(" de {}", " of {}", &[&fmt_size(lang, d.total)]), theme::body(13.5), p.dim);
         let x0 = x1 - w;
         let fw = free.size().x;
+        kit::read(ui, Rect::from_min_size(pos2(x0, y), vec2(w, 22.0)), "disco", lang.fill("{} libres de {}", "{} free of {}", &[&fmt_size(lang, d.free), &fmt_size(lang, d.total)]));
+        // Debajo del titular no sobra alto: la barra va al lado del texto, no debajo.
+        let bar = if below { Rect::from_min_size(pos2(x0 + fw + of.size().x + 14.0, y + 7.0), vec2(120.0, 7.0)) } else { Rect::from_min_size(pos2(x0, y + 26.0), vec2(w, 7.0)) };
         painter.galley(pos2(x0, y), free, p.text);
         painter.galley(pos2(x0 + fw, y + 1.5), of, p.dim);
         let used = 1.0 - d.free as f32 / d.total as f32;
-        kit::bar(&painter, Rect::from_min_size(pos2(x0, y + 26.0), vec2(w, 7.0)), used, p.border, if used > 0.9 { p.danger } else { p.accent });
+        kit::bar(&painter, bar, used, p.border, if used > 0.9 { p.danger } else { p.accent });
         let (count, bytes) = self.kept();
         if count > 0 {
             let text = lang.fill("{} guardados por si acaso", "{} kept just in case", &[&fmt_size(lang, bytes)]);
             let g = kit::galley(&painter, text.clone(), theme::body(13.5), p.dim);
-            let rect = Rect::from_min_size(pos2(x0, y + 42.0), g.size());
+            let at = if below { pos2(bar.right() + 18.0, y + 1.5) } else { pos2(x0, y + 42.0) };
+            let rect = Rect::from_min_size(at, g.size());
             let resp = ui.interact(rect.expand(4.0), egui::Id::unique("guardado"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, &text));
             let c = if resp.hovered() || resp.has_focus() { p.text } else { p.dim };
             painter.galley_with_override_text_color(rect.min, g, c);
             painter.hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, c.gamma_multiply(0.5)));
+            if resp.has_focus() {
+                painter.rect_stroke(rect.expand(4.0), 6, Stroke::new(2.0, p.info), StrokeKind::Outside);
+            }
             if resp.clicked() {
                 *go = Some(Go::Page(Page::History));
             }
@@ -327,8 +359,9 @@ impl RaizApp {
 
     fn findings(&self, lang: Lang) -> [Finding; 3] {
         let looking = lang.pick("Mirando…", "Looking…");
-        let ready = self.inv.loaded && !self.inv.measuring;
         let idle: Vec<&Program> = self.inv.real().filter(|p| self.inv.idle(p)).collect();
+        // Con saber cuándo se abrió cada uno y lo que ocupan los olvidados, basta.
+        let ready = self.inv.usage_known() && idle.iter().all(|p| self.inv.sized.contains(&p.id));
         let unused = if !ready {
             (looking.to_string(), lang.pick("Cuándo se abrió cada programa", "When each program was opened").to_string())
         } else if idle.is_empty() {
@@ -398,7 +431,43 @@ fn name_under(ui: &Ui, top: egui::Pos2, width: f32, name: &str, size: Option<&st
     }
 }
 
-fn finding(ui: &Ui, rect: Rect, i: usize, card: &Finding, s: &Soil, p: &Palette) -> Response {
+/// Los textos de una tarjeta, ya partidos para su ancho.
+struct CardText {
+    /// Falso si el título necesita todo el ancho y no hay sitio para el icono.
+    icon: bool,
+    title: Arc<Galley>,
+    value: Arc<Galley>,
+    detail: Arc<Galley>,
+}
+
+/// Lo que ocupan las líneas que pasan de la primera.
+fn more_rows(g: &Galley) -> f32 {
+    g.size().y - g.rows.first().map_or(0.0, |r| r.height())
+}
+
+impl CardText {
+    fn height(&self, low: bool) -> f32 {
+        let base = if low { FINDINGS - 26.0 } else { FINDINGS };
+        base + more_rows(&self.title) + more_rows(&self.detail)
+    }
+}
+
+fn card_text(painter: &egui::Painter, card: &Finding, width: f32, s: &Soil) -> CardText {
+    // Junto al icono (24) y sin llegar a la flecha, que ocupa 36 por la derecha.
+    let room = width - 80.0;
+    let icon = kit::galley(painter, card.title, theme::strong(13.5), s.dim).size().x <= room;
+    let value_w = width - 34.0;
+    let big = if kit::galley(painter, card.value.as_str(), theme::display(23.0), s.text).size().x <= value_w { 23.0 } else { 18.0 };
+    CardText {
+        icon,
+        title: kit::galley_rows(painter, card.title, theme::strong(13.5), s.dim, if icon { room } else { width - 58.0 }, 2),
+        value: kit::galley_fit(painter, &card.value, theme::display(big), s.text, value_w),
+        detail: kit::galley_rows(painter, &card.detail, theme::body(13.0), s.dim, value_w, 3),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finding(ui: &Ui, rect: Rect, i: usize, card: &Finding, text: CardText, low: bool, s: &Soil, p: &Palette) -> Response {
     let resp = ui.interact(rect, egui::Id::unique("hallazgo").with(i), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{}: {}, {}", card.title, card.value, card.detail)));
     let t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() || resp.has_focus(), ui.style().animation_time);
@@ -406,14 +475,22 @@ fn finding(ui: &Ui, rect: Rect, i: usize, card: &Finding, s: &Soil, p: &Palette)
     let base = s.layers[3].lerp_to_gamma(Color32::BLACK, if p.dark { 0.28 } else { 0.18 });
     painter.rect(rect, 15, base.lerp_to_gamma(s.layers[2], t * 0.8), Stroke::new(1.0, s.line.gamma_multiply(0.45 + 0.4 * t)), StrokeKind::Inside);
     let x = rect.left() + 18.0;
-    let w = rect.width() - 58.0;
-    painter.text(pos2(x + 8.0, rect.top() + 23.0), Align2::CENTER_CENTER, card.icon, theme::icon(17.0), s.dim);
-    kit::text_fit(painter, pos2(x + 24.0, rect.top() + 23.0), Align2::LEFT_CENTER, card.title, theme::strong(13.5), s.dim, w - 6.0);
-    kit::text_fit(painter, pos2(x, rect.top() + 53.0), Align2::LEFT_CENTER, &card.value, theme::display(23.0), s.text, w);
-    kit::text_fit(painter, pos2(x, rect.top() + 81.0), Align2::LEFT_CENTER, &card.detail, theme::body(13.0), s.dim, rect.width() - 34.0);
-    painter.text(pos2(rect.right() - 24.0 + 3.0 * t, rect.top() + 23.0), Align2::CENTER_CENTER, icons::ARROW_RIGHT, theme::icon(17.0), s.dim.lerp_to_gamma(s.text, t));
+    // Centros de la primera línea de cada texto, apretados si la ventana es baja.
+    let (head, value, detail) = if low { (17.0, 40.0, 62.0) } else { (23.0, 53.0, 81.0) };
+    let extra = more_rows(&text.title);
+    let put = |g: Arc<Galley>, x: f32, center: f32, color: Color32| {
+        let first = g.rows.first().map_or(0.0, |r| r.height());
+        painter.galley(pos2(x, rect.top() + center - first / 2.0), g, color);
+    };
+    if text.icon {
+        painter.text(pos2(x + 8.0, rect.top() + head), Align2::CENTER_CENTER, card.icon, theme::icon(17.0), s.dim);
+    }
+    put(text.title, if text.icon { x + 24.0 } else { x }, head, s.dim);
+    put(text.value, x, value + extra, s.text);
+    put(text.detail, x, detail + extra, s.dim);
+    painter.text(pos2(rect.right() - 24.0 + 3.0 * t, rect.top() + head), Align2::CENTER_CENTER, icons::ARROW_RIGHT, theme::icon(17.0), s.dim.lerp_to_gamma(s.text, t));
     if resp.has_focus() {
-        painter.rect_stroke(rect, 15, Stroke::new(2.0, p.info), StrokeKind::Inside);
+        kit::soil_focus_ring(painter, rect, 15, p, s);
     }
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -421,6 +498,30 @@ fn finding(ui: &Ui, rect: Rect, i: usize, card: &Finding, s: &Soil, p: &Palette)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn las_tarjetas_no_cortan_sus_textos() {
+        let s = Soil::get(true);
+        let es = [("No los usas", "6,7 GB", "6 programas sin abrir desde hace meses"), ("Sobras y temporales", "1,7 GB", "5 programas que ya no están dejaron cosas"), ("Arranca con Windows", "6 programas", "se abren solos al encender")];
+        let en = [("Not in use", "6.7 GB", "6 programs not opened for months"), ("Leftovers and temporary files", "1.7 GB", "5 programs that are gone left things"), ("Starts with Windows", "6 programs", "open by themselves at startup")];
+        // 168: la ventana mínima con letra muy grande. 253: la mínima normal. 366: la de serie.
+        for width in [168.0, 253.0, 366.0] {
+            for (title, value, detail) in es.into_iter().chain(en) {
+                kit::measure(900.0, |ui| {
+                    let card = Finding { icon: icons::LEAF, title, value: value.into(), detail: detail.into(), go: Go::Idle };
+                    let t = card_text(ui.painter(), &card, width, &s);
+                    assert!(!t.title.elided && !t.value.elided && !t.detail.elided, "{width}: {title} / {value} / {detail}");
+                    // El título acaba antes de donde empieza la flecha.
+                    let left = if t.icon { 42.0 } else { 18.0 };
+                    assert!(left + t.title.size().x <= width - 34.0, "{width}: {title} pisa la flecha");
+                    // En la de serie, una línea cada uno: la tarjeta no cambia de alto.
+                    if width > 300.0 {
+                        assert_eq!(t.height(false), FINDINGS, "{title}");
+                    }
+                });
+            }
+        }
+    }
 
     #[test]
     fn mas_grande_mas_hondo() {

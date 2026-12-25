@@ -98,6 +98,15 @@ impl Program {
     pub fn is_store(&self) -> bool {
         self.source == ProgramSource::Store
     }
+
+    /// El nombre con el que se buscan sus cosas. Una pieza de la Store puede llamarse como un
+    /// programa («Microsoft Edge») sin serlo: vale el nombre técnico, que no lo lleva nadie más.
+    pub fn search_name(&self) -> &str {
+        match &self.store {
+            Some(s) if self.is_runtime => s.full_name.split('_').next().unwrap_or(&self.name),
+            _ => &self.name,
+        }
+    }
 }
 
 /// Datos que se calculan en segundo plano para cada programa.
@@ -403,7 +412,14 @@ pub struct ProcessInfo {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoreApp {
     pub name: String,
+    /// Como sale en el menú Inicio.
     pub display_name: Option<String>,
+    /// Pone varias cosas en el menú Inicio (Word, Excel…): `display_name` es solo la primera.
+    pub opens_several: bool,
+    /// Con qué la abre el menú Inicio (`familia!App`).
+    pub app_id: Option<String>,
+    /// ¿Sale en el menú Inicio? `None`: no se pudo mirar.
+    pub in_start: Option<bool>,
     pub publisher: Option<String>,
     pub version: Option<String>,
     pub full_name: String,

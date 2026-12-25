@@ -252,6 +252,15 @@ impl MemFs {
         self
     }
 
+    /// Una unión de la que se sabe a dónde lleva.
+    pub fn add_link_to(&self, path: &str, target: &str, created: SystemTime) -> &Self {
+        self.add_link(path, created);
+        if let Some(n) = self.nodes.lock().unwrap().get_mut(&winpath::norm(path)) {
+            n.data = Some(target.as_bytes().to_vec());
+        }
+        self
+    }
+
     fn is_locked(&self, path: &str) -> bool {
         let n = winpath::norm(path);
         self.locked.lock().unwrap().iter().any(|l| winpath::within_norm(&winpath::norm(l), &n))
@@ -451,6 +460,12 @@ impl FileSystem for MemFs {
     fn delete_on_reboot(&self, path: &str) -> io::Result<()> {
         self.pending_reboot.lock().unwrap().push(winpath::clean(path));
         Ok(())
+    }
+
+    fn real_path(&self, path: &str) -> Option<String> {
+        let nodes = self.nodes.lock().unwrap();
+        let link = nodes.get(&winpath::norm(path)).filter(|n| n.is_link)?;
+        String::from_utf8(link.data.clone()?).ok()
     }
 }
 

@@ -227,6 +227,11 @@ pub trait FileSystem: Send + Sync {
         None
     }
 
+    /// Carpeta a la que lleva un enlace.
+    fn real_path(&self, _path: &str) -> Option<String> {
+        None
+    }
+
     fn exists(&self, path: &str) -> bool {
         self.stat(path).is_some()
     }
@@ -385,6 +390,10 @@ pub trait System: Send + Sync {
     /// Apps de la Store de todos los usuarios del equipo. Error si no se pudieron leer.
     fn all_store_apps(&self) -> io::Result<Vec<StoreApp>> {
         Ok(self.store_apps())
+    }
+    /// Lo que pone en los textos de una app de la Store (`ms-resource:Nombre`), en el idioma de Windows.
+    fn package_text(&self, _full_name: &str, _resource: &str) -> Option<String> {
+        None
     }
     /// Unidad (`C:`) de un volumen (`\Device\HarddiskVolume3`). `None` si no se sabe.
     fn device_drive(&self, _device: &str) -> Option<String> {

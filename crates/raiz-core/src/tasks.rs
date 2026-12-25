@@ -25,7 +25,7 @@ pub struct TaskInfo {
 const MAX_TASK_BYTES: usize = 1024 * 1024;
 const MAX_DEPTH: usize = 8;
 
-fn decode_text(bytes: &[u8]) -> String {
+pub(crate) fn decode_text(bytes: &[u8]) -> String {
     if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
         return decode_utf16(&bytes[2..]);
     }
@@ -46,7 +46,7 @@ fn decode_utf16(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&units)
 }
 
-fn decode_entities(s: &str) -> String {
+pub(crate) fn decode_entities(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
     }
@@ -75,6 +75,11 @@ fn decode_entities(s: &str) -> String {
 
 /// Lo de dentro de cada `<tag>...</tag>` (el tag exacto). Vacío si es `<tag/>`.
 fn blocks<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
+    elements(xml, tag).into_iter().map(|(_, body)| body).collect()
+}
+
+/// Cada `<tag ...>...</tag>`: lo que lleva la etiqueta y lo de dentro.
+pub(crate) fn elements<'a>(xml: &'a str, tag: &str) -> Vec<(&'a str, &'a str)> {
     let open = format!("<{tag}");
     let close = format!("</{tag}>");
     let mut out = Vec::new();
@@ -89,19 +94,19 @@ fn blocks<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
         let Some(gt) = xml[start..].find('>') else { break };
         let body_start = start + gt + 1;
         if xml[start..start + gt].ends_with('/') {
-            out.push("");
+            out.push((&xml[start..start + gt - 1], ""));
             pos = body_start;
             continue;
         }
         let Some(end) = xml[body_start..].find(&close) else { break };
-        out.push(xml[body_start..body_start + end].trim());
+        out.push((&xml[start..start + gt], xml[body_start..body_start + end].trim()));
         pos = body_start + end + close.len();
     }
     out
 }
 
 /// Texto del primer `<tag>`, si dice algo.
-fn text_of(xml: &str, tag: &str) -> Option<String> {
+pub(crate) fn text_of(xml: &str, tag: &str) -> Option<String> {
     blocks(xml, tag).first().map(|t| decode_entities(t)).filter(|t| !t.is_empty())
 }
 

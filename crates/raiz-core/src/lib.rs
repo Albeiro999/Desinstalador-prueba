@@ -35,6 +35,7 @@ pub mod quarantine;
 pub mod safety;
 pub mod scan;
 pub mod startup;
+mod store;
 pub mod sys;
 pub mod tasks;
 pub mod text;

@@ -157,6 +157,9 @@ fn expiry(lang: Lang, r: &Record, days: u32) -> (String, bool) {
     }
 }
 
+/// Lo que no es texto en una fila guardada: la semilla, «Devolver», los dos iconos y los márgenes.
+const KEPT_BUTTONS: f32 = 270.0;
+
 impl RaizApp {
     pub fn ui_history(&mut self, ui: &mut Ui) {
         let mut act = None;
@@ -227,8 +230,13 @@ impl RaizApp {
         let w = rect.width() - 280.0;
         painter.text(pos2(x, rect.top() + 44.0), Align2::LEFT_CENTER, lang.pick("Has liberado", "You have freed"), theme::strong(14.5), p.dim);
         kit::text_fit(&painter, pos2(x, rect.top() + 84.0), Align2::LEFT_CENTER, &fmt_size(lang, total), theme::display(46.0), p.accent, w);
-        kit::text_fit(&painter, pos2(x, rect.top() + 126.0), Align2::LEFT_CENTER, &sub, theme::body(14.5), p.text, w);
-        kit::text_fit(&painter, pos2(x, rect.bottom() - 32.0), Align2::LEFT_CENTER, lang.pick("Cada anillo es un mes: más ancho cuanto más sitio ganaste.", "Each ring is a month: wider the more space you gained."), theme::body(13.0), p.dim, w);
+        // Junto al tronco, en dos líneas si no caben en una.
+        let g = kit::galley_rows(&painter, &sub, theme::body(14.5), p.text, w, 2);
+        let first = g.rows.first().map_or(0.0, |r| r.height());
+        painter.galley(pos2(x, rect.top() + 126.0 - first / 2.0), g, p.text);
+        let g = kit::galley_rows(&painter, lang.pick("Cada anillo es un mes: más ancho cuanto más sitio ganaste.", "Each ring is a month: wider the more space you gained."), theme::body(13.0), p.dim, w, 2);
+        let last = g.rows.last().map_or(0.0, |r| r.height());
+        painter.galley(pos2(x, rect.bottom() - 32.0 + last / 2.0 - g.size().y), g, p.dim);
 
         let c = pos2(rect.right() - 128.0, rect.center().y);
         let radii = radii(&list, 84.0);
@@ -258,68 +266,103 @@ impl RaizApp {
     fn kept_list(&self, ui: &mut Ui, kept: &[&Record], act: &mut Option<Act>) {
         let lang = self.lang;
         let bytes = worker::sum_bytes(kept.iter().map(|r| r.bytes));
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.set_max_width(ui.available_width() - 150.0);
-                ui.spacing_mut().item_spacing.y = 2.0;
-                kit::title(ui, lang.pick("Guardado por si acaso", "Kept just in case"), 18.0);
-                kit::dim(ui, lang.fill("Ocupa {}. Si algo dejó de funcionar, devuélvelo a su sitio.", "It takes up {}. If something stopped working, put it back.", &[&fmt_size(lang, bytes)]));
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if kit::btn(lang.pick("Vaciar todo", "Empty all")).small().enabled(self.history.working.is_empty()).show(ui).clicked() {
-                    *act = Some(Act::EmptyAll);
-                }
-            });
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            kit::title(ui, lang.pick("Guardado por si acaso", "Kept just in case"), 18.0);
+            kit::dim(ui, lang.fill("Ocupa {}. Si algo dejó de funcionar, devuélvelo a su sitio.", "It takes up {}. If something stopped working, put it back.", &[&fmt_size(lang, bytes)]));
         });
         ui.add_space(6.0);
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (i, r) in kept.iter().enumerate() {
-                self.kept_row(ui, r, i == 0, i + 1 == kept.len(), act);
+                // Si hay dos del mismo programa, sus botones se distinguen por cuánto y cuándo.
+                let twin = kept.iter().filter(|x| x.program_name == r.program_name).count() > 1;
+                self.kept_row(ui, r, twin, i == 0, i + 1 == kept.len(), act);
+            }
+        });
+        ui.add_space(8.0);
+        // Al final: lo que borra para siempre no va antes que lo que devuelve.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+            if kit::btn(lang.pick("Vaciar todo", "Empty all")).small().enabled(self.history.working.is_empty()).show(ui).clicked() {
+                *act = Some(Act::EmptyAll);
             }
         });
     }
 
-    fn kept_row(&self, ui: &mut Ui, r: &Record, first: bool, last: bool, act: &mut Option<Act>) {
+    fn kept_row(&self, ui: &mut Ui, r: &Record, twin: bool, first: bool, last: bool, act: &mut Option<Act>) {
         let (p, lang) = (Palette::of(ui), self.lang);
         let open = self.history.open.contains(&r.id);
-        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::hover());
         let (when, hurry) = expiry(lang, r, self.settings.quarantine_days);
+        let facts_text = format!("{} · {} · ", fmt_size(lang, r.bytes), fmt_ago(lang, r.created));
+        // Cuándo se borra no puede cortarse: si no cabe junto a los botones, va debajo a todo lo ancho.
+        let line = format!("{facts_text}{when}");
+        let apart = kit::galley(ui.painter(), line.as_str(), theme::body(13.0), p.dim).size().x > ui.available_width() - KEPT_BUTTONS;
+        let note = apart.then(|| kit::galley_rows(ui.painter(), &when, theme::body(13.0), if hurry { p.warn } else { p.dim }, ui.available_width() - 76.0, 2));
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0 + note.as_ref().map_or(0.0, |g| g.size().y + 2.0)), Sense::hover());
         let name = if r.damaged && r.program_name.is_empty() { lang.pick("Entrada dañada", "Damaged entry") } else { &r.program_name };
-        resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{name}. {when}")));
+        resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{name}. {}, {}. {when}", fmt_size(lang, r.bytes), fmt_ago(lang, r.created))));
         let round = |b: bool| if b { 13 } else { 0 };
         let painter = ui.painter().clone();
         painter.rect_filled(rect, egui::CornerRadius { nw: round(first), ne: round(first), sw: round(last && !open), se: round(last && !open) }, p.card);
         if !first {
             painter.hline(rect.shrink2(vec2(16.0, 0.0)).x_range(), rect.top(), Stroke::new(1.0, p.border.gamma_multiply(0.6)));
         }
-        let y = rect.center().y;
+        let y = rect.top() + 32.0;
         kit::seed(&painter, Rect::from_center_size(pos2(rect.left() + 32.0, y), Vec2::splat(32.0)), name, None, p.dark);
 
-        // ---- Botones
-        let slot = Rect::from_min_max(pos2(rect.right() - 250.0, rect.top()), pos2(rect.right() - 10.0, rect.bottom()));
-        let mut sub = ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(egui::Layout::right_to_left(egui::Align::Center)).id_salt(&r.id));
+        // ---- Botones: pegados a la derecha, pero añadidos de izquierda a derecha (devolver antes
+        // que borrar).
+        let who = if twin { format!("{name}, {}, {}", fmt_size(lang, r.bytes), fmt_ago(lang, r.created)) } else { name.to_string() };
+        let busy = self.history.working.contains(&r.id);
+        let back = kit::btn(lang.pick("Devolver", "Put back")).icon(icons::ARROW_COUNTER_CLOCKWISE).small();
+        let width = if busy {
+            30.0
+        } else {
+            let back_w = if r.damaged { 0.0 } else { back.measure(ui) + 8.0 };
+            back_w + 34.0 + if r.items.is_empty() { 0.0 } else { 38.0 }
+        };
+        let start = rect.right() - 10.0 - width;
+        let slot = Rect::from_min_max(pos2(start, rect.top()), pos2(rect.right() - 10.0, rect.top() + 64.0));
+        let mut sub = ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(egui::Layout::left_to_right(egui::Align::Center)).id_salt(&r.id));
         sub.spacing_mut().item_spacing.x = 4.0;
-        if self.history.working.contains(&r.id) {
-            sub.add_space(12.0);
+        if busy {
             sub.add(egui::Spinner::new().size(18.0).color(p.accent));
         } else {
-            if !r.items.is_empty() && kit::icon_btn(&mut sub, if open { icons::CARET_UP } else { icons::CARET_DOWN }, lang.pick("Ver qué hay", "See what is inside"), true).clicked() {
-                *act = Some(Act::Toggle(r.id.clone()));
+            if !r.damaged {
+                let b = back.show(&mut sub);
+                kit::named(&b, lang.fill("Devolver {}", "Put back {}", &[&who]));
+                if b.clicked() {
+                    *act = Some(Act::Restore(r.id.clone(), name.to_string()));
+                }
+                sub.add_space(4.0);
             }
-            if kit::icon_btn(&mut sub, icons::TRASH, lang.pick("Vaciar ya, para siempre", "Empty now, permanently"), true).clicked() {
+            let b = kit::icon_btn(&mut sub, icons::TRASH, lang.pick("Vaciar ya, para siempre", "Empty now, permanently"), true);
+            kit::named(&b, lang.fill("Vaciar ya {}, para siempre", "Empty {} now, permanently", &[&who]));
+            if b.clicked() {
                 *act = Some(Act::Empty(r.id.clone(), name.to_string()));
             }
-            sub.add_space(4.0);
-            if !r.damaged && kit::btn(lang.pick("Devolver", "Put back")).icon(icons::ARROW_COUNTER_CLOCKWISE).small().show(&mut sub).clicked() {
-                *act = Some(Act::Restore(r.id.clone(), name.to_string()));
+            if !r.items.is_empty() {
+                let b = kit::icon_btn(&mut sub, if open { icons::CARET_UP } else { icons::CARET_DOWN }, lang.pick("Ver qué hay", "See what is inside"), true);
+                kit::named(&b, lang.fill("Ver qué hay de {}", "See what is inside {}", &[&who]));
+                ui.ctx().accesskit_node_builder(b.id, |n| n.set_expanded(open));
+                if b.clicked() {
+                    *act = Some(Act::Toggle(r.id.clone()));
+                }
             }
         }
         let x = rect.left() + 60.0;
-        let w = sub.min_rect().left() - x - 14.0;
+        let w = start - x - 14.0;
         kit::text_fit(&painter, pos2(x, y - 10.0), Align2::LEFT_CENTER, name, theme::strong(14.5), p.text, w);
-        let facts = kit::text_fit(&painter, pos2(x, y + 11.0), Align2::LEFT_CENTER, &format!("{} · {} · ", fmt_size(lang, r.bytes), fmt_ago(lang, r.created)), theme::body(13.0), p.dim, w);
-        kit::text_fit(&painter, pos2(facts.right(), y + 11.0), Align2::LEFT_CENTER, &when, theme::body(13.0), if hurry { p.warn } else { p.dim }, x + w - facts.right());
+        match note {
+            Some(g) => {
+                kit::text_fit(&painter, pos2(x, y + 11.0), Align2::LEFT_CENTER, facts_text.trim_end_matches([' ', '·']), theme::body(13.0), p.dim, w);
+                painter.galley(pos2(x, y + 21.0), g, p.dim);
+            }
+            None => {
+                let facts = kit::text_fit(&painter, pos2(x, y + 11.0), Align2::LEFT_CENTER, &facts_text, theme::body(13.0), p.dim, w);
+                kit::text_fit(&painter, pos2(facts.right(), y + 11.0), Align2::LEFT_CENTER, &when, theme::body(13.0), if hurry { p.warn } else { p.dim }, x + w - facts.right());
+            }
+        }
         if open {
             kept_items(ui, lang, r, last);
         }
@@ -339,7 +382,7 @@ impl RaizApp {
                 let freed = worker::sum_bytes(events.iter().filter(|x| (x.when.year(), x.when.month()) == key).map(HistoryEvent::freed));
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
                 let title = capital(&fmt_month(lang, e.when));
-                resp.widget_info(|| WidgetInfo::labeled(Role::Heading, true, &title));
+                resp.widget_info(|| WidgetInfo::labeled(Role::Heading, true, if freed > 0 { format!("{title}, {}", lang.fill("{} liberados", "{} freed", &[&fmt_size(lang, freed)])) } else { title.clone() }));
                 ui.painter().text(r.left_center(), Align2::LEFT_CENTER, title, theme::display(18.0), p.text);
                 if freed > 0 {
                     ui.painter().text(pos2(r.right() - 16.0, r.center().y), Align2::RIGHT_CENTER, lang.fill("{} liberados", "{} freed", &[&fmt_size(lang, freed)]), theme::strong(13.5), p.dim);
@@ -364,12 +407,14 @@ fn kept_items(ui: &mut Ui, lang: Lang, r: &Record, last: bool) {
     let x = rect.left() + 60.0;
     for (i, it) in r.items.iter().take(SHOWN).enumerate() {
         let y = rect.top() + 20.0 + 24.0 * i as f32;
+        let state = if it.status == ItemStatus::Done { if it.size > 0 { fmt_size(lang, it.size) } else { String::new() } } else { item_status(lang, &it.status) };
+        let line = [kind_label(lang, it.kind), &it.location, &state].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
+        kit::read(ui, Rect::from_min_max(pos2(x, y - 12.0), pos2(rect.right(), y + 12.0)), ("guardada", &r.id, i), line);
         let kind = kit::text_fit(&painter, pos2(x, y), Align2::LEFT_CENTER, kind_label(lang, it.kind), theme::body(13.0), p.dim, 150.0);
         let left = x + 160.0_f32.max(kind.width() + 10.0);
         let mut right = rect.right() - 18.0;
-        let note = if it.status == ItemStatus::Done { if it.size > 0 { fmt_size(lang, it.size) } else { String::new() } } else { item_status(lang, &it.status) };
-        if !note.is_empty() {
-            right = kit::text_fit(&painter, pos2(right, y), Align2::RIGHT_CENTER, &note, theme::body(13.0), if it.status == ItemStatus::Done { p.dim } else { p.warn }, 220.0).left() - 12.0;
+        if !state.is_empty() {
+            right = kit::text_fit(&painter, pos2(right, y), Align2::RIGHT_CENTER, &state, theme::body(13.0), if it.status == ItemStatus::Done { p.dim } else { p.warn }, 220.0).left() - 12.0;
         }
         kit::paint_path(&painter, pos2(left, y), Align2::LEFT_CENTER, &it.location, 12.0, p.text, right - left);
     }
@@ -383,7 +428,19 @@ fn event_row(ui: &mut Ui, lang: Lang, e: &HistoryEvent) {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
     let label = event_label(lang, e.kind);
     let name = if e.kind == EventKind::Junk || e.name.is_empty() { label } else { &e.name };
-    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{name}, {}", fmt_ago(lang, e.when))));
+    resp.widget_info(|| {
+        let mut parts = vec![name.to_string(), fmt_ago(lang, e.when)];
+        if name != label {
+            parts.push(label.to_string());
+        }
+        if e.freed() > 0 {
+            parts.push(lang.fill("{} liberados", "{} freed", &[&fmt_size(lang, e.freed())]));
+        }
+        if e.fate != Fate::Freed {
+            parts.push(fate_label(lang, e.fate).to_string());
+        }
+        WidgetInfo::labeled(Role::Label, true, parts.join(", "))
+    });
     if !ui.is_rect_visible(rect) {
         return;
     }

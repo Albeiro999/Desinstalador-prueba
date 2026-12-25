@@ -310,7 +310,7 @@ fn clean(ui: &mut Ui, text: &str) {
     Frame::new().fill(p.soft(p.accent)).corner_radius(12).inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(icons::CHECK_CIRCLE).font(theme::icon_fill(19.0)).color(p.accent));
+            kit::glyph(ui, icons::CHECK_CIRCLE, theme::icon_fill(19.0), p.accent);
             ui.label(egui::RichText::new(text).font(theme::body(14.5)).color(p.text));
         });
     });
@@ -323,9 +323,23 @@ fn junk_row(ui: &mut Ui, lang: Lang, g: &mut JunkGroup, i: usize, first: bool, l
         None => junk_label(lang, g.kind).to_string(),
     };
     let on = g.selected && g.busy.is_none();
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), if g.busy.is_some() { Sense::hover() } else { Sense::click() });
     let size = fmt_size(lang, g.bytes);
-    resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, g.busy.is_none(), on, format!("{label}, {size}")));
+    // La explicación pasa a dos líneas antes que cortarse.
+    let (note, color) = match &g.busy {
+        Some(app) => (lang.fill("Cierra {} para poder limpiarla.", "Close {} to clean it.", &[app]), p.warn),
+        None => (junk_hint(lang, g.kind).to_string(), p.dim),
+    };
+    // 48 a la izquierda, 18 a la derecha y 14 antes del tamaño.
+    let room = ui.available_width() - 80.0 - kit::galley(ui.painter(), size.as_str(), theme::strong(14.5), p.text).size().x;
+    let note = kit::galley_rows(ui.painter(), &note, theme::body(13.0), color, room, 2);
+    let line = note.rows.first().map_or(0.0, |r| r.height());
+    let extra = note.size().y - line;
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0 + extra), if g.busy.is_some() { Sense::hover() } else { Sense::click() });
+    resp.widget_info(|| {
+        let busy = g.busy.as_ref().map(|app| format!(", {}", lang.fill("Cierra {} para poder limpiarla.", "Close {} to clean it.", &[app])));
+        WidgetInfo::selected(Role::CheckBox, g.busy.is_none(), on, format!("{label}, {size}{}", busy.unwrap_or_default()))
+    });
+    kit::described(&resp, junk_hint(lang, g.kind));
     let resp = if g.busy.is_none() { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
     let r = |b: bool| if b { 13 } else { 0 };
     let round = egui::CornerRadius { nw: r(first), ne: r(first), sw: r(last), se: r(last) };
@@ -336,7 +350,8 @@ fn junk_row(ui: &mut Ui, lang: Lang, g: &mut JunkGroup, i: usize, first: bool, l
         painter.hline(rect.shrink2(vec2(16.0, 0.0)).x_range(), rect.top(), Stroke::new(1.0, p.border.gamma_multiply(0.6)));
     }
     let y = rect.center().y;
-    let fade = |c: Color32| if g.busy.is_some() { c.gamma_multiply(0.55) } else { c };
+    // Lo que no se puede limpiar ahora se atenúa sin transparencia: se sigue leyendo.
+    let fade = |c: Color32| if g.busy.is_some() { p.dim } else { c };
     if g.busy.is_none() {
         kit::paint_tick(painter, pos2(rect.left() + 25.0, y), if on { Tick::On } else { Tick::Off }, resp.hovered(), &p);
     } else {
@@ -345,11 +360,8 @@ fn junk_row(ui: &mut Ui, lang: Lang, g: &mut JunkGroup, i: usize, first: bool, l
     let sr = painter.text(pos2(rect.right() - 18.0, y), Align2::RIGHT_CENTER, size, theme::strong(14.5), fade(p.text));
     let x = rect.left() + 48.0;
     let w = sr.left() - x - 14.0;
-    kit::text_fit(painter, pos2(x, y - 9.5), Align2::LEFT_CENTER, &label, theme::strong(14.5), fade(p.text), w);
-    match &g.busy {
-        Some(app) => kit::text_fit(painter, pos2(x, y + 10.0), Align2::LEFT_CENTER, &lang.fill("Cierra {} para poder limpiarla.", "Close {} to clean it.", &[app]), theme::body(13.0), p.warn, w),
-        None => kit::text_fit(painter, pos2(x, y + 10.0), Align2::LEFT_CENTER, junk_hint(lang, g.kind), theme::body(13.0), p.dim, w),
-    };
+    kit::text_fit(painter, pos2(x, y - 9.5 - extra / 2.0), Align2::LEFT_CENTER, &label, theme::strong(14.5), fade(p.text), w);
+    painter.galley(pos2(x, y + 10.0 - (extra + line) / 2.0), note, color);
     if resp.has_focus() {
         painter.rect_stroke(rect, round, Stroke::new(2.0, p.info), StrokeKind::Inside);
     }

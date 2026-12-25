@@ -43,6 +43,7 @@ windows-sys = { version = "0.61", features = [
 # La misma versión que ya trae el motor gráfico (wgpu). Solo para los componentes COM.
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Ole",

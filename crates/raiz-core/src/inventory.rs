@@ -4,9 +4,9 @@ use std::io;
 use chrono::NaiveDate;
 
 use crate::cmdline;
-use crate::model::{Hive, InstallerKind, Program, ProgramSource, RegKeyRef, StoreApp, StoreInfo};
+use crate::model::{Hive, InstallerKind, Program, ProgramSource, RegKeyRef};
 use crate::platform::{Platform, RegValue};
-use crate::winpath;
+use crate::{store, winpath};
 
 const UNINSTALL_64: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
 const UNINSTALL_32: &str = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
@@ -178,30 +178,6 @@ pub fn registry_programs(p: &Platform) -> Vec<Program> {
     out
 }
 
-fn store_program(a: StoreApp) -> Program {
-    let name = a.display_name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| a.name.clone());
-    Program {
-        id: format!("store:{}", a.full_name),
-        is_runtime: false,
-        name,
-        publisher: a.publisher,
-        version: a.version,
-        install_location: a.install_location.map(|l| winpath::clean(&l)).filter(|l| !l.is_empty()),
-        uninstall_string: None,
-        quiet_uninstall_string: None,
-        display_icon: None,
-        install_date: None,
-        estimated_size: None,
-        registry_key: None,
-        msi_product_code: None,
-        installer: InstallerKind::Unknown,
-        source: ProgramSource::Store,
-        is_broken: false,
-        store: Some(StoreInfo { full_name: a.full_name, family_name: a.family_name }),
-        website: None,
-    }
-}
-
 fn sorted(mut v: Vec<Program>) -> Vec<Program> {
     v.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
     v
@@ -210,7 +186,7 @@ fn sorted(mut v: Vec<Program>) -> Vec<Program> {
 /// Aplicaciones de Microsoft Store desinstalables.
 pub fn store_programs(p: &Platform) -> Vec<Program> {
     let apps = p.sys.store_apps().into_iter();
-    sorted(apps.filter(|a| !a.is_framework && !a.non_removable && (a.signature_kind == "Store" || a.signature_kind == "Developer")).map(store_program).collect())
+    sorted(apps.filter(|a| !a.is_framework && !a.non_removable && (a.signature_kind == "Store" || a.signature_kind == "Developer")).map(|a| store::describe(p, a)).collect())
 }
 
 /// Todo lo que Windows tiene instalado, sin filtrar: también componentes, actualizaciones,
@@ -230,7 +206,7 @@ pub fn everything(p: &Platform) -> io::Result<Vec<Program>> {
             out.extend(read_entry(p, hive, base, &sub, tag, values, true));
         }
     }
-    out.extend(p.sys.all_store_apps()?.into_iter().map(store_program));
+    out.extend(p.sys.all_store_apps()?.into_iter().map(store::program));
     Ok(sorted(out))
 }
 
@@ -292,6 +268,9 @@ mod tests {
         fn is_elevated(&self) -> bool { self.inner.is_elevated() }
         fn user_language(&self) -> String { self.inner.user_language() }
         fn user_sid(&self) -> Option<String> { self.sid.clone() }
+        fn package_text(&self, full_name: &str, resource: &str) -> Option<String> {
+            (full_name == "Microsoft.Calc_1.0_x64__abc" && resource == "ms-resource:AppStoreName").then(|| "Calculadora".into())
+        }
         fn all_store_apps(&self) -> io::Result<Vec<StoreApp>> {
             if self.fail_all { Err(io::Error::from(io::ErrorKind::PermissionDenied)) } else { Ok(self.apps.clone()) }
         }
@@ -342,6 +321,9 @@ mod tests {
         StoreApp {
             name: name.into(),
             display_name: None,
+            opens_several: false,
+            app_id: None,
+            in_start: None,
             publisher: None,
             version: Some("1.0".into()),
             full_name: format!("{name}_1.0_x64__abc"),
@@ -459,6 +441,61 @@ mod tests {
         assert!(list[0].is_store());
         assert_eq!(list[0].store.as_ref().unwrap().family_name, "Good_abc");
         assert_eq!(list[1].name, "Dev");
+    }
+
+    /// Cada app con su nombre, y las que no se abren desde el menú Inicio, con los componentes.
+    #[test]
+    fn la_store_con_nombres_que_se_entienden() {
+        let fs = MemFs::new();
+        let card = |name: &str, xml: &str| {
+            fs.add_file_bytes(&format!(r"C:\Program Files\WindowsApps\{name}\AppxManifest.xml"), xml.as_bytes().to_vec(), SystemTime::UNIX_EPOCH);
+        };
+        let xml = |name: &str, by: &str, list: &str| {
+            format!(r#"<Package><Properties><DisplayName>{name}</DisplayName><PublisherDisplayName>{by}</PublisherDisplayName></Properties><Applications><Application Id="App"><uap:VisualElements AppListEntry="{list}"/></Application></Applications></Package>"#)
+        };
+        card("Microsoft.Calc", &xml("ms-resource:AppStoreName", "Microsoft Corporation", "default"));
+        card("Microsoft.WebpImageExtension", &xml("Webp Image Extensions", "Microsoft Corporation", "none"));
+        card("Acme.Oficina", &xml("Oficina", "Acme", "default"));
+        card("453637B3.Music", &xml("ms-resource:NoSeSabe", "Music AB", "default"));
+        let with = |name: &str, publisher: &str, shown: Option<&str>, in_start: Option<bool>| StoreApp {
+            publisher: Some(publisher.into()),
+            display_name: shown.map(String::from),
+            app_id: shown.map(|_| format!("{name}_abc!Main")),
+            in_start,
+            ..app(name, false, false, "Store")
+        };
+        let code = "24803D75-212C-471A-BC57-9EF86AB91435";
+        let apps = vec![
+            with("Microsoft.Calc", "Microsoft Corporation", None, None),
+            with("Microsoft.WebpImageExtension", "Microsoft Corporation", None, Some(false)),
+            with("453637B3.Music", code, None, Some(false)),
+            with("Acme.Chat", code, Some("Chat"), Some(true)),
+            with("Microsoft.Xbox.TCUI", "Microsoft Corporation", None, Some(false)),
+            with("Acme.Desconocida", code, None, None),
+            // Pone varias cosas en el menú Inicio: vale el nombre de todo, si se sabe.
+            StoreApp { opens_several: true, ..with("Acme.Oficina", "Acme", Some("Hojas"), Some(true)) },
+            StoreApp { opens_several: true, ..with("Acme.Correo", "Acme", Some("Agenda"), Some(true)) },
+        ];
+        let p = plat(MemRegistry::new(), fs, apps);
+        let list = store_programs(&p);
+        let seen: Vec<_> = list.iter().map(|x| (x.name.as_str(), x.publisher.as_deref(), x.is_runtime, x.display_icon.as_deref().unwrap_or_default())).collect();
+        assert_eq!(
+            seen,
+            [
+                ("Agenda", Some("Acme"), false, r"shell:AppsFolder\Acme.Correo_abc!Main"),
+                ("Calculadora", Some("Microsoft Corporation"), false, r"shell:AppsFolder\Microsoft.Calc_abc!App"),
+                ("Chat", None, false, r"shell:AppsFolder\Acme.Chat_abc!Main"),
+                // Su ficha no se puede leer y no se sabe si sale en el menú Inicio: mejor enseñarla.
+                ("Desconocida", None, false, ""),
+                ("Music", Some("Music AB"), false, r"shell:AppsFolder\453637B3.Music_abc!App"),
+                ("Oficina", Some("Acme"), false, r"shell:AppsFolder\Acme.Oficina_abc!Main"),
+                ("Webp Image Extensions", Some("Microsoft Corporation"), true, ""),
+                ("Xbox TCUI", Some("Microsoft Corporation"), true, ""),
+            ]
+        );
+        // A una pieza se la busca por su nombre técnico: el otro puede ser el de un programa.
+        let by = |n: &str| list.iter().find(|x| x.name == n).unwrap().search_name().to_string();
+        assert_eq!((by("Webp Image Extensions"), by("Calculadora")), ("Microsoft.WebpImageExtension".into(), "Calculadora".into()));
     }
 
     #[test]

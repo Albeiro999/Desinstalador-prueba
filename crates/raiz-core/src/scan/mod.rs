@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 use crate::model::*;
 use crate::names::{self, NameKeys, NameMatch};
 use crate::platform::{FsEntry, Platform};
-use crate::{cmdline, lnk, personal, safety, startup, tasks, winpath};
+use crate::{cmdline, lnk, personal, safety, startup, store, tasks, winpath};
 
 use Hive::{CurrentUser as HKCU, LocalMachine as HKLM};
 
@@ -145,7 +145,7 @@ fn is_own_dir(keys: &NameKeys, home: Option<&str>, exe: &str, dir: &str) -> bool
 /// Carpetas candidatas del programa (sin validar): instalación, carpeta del desinstalador y del icono.
 /// Si lo declarado es la carpeta del fabricante y el producto está dentro, es la de dentro.
 pub fn raw_anchor_dirs(p: &Platform, prog: &Program) -> Vec<String> {
-    let keys = NameKeys::new(&prog.name, prog.publisher.as_deref());
+    let keys = NameKeys::new(prog.search_name(), prog.publisher.as_deref());
     let d = &p.dirs;
     let roots = [&d.program_files, &d.program_files_x86, &d.local_app_data, &d.app_data, &d.program_data];
     let mut out: Vec<String> = Vec::new();
@@ -192,7 +192,7 @@ pub(crate) fn declared_dirs(p: &Platform, prog: &Program) -> Vec<String> {
     if let Some(loc) = prog.install_location.as_deref().filter(|s| !s.trim().is_empty()) {
         push(&mut dirs, p.expand_path(loc));
     }
-    let keys = NameKeys::new(&prog.name, prog.publisher.as_deref());
+    let keys = NameKeys::new(prog.search_name(), prog.publisher.as_deref());
     let home = dirs.first().cloned();
     let cmd = prog.uninstall_string.as_ref().or(prog.quiet_uninstall_string.as_ref());
     if let Some(cmd) = cmd {
@@ -421,7 +421,7 @@ struct Ctx<'a> {
 
 impl<'a> Ctx<'a> {
     fn new(p: &'a Platform, prog: &'a Program, anchors: &'a Anchors, others: &'a [Program], progress: &'a dyn Fn(ScanEvent)) -> Self {
-        let keys = NameKeys::new(&prog.name, prog.publisher.as_deref());
+        let keys = NameKeys::new(prog.search_name(), prog.publisher.as_deref());
         let other_dirs = other_program_dirs(p, prog, others);
         let mut raw = anchors.dirs.clone();
         if raw.is_empty() {
@@ -430,7 +430,7 @@ impl<'a> Ctx<'a> {
         let other_keys: Vec<(NameKeys, String)> = others
             .iter()
             .filter(|o| o.id != prog.id)
-            .map(|o| (NameKeys::new(&o.name, o.publisher.as_deref()), o.name.clone()))
+            .map(|o| (NameKeys::new(o.search_name(), o.publisher.as_deref()), o.name.clone()))
             .collect();
         // Una carpeta que contiene la de otro programa instalado no es «del programa».
         let dirs: Vec<String> = validate_with(p, prog, &raw, &other_dirs)
@@ -1352,7 +1352,7 @@ impl<'a> Ctx<'a> {
         let still_installed = mode == ScanMode::AfterUninstall && self.still_installed();
         // Lo que ya se llevó el desinstalador: lo que había (`Engine::prepare`) menos lo que queda.
         let uninstaller_bytes = if mode == ScanMode::AfterUninstall && !still_installed {
-            let left: u64 = validate_with(self.p, self.prog, &self.anchors.dirs, &self.other_dirs).iter().map(|d| self.p.fs.dir_size(d)).sum();
+            let left: u64 = validate_with(self.p, self.prog, &self.anchors.dirs, &self.other_dirs).iter().chain(&store::home(self.p, self.prog)).map(|d| self.p.fs.dir_size(d)).sum();
             self.anchors.size_before.saturating_sub(left)
         } else {
             0

@@ -14,6 +14,8 @@ use crate::{icons, worker};
 
 const HEAD: f32 = 52.0;
 const ROW: f32 = 46.0;
+/// Por debajo de este ancho las explicaciones de los grupos pueden ocupar varias líneas.
+const NARROW_LIST: f32 = 600.0;
 
 /// Qué está desplegado.
 #[derive(Default)]
@@ -105,6 +107,28 @@ pub fn short_name(it: &Leftover) -> String {
     }
 }
 
+/// Todo lo que hace falta para decidir sobre una cosa sin verla: nombre, de quién parece,
+/// cuánto ocupa y dónde está. Hay varias que se llaman igual.
+fn spoken(lang: Lang, it: &Leftover) -> String {
+    let tag = match (it.personal, it.confidence) {
+        (Some(k), _) => personal_label(lang, k),
+        (None, Confidence::High) => lang.pick("es suyo", "belongs to it"),
+        (None, Confidence::Medium) => lang.pick("parece suyo", "looks like it belongs to it"),
+        (None, Confidence::Low) => lang.pick("no es seguro", "not sure"),
+    };
+    let mut first = tag.chars();
+    let tag = first.next().map(|c| c.to_lowercase().chain(first).collect::<String>()).unwrap_or_default();
+    let mut parts = vec![short_name(it), tag];
+    if it.user_data && it.personal.is_none() {
+        parts.push(lang.pick("tus ajustes", "your settings").into());
+    }
+    if it.size > 0 {
+        parts.push(fmt_size(lang, it.size));
+    }
+    parts.push(i18n::location(lang, &it.target));
+    parts.join(", ")
+}
+
 /// Pinta la lista. Con `edit` se pueden marcar cosas; sin él, solo se miran.
 pub fn list(ui: &mut Ui, lang: Lang, report: &mut ScanReport, st: &mut ReviewState, by: By, edit: bool) -> Outcome {
     let mut out = Outcome::default();
@@ -135,7 +159,7 @@ fn more(ui: &mut Ui, lang: Lang, report: &mut ScanReport, by: By) -> bool {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             ui.set_min_width(ui.available_width());
-            ui.label(RichText::new(icons::QUESTION).font(theme::icon(19.0)).color(p.warn));
+            kit::glyph(ui, icons::QUESTION, theme::icon(19.0), p.warn);
             let mut text = match by {
                 By::Owner => lang.count(n, ("cosa sin marcar parece de estos programas", "cosas sin marcar parecen de estos programas"), ("unticked thing seems to belong to these programs", "unticked things seem to belong to these programs")),
                 By::Category => lang.count(n, ("cosa sin marcar parece suya", "cosas sin marcar parecen suyas"), ("unticked thing seems to belong to it", "unticked things seem to belong to it")),
@@ -143,7 +167,16 @@ fn more(ui: &mut Ui, lang: Lang, report: &mut ScanReport, by: By) -> bool {
             if bytes > 0 {
                 text += &format!(" ({})", fmt_size(lang, bytes));
             }
-            ui.add(egui::Label::new(RichText::new(text + ".").font(theme::body(14.0)).color(p.text)).truncate());
+            let label = egui::Label::new(RichText::new(text.clone() + ".").font(theme::body(14.0)).color(p.text));
+            let room = ui.available_width() - 130.0;
+            if kit::galley(ui.painter(), text + ".", theme::body(14.0), p.text).size().x > room {
+                ui.vertical(|ui| {
+                    ui.set_width(room);
+                    ui.add(label.wrap());
+                });
+            } else {
+                ui.add(label.truncate());
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 yes = kit::btn(lang.pick(if n == 1 { "Marcarla" } else { "Marcarlas" }, if n == 1 { "Tick it" } else { "Tick them" })).small().show(ui).clicked();
             });
@@ -156,16 +189,37 @@ fn more(ui: &mut Ui, lang: Lang, report: &mut ScanReport, by: By) -> bool {
     yes
 }
 
-/// Cabecera plegable. Devuelve su rectángulo.
+/// Cabecera plegable, con su casilla a la izquierda si hay `check`. Devuelve su rectángulo, si
+/// está abierta y si se pulsó la casilla.
 #[allow(clippy::too_many_arguments)]
-fn head(ui: &mut Ui, st: &mut ReviewState, key: &str, title: &str, hint: &str, side: &str, left: f32, paint_icon: impl FnOnce(&Ui, Rect, &Palette)) -> (Rect, bool) {
+fn head(ui: &mut Ui, st: &mut ReviewState, key: &str, title: &str, hint: &str, side: &str, left: f32, check: Option<(Tick, String)>, paint_icon: impl FnOnce(&Ui, Rect, &Palette)) -> (Rect, bool, bool) {
     let p = Palette::of(ui);
     let open = st.open.contains(key);
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), HEAD), Sense::click());
+    // En una lista estrecha la explicación pasa a varias líneas en vez de cortarse.
+    let width = ui.available_width();
+    let side_w = kit::galley(ui.painter(), side, theme::strong(13.5), p.text).size().x;
+    let text_w = width - (left + 28.0 + 11.0) - side_w - 38.0 - 12.0;
+    let hint_g = kit::galley_rows(ui.painter(), hint, theme::body(12.5), p.dim, text_w, if width < NARROW_LIST { 3 } else { 1 });
+    let extra = hint_g.size().y - hint_g.rows.first().map_or(0.0, |r| r.height());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, HEAD + extra), Sense::hover());
+    let back = ui.painter().add(Shape::Noop);
+    // La casilla va antes que el desplegable: el tabulador pasa como se ven, de izquierda a derecha.
+    let mut ticked = false;
+    let mut hit = rect;
+    if let Some((state, label)) = check {
+        let r = Rect::from_center_size(pos2(rect.left() + 23.0, rect.center().y), vec2(34.0, HEAD - 8.0));
+        ticked = tick(ui, r, Id::unique("grupo").with(key), state, &label);
+        hit.min.x += left;
+    }
+    let resp = ui.interact(hit, Id::unique("cabecera").with(key), Sense::click());
     resp.widget_info(|| WidgetInfo::selected(Role::DisclosureTriangle, true, open, format!("{title}, {side}")));
+    ui.ctx().accesskit_node_builder(resp.id, |n| {
+        n.set_expanded(open);
+        n.set_description(hint);
+    });
     let t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() || resp.has_focus(), ui.style().animation_time);
     let round = egui::CornerRadius { nw: 13, ne: 13, sw: if open { 0 } else { 13 }, se: if open { 0 } else { 13 } };
-    ui.painter().rect(rect, round, p.card.lerp_to_gamma(p.card_hover, t), Stroke::new(1.0, p.border), StrokeKind::Inside);
+    ui.painter().set(back, egui::epaint::RectShape::new(rect, round, p.card.lerp_to_gamma(p.card_hover, t), Stroke::new(1.0, p.border), StrokeKind::Inside));
     let icon = Rect::from_center_size(pos2(rect.left() + left + 15.0, rect.center().y), vec2(26.0, 26.0));
     paint_icon(ui, icon, &p);
     let painter = ui.painter();
@@ -175,42 +229,42 @@ fn head(ui: &mut Ui, st: &mut ReviewState, key: &str, title: &str, hint: &str, s
     let sx = rect.right() - 38.0 - sg.size().x;
     painter.galley(pos2(sx, rect.center().y - sg.size().y / 2.0), sg, p.text);
     let x = icon.right() + 11.0;
-    kit::text_fit(painter, pos2(x, rect.center().y - 9.0), Align2::LEFT_CENTER, title, theme::strong(14.5), p.text, sx - x - 12.0);
-    kit::text_fit(painter, pos2(x, rect.center().y + 10.0), Align2::LEFT_CENTER, hint, theme::body(12.5), p.dim, sx - x - 12.0);
+    let y = rect.center().y - extra / 2.0;
+    kit::text_fit(painter, pos2(x, y - 9.0), Align2::LEFT_CENTER, title, theme::strong(14.5), p.text, sx - x - 12.0);
+    if extra > 0.0 {
+        let first = hint_g.rows.first().map_or(0.0, |r| r.height());
+        painter.galley(pos2(x, y + 10.0 - first / 2.0), hint_g, p.dim);
+    } else {
+        kit::text_fit(painter, pos2(x, y + 10.0), Align2::LEFT_CENTER, hint, theme::body(12.5), p.dim, sx - x - 12.0);
+    }
     if resp.has_focus() {
         painter.rect_stroke(rect, round, Stroke::new(2.0, p.info), StrokeKind::Inside);
     }
     if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !st.open.remove(key) {
         st.open.insert(key.to_string());
     }
-    (rect, open)
+    (rect, open, ticked)
 }
 
 fn group(ui: &mut Ui, lang: Lang, report: &mut ScanReport, st: &mut ReviewState, g: &Group, edit: bool, out: &mut Outcome) {
     let on = g.items.iter().filter(|k| report.items[**k].selected).count();
-    let bytes = worker::sum_bytes(g.items.iter().map(|k| report.items[*k].size));
-    let mut side = if edit && on > 0 && on < g.items.len() { lang.fill("{} de {}", "{} of {}", &[&on, &g.items.len()]) } else { lang.number(g.items.len() as u64) };
-    if bytes > 0 {
-        side += &format!("  ·  {}", fmt_size(lang, bytes));
-    }
+    let side = group_side(lang, report, &g.items, edit);
     let left = if edit { 40.0 } else { 8.0 };
     let personal = g.key == "Personal";
-    let (rect, open) = head(ui, st, &g.key, &g.title, &g.hint, &side, left, |ui, r, p| match g.icon {
+    let state = Tick::of(on, g.items.len());
+    let check = edit.then(|| (state, lang.fill("Marcar todo: {}", "Tick all: {}", &[&g.title])));
+    let (rect, open, ticked) = head(ui, st, &g.key, &g.title, &g.hint, &side, left, check, |ui, r, p| match g.icon {
         Some(i) => {
             let c = if personal { p.info } else { p.dim };
             ui.painter().text(r.center(), Align2::CENTER_CENTER, i, theme::icon(21.0), c);
         }
         None => kit::seed(ui.painter(), r, &g.title, None, p.dark),
     });
-    if edit {
-        let r = Rect::from_center_size(pos2(rect.left() + 23.0, rect.center().y), vec2(34.0, HEAD - 8.0));
-        let state = Tick::of(on, g.items.len());
-        if tick(ui, r, Id::unique("grupo").with(&g.key), state, &g.title) {
-            for k in &g.items {
-                report.items[*k].selected = state != Tick::On;
-            }
-            out.changed = true;
+    if ticked {
+        for k in &g.items {
+            report.items[*k].selected = state != Tick::On;
         }
+        out.changed = true;
     }
     if !open {
         if ui.rect_contains_pointer(rect) {
@@ -223,6 +277,25 @@ fn group(ui: &mut Ui, lang: Lang, report: &mut ScanReport, st: &mut ReviewState,
             row(ui, lang, &mut report.items[*k], st, edit, out);
         }
     });
+}
+
+/// Lo que dice la cabecera a la derecha: cuántas cosas y cuánto ocupan. Con solo una parte marcada,
+/// el tamaño es el de lo marcado, y detrás el de todo.
+fn group_side(lang: Lang, report: &ScanReport, items: &[usize], edit: bool) -> String {
+    let of = || items.iter().map(|k| &report.items[*k]);
+    let on = of().filter(|i| i.selected).count();
+    let partial = edit && on > 0 && on < items.len();
+    let all = worker::sum_bytes(of().map(|i| i.size));
+    let mut side = if partial { lang.fill("{} de {}", "{} of {}", &[&on, &items.len()]) } else { lang.number(items.len() as u64) };
+    let picked = worker::sum_bytes(of().filter(|i| i.selected).map(|i| i.size));
+    // Con solo claves del registro marcadas, «0 B de 86 MB» no dice nada útil.
+    if all > 0 && !(partial && picked == 0) {
+        let total = fmt_size(lang, all);
+        let picked = fmt_size(lang, picked);
+        side += "  ·  ";
+        side += &if partial && picked != total { lang.fill("{} de {}", "{} of {}", &[&picked, &total]) } else { total };
+    }
+    side
 }
 
 /// Las filas de un grupo desplegado, en un recuadro pegado a su cabecera.
@@ -240,7 +313,8 @@ fn boxed(ui: &mut Ui, head: Rect, rows: impl FnOnce(&mut Ui)) {
 fn tick(ui: &Ui, r: Rect, id: Id, state: Tick, label: &str) -> bool {
     let p = Palette::of(ui);
     let resp = ui.interact(r, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-    resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, state == Tick::On, label));
+    // A medias se oye como «mixta».
+    resp.widget_info(|| if state == Tick::Some { WidgetInfo::labeled(Role::CheckBox, true, label) } else { WidgetInfo::selected(Role::CheckBox, true, state == Tick::On, label) });
     kit::paint_tick(ui.painter(), r.center(), state, resp.hovered(), &p);
     if resp.has_focus() {
         ui.painter().rect_stroke(Rect::from_center_size(r.center(), vec2(27.0, 27.0)), 8, Stroke::new(2.0, p.info), StrokeKind::Inside);
@@ -248,33 +322,70 @@ fn tick(ui: &Ui, r: Rect, id: Id, state: Tick, label: &str) -> bool {
     resp.clicked()
 }
 
+/// Dónde va la etiqueta de una fila según el ancho.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TagAt {
+    Column,
+    AfterName,
+    Below,
+}
+
 fn row(ui: &mut Ui, lang: Lang, it: &mut Leftover, st: &mut ReviewState, edit: bool, out: &mut Outcome) {
     let p = Palette::of(ui);
     let why = st.why.contains(&it.id);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
-    if ui.is_rect_visible(rect) {
+    let mark = match (it.personal, it.confidence) {
+        (Some(k), _) => Some((personal_label(lang, k), p.info)),
+        (None, Confidence::Medium) => Some((i18n::confidence_label(lang, Confidence::Medium), p.warn)),
+        _ if it.user_data => Some((lang.pick("Tus ajustes", "Your settings"), p.dim)),
+        _ => None,
+    };
+    // Dónde cabe la etiqueta: en su columna, detrás del nombre o, si no, en una línea más. Nunca
+    // desaparece: «Marcadores y contraseñas» hay que verlo también con la ventana estrecha.
+    let width = ui.available_width();
+    let taken_w = |text: &str, font| kit::galley(ui.painter(), text, font, p.text).size().x;
+    let left = 14.0 + if edit { 34.0 } else { 0.0 };
+    let size_w = if it.size > 0 { taken_w(&fmt_size(lang, it.size), theme::strong(13.0)) + 10.0 } else { 0.0 };
+    let room = width - 14.0 - (taken_w(lang.pick("¿Por qué?", "Why?"), theme::body(12.5)) + 18.0) - size_w - left;
+    let place = mark.map(|(text, _)| {
+        let tag = kit::tag_width(ui.painter(), text);
+        if room - tag > 150.0 {
+            TagAt::Column
+        } else if taken_w(&short_name(it), theme::strong(13.5)) + 8.0 + tag <= room {
+            TagAt::AfterName
+        } else {
+            TagAt::Below
+        }
+    });
+    let height = if place == Some(TagAt::Below) { ROW + 22.0 } else { ROW };
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    // Aunque no se vea se registra: si no, el tabulador se saltaría las filas de más abajo.
+    {
         let hot = ui.rect_contains_pointer(rect);
         if hot {
             out.hovered = vec![it.location()];
             ui.painter().rect_filled(rect.shrink2(vec2(1.0, 0.0)), 0, p.card_hover);
         }
         let name = short_name(it);
-        let mut x = rect.left() + 14.0;
+        // El centro de las dos primeras líneas: la de más va debajo.
+        let mid = rect.top() + ROW / 2.0;
+        let x = rect.left() + left;
         if edit {
-            let r = Rect::from_center_size(pos2(rect.left() + 23.0, rect.center().y), vec2(34.0, ROW - 6.0));
-            if tick(ui, r, Id::unique("resto").with(it.id), if it.selected { Tick::On } else { Tick::Off }, &name) {
+            let r = Rect::from_center_size(pos2(rect.left() + 23.0, mid), vec2(34.0, ROW - 6.0));
+            if tick(ui, r, Id::unique("resto").with(it.id), if it.selected { Tick::On } else { Tick::Off }, &spoken(lang, it)) {
                 it.selected = !it.selected;
                 out.changed = true;
             }
-            x += 34.0;
+        } else {
+            kit::read(ui, rect.with_max_x(rect.right() - 110.0), ("fila", it.id), spoken(lang, it));
         }
         // De derecha a izquierda: el porqué, el tamaño y las etiquetas.
         let mut right = rect.right() - 14.0;
         let text = lang.pick("¿Por qué?", "Why?");
         let g = kit::galley(ui.painter(), text, theme::body(12.5), p.dim);
-        let r = Rect::from_min_size(pos2(right - g.size().x - 8.0, rect.center().y - 13.0), vec2(g.size().x + 12.0, 26.0));
+        let r = Rect::from_min_size(pos2(right - g.size().x - 8.0, mid - 13.0), vec2(g.size().x + 12.0, 26.0));
         let resp = ui.interact(r, Id::unique("porque").with(it.id), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        resp.widget_info(|| WidgetInfo::selected(Role::DisclosureTriangle, true, why, format!("{text} {name}")));
+        resp.widget_info(|| WidgetInfo::selected(Role::DisclosureTriangle, true, why, format!("{text} {name}, {}", i18n::location(lang, &it.target))));
+        ui.ctx().accesskit_node_builder(resp.id, |n| n.set_expanded(why));
         let c = if resp.hovered() || resp.has_focus() || why { p.text } else { p.dim };
         ui.painter().galley_with_override_text_color(r.center() - g.size() / 2.0, g, c);
         if resp.has_focus() {
@@ -285,25 +396,23 @@ fn row(ui: &mut Ui, lang: Lang, it: &mut Leftover, st: &mut ReviewState, edit: b
         }
         right = r.left() - 10.0;
         if it.size > 0 {
-            let s = ui.painter().text(pos2(right, rect.center().y), Align2::RIGHT_CENTER, fmt_size(lang, it.size), theme::strong(13.0), p.text);
+            let s = ui.painter().text(pos2(right, mid), Align2::RIGHT_CENTER, fmt_size(lang, it.size), theme::strong(13.0), p.text);
             right = s.left() - 10.0;
         }
-        let mark = match (it.personal, it.confidence) {
-            (Some(k), _) => Some((personal_label(lang, k), p.info)),
-            (None, Confidence::Medium) => Some((i18n::confidence_label(lang, Confidence::Medium), p.warn)),
-            _ if it.user_data => Some((lang.pick("Tus ajustes", "Your settings"), p.dim)),
-            _ => None,
-        };
-        if let Some((text, color)) = mark {
+        if let (Some((text, color)), Some(TagAt::Column)) = (mark, place) {
             let w = kit::tag_width(ui.painter(), text);
-            if right - w > x + 150.0 {
-                let r = kit::paint_tag(ui.painter(), pos2(right - w, rect.center().y - 9.5), text, color, &p);
-                right = r.left() - 10.0;
-            }
+            right = kit::paint_tag(ui.painter(), pos2(right - w, mid - 9.5), text, color, &p).left() - 10.0;
         }
         let w = right - x;
-        kit::text_fit(ui.painter(), pos2(x, rect.center().y - 9.0), Align2::LEFT_CENTER, &name, theme::strong(13.5), if it.selected || !edit { p.text } else { p.dim }, w);
-        kit::paint_path(ui.painter(), pos2(x, rect.center().y + 9.5), Align2::LEFT_CENTER, &i18n::location(lang, &it.target), 11.0, p.dim, w);
+        let named = kit::text_fit(ui.painter(), pos2(x, mid - 9.0), Align2::LEFT_CENTER, &name, theme::strong(13.5), if it.selected || !edit { p.text } else { p.dim }, w);
+        if let Some((text, color)) = mark {
+            match place {
+                Some(TagAt::AfterName) => _ = kit::paint_tag(ui.painter(), pos2(named.right() + 8.0, mid - 18.5), text, color, &p),
+                Some(TagAt::Below) => _ = kit::paint_tag(ui.painter(), pos2(x, mid + 19.0), text, color, &p),
+                _ => {}
+            }
+        }
+        kit::paint_path(ui.painter(), pos2(x, mid + 9.5), Align2::LEFT_CENTER, &i18n::location(lang, &it.target), 11.0, p.dim, w);
         ui.painter().hline(rect.shrink2(vec2(14.0, 0.0)).x_range(), rect.top(), Stroke::new(1.0, p.border.gamma_multiply(0.5)));
     }
     if why {
@@ -320,13 +429,17 @@ fn proofs(ui: &mut Ui, lang: Lang, it: &Leftover) {
     if it.user_data && it.personal.is_none() {
         lines.push((lang.pick("Son los ajustes del programa para tu usuario: si lo vuelves a instalar, empezará de cero.", "These are the program's settings for your user: if you install it again, it will start from scratch.").into(), p.dim));
     }
-    let gs: Vec<_> = lines.into_iter().map(|(t, c)| (ui.painter().layout(kit::truncate_chars(&t, 600), theme::body(13.0), c, w - 84.0), c)).collect();
-    let h: f32 = gs.iter().map(|(g, _)| g.size().y + 4.0).sum::<f32>() + 14.0;
+    let gs: Vec<_> = lines.into_iter().map(|(t, c)| {
+        let t = kit::truncate_chars(&t, 600);
+        (ui.painter().layout(t.clone(), theme::body(13.0), c, w - 84.0), c, t)
+    }).collect();
+    let h: f32 = gs.iter().map(|(g, ..)| g.size().y + 4.0).sum::<f32>() + 14.0;
     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     let mut y = rect.top() + 4.0;
     ui.painter().vline(rect.left() + 48.0, (rect.top() + 4.0)..=(rect.bottom() - 10.0), Stroke::new(2.0, p.border));
-    for (g, c) in gs {
+    for (i, (g, c, t)) in gs.into_iter().enumerate() {
         let dy = g.size().y + 4.0;
+        kit::read(ui, Rect::from_min_size(pos2(rect.left() + 60.0, y), g.size()), ("prueba", it.id, i), t);
         ui.painter().galley(pos2(rect.left() + 60.0, y), g, c);
         y += dy;
     }
@@ -336,7 +449,7 @@ fn proofs(ui: &mut Ui, lang: Lang, it: &Leftover) {
 fn excluded(ui: &mut Ui, lang: Lang, items: &[Excluded], st: &mut ReviewState) {
     let title = lang.pick("No se toca", "Not touched");
     let hint = lang.pick("Lo usan otros programas o es de Windows.", "Other programs use it, or it belongs to Windows.");
-    let (rect, open) = head(ui, st, "fuera", title, hint, &lang.number(items.len() as u64), 8.0, |ui, r, p| {
+    let (rect, open, _) = head(ui, st, "fuera", title, hint, &lang.number(items.len() as u64), 8.0, None, |ui, r, p| {
         ui.painter().text(r.center(), Align2::CENTER_CENTER, icons::SHIELD_CHECK, theme::icon(21.0), p.accent);
     });
     if !open {
@@ -344,8 +457,9 @@ fn excluded(ui: &mut Ui, lang: Lang, items: &[Excluded], st: &mut ReviewState) {
     }
     let p = Palette::of(ui);
     boxed(ui, rect, |ui| {
-        for e in items {
+        for (i, e) in items.iter().enumerate() {
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+            kit::read(ui, r, ("fuera", i), format!("{}, {}", exclude_reason(lang, &e.reason), e.location));
             if !ui.is_rect_visible(r) {
                 continue;
             }
@@ -381,6 +495,27 @@ mod tests {
         // Lo personal va primero aunque sea dudoso, y las dudas al final.
         assert_eq!(keys(By::Category), [("Personal".to_string(), vec![2]), ("Files".into(), vec![0, 3]), ("dudas".into(), vec![1])]);
         assert_eq!(keys(By::Owner), [("de:".to_string(), vec![3]), ("de:B".into(), vec![2]), ("de:A".into(), vec![0]), ("dudas".into(), vec![1])]);
+    }
+
+    #[test]
+    fn el_tamano_de_la_cabecera_es_el_de_lo_marcado() {
+        let sized = |id, size| Leftover { size, ..item(id, Target::Path { path: format!(r"C:\a\{id}"), is_dir: true }, Confidence::High, None, None) };
+        let mut report = ScanReport { items: vec![sized(1, 1 << 30), sized(2, 1 << 29), sized(3, 1 << 29), sized(4, 0)], ..Default::default() };
+        report.items[3].selected = true;
+        assert_eq!(group_side(Lang::Es, &report, &[2, 3], true), "1 de 2", "lo marcado no ocupa nada");
+        let all = [0, 1, 2];
+        let mark = |r: &mut ScanReport, m: [bool; 3]| r.items.iter_mut().zip(m).for_each(|(i, m)| i.selected = m);
+        for lang in [Lang::Es, Lang::En] {
+            let (de, total) = (lang.pick("de", "of"), fmt_size(lang, 1 << 31));
+            mark(&mut report, [true, false, false]);
+            assert_eq!(group_side(lang, &report, &all, true), format!("1 {de} 3  ·  {} {de} {total}", fmt_size(lang, 1 << 30)));
+            // Solo para mirar, o sin nada o todo marcado: un número y un tamaño.
+            assert_eq!(group_side(lang, &report, &all, false), format!("3  ·  {total}"));
+            for m in [[false; 3], [true; 3]] {
+                mark(&mut report, m);
+                assert_eq!(group_side(lang, &report, &all, true), format!("3  ·  {total}"));
+            }
+        }
     }
 
     #[test]

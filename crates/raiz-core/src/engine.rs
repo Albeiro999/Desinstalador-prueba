@@ -267,11 +267,26 @@ impl Engine {
     /// el tamaño de la carpeta): llamar en segundo plano. Las carpetas de los programas y lo
     /// que arranca con Windows se calculan una vez y se reutilizan unos segundos.
     pub fn stats(&self, prog: &Program, all: &[Program], procs: &[ProcessInfo], usage: &UsageIndex) -> ProgramStats {
+        ProgramStats { size_bytes: self.size(prog, all), ..self.activity(prog, all, procs, usage) }
+    }
+
+    /// Lo que ocupa en el disco o, si no se sabe dónde está, lo que declara su instalador.
+    /// Recorre sus carpetas enteras: es la parte que tarda.
+    pub fn size(&self, prog: &Program, all: &[Program]) -> Option<u64> {
+        if prog.is_store() {
+            return crate::store::size(&self.p, prog).or(prog.estimated_size);
+        }
         let dirs = self.program_dirs(prog, all);
         let hosts = self.hosts(prog, all);
-        let size = dirs.iter().filter(|d| self.p.fs.exists(d)).map(|d| self.p.fs.dir_size(d)).chain(hosts.iter().map(|h| self.own_size(h))).reduce(u64::saturating_add);
-        let mut stats = ProgramStats { size_bytes: size.or(prog.estimated_size), ..Default::default() };
-        let norms: Vec<String> = dirs.iter().map(|d| winpath::norm(d)).collect();
+        dirs.iter().filter(|d| self.p.fs.exists(d)).map(|d| self.p.fs.dir_size(d)).chain(hosts.iter().map(|h| self.own_size(h))).reduce(u64::saturating_add).or(prog.estimated_size)
+    }
+
+    /// Cuándo se usó, si está abierto y si arranca con Windows. El tamaño es el que declara su instalador.
+    pub fn activity(&self, prog: &Program, all: &[Program], procs: &[ProcessInfo], usage: &UsageIndex) -> ProgramStats {
+        let dirs = self.program_dirs(prog, all);
+        let hosts = self.hosts(prog, all);
+        let mut stats = ProgramStats { size_bytes: prog.estimated_size, ..Default::default() };
+        let norms: Vec<String> = dirs.iter().chain(&crate::store::home(&self.p, prog)).map(|d| winpath::norm(d)).collect();
         let is_mine = |n: &str| norms.iter().any(|d| winpath::within_norm(n, d)) || hosts.iter().any(|h| h.owns(n));
         for proc_ in procs {
             if proc_.exe.as_ref().is_some_and(|e| is_mine(&winpath::norm(e))) {
@@ -299,17 +314,38 @@ impl Engine {
         stats
     }
 
-    /// Icono del programa (a partir de `DisplayIcon` o del desinstalador).
+    /// Icono del programa: el que dice, el que guardó Windows Installer, el de su ejecutable o,
+    /// a falta de otro, el de su desinstalador.
     pub fn icon(&self, prog: &Program, size: u32) -> Option<IconImage> {
-        let candidates = [prog.display_icon.clone(), prog.uninstall_string.clone()];
-        for c in candidates.into_iter().flatten() {
-            let path = self.p.expand(&c);
-            let path = path.trim().trim_matches('"').to_string();
-            if let Some(img) = self.p.sys.file_icon(&path, size) {
-                return Some(img);
-            }
+        let from = |spec: String| self.p.sys.file_icon(self.p.expand(&spec).trim().trim_matches('"'), size);
+        let of = prog.display_icon.clone().and_then(from).or_else(|| self.msi_icon(prog).and_then(from));
+        of.or_else(|| self.main_exe(prog).and_then(from)).or_else(|| prog.uninstall_string.clone().and_then(from))
+    }
+
+    fn msi_icon(&self, prog: &Program) -> Option<String> {
+        let packed = cmdline::pack_guid(prog.msi_product_code.as_deref()?)?;
+        let places = [(Hive::LocalMachine, r"SOFTWARE\Classes\Installer\Products"), (Hive::CurrentUser, r"Software\Microsoft\Installer\Products")];
+        places.iter().find_map(|(h, base)| self.p.reg.value(*h, &format!(r"{base}\{packed}"), "ProductIcon")?.as_string()).filter(|s| !s.trim().is_empty())
+    }
+
+    /// El ejecutable de su carpeta que más parece el suyo: el que se llama como él o, si no, el mayor.
+    fn main_exe(&self, prog: &Program) -> Option<String> {
+        if prog.is_store() || scan::is_browser_app(prog) {
+            return None;
         }
-        None
+        let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+        let name = plain(&prog.name);
+        let dirs = self.raw_dirs(prog).into_iter().filter(|d| crate::safety::validate_anchor(&self.p, d, prog, &[]).is_ok());
+        dirs.flat_map(|d| [winpath::join(&d, "bin"), d])
+            .flat_map(|d| self.p.fs.list_dir(&d))
+            .filter(|e| !e.is_dir && winpath::extension(&e.name).as_deref() == Some("exe"))
+            .filter_map(|e| {
+                let stem = plain(&e.name[..e.name.len() - 4]);
+                let other = ["unins", "setup", "updat", "crash", "report", "helper", "install"].iter().any(|w| stem.contains(w));
+                (!other).then(|| ((stem.len() > 2 && name.contains(&stem), e.size), e.path))
+            })
+            .max_by(|a, b| a.0.cmp(&b.0))
+            .map(|(_, path)| path)
     }
 
     // ------------------------------------------------------------ Desinstalación
@@ -319,7 +355,7 @@ impl Engine {
     pub fn prepare(&self, prog: &Program) -> Anchors {
         let mut a = scan::prepare(&self.p, prog);
         let all = self.programs();
-        a.size_before = self.program_dirs(prog, &all).iter().map(|d| self.p.fs.dir_size(d)).sum();
+        a.size_before = crate::store::size(&self.p, prog).unwrap_or_else(|| self.program_dirs(prog, &all).iter().map(|d| self.p.fs.dir_size(d)).sum());
         a.guests = self.hosts(prog, &all).into_iter().flat_map(|h| h.guests).collect();
         a.guests.sort_by_key(|(_, name)| name.to_lowercase());
         a.guests.dedup_by(|a, b| a.1 == b.1);
@@ -688,6 +724,63 @@ mod tests {
         // Pide permisos desde una carpeta donde escribe cualquiera: decide la persona.
         assert_eq!(run(true, Hive::CurrentUser, USER, false), (UninstallOutcome::NeedsAdmin { exe: USER.into() }, vec![false]));
         assert_eq!(run(true, Hive::CurrentUser, USER, true), (done, vec![true]));
+    }
+
+    /// Las apps de la Store se miden, se ven abiertas y cuentan lo que liberan. Los juegos de Xbox
+    /// también, aunque estén detrás de un enlace.
+    #[test]
+    fn las_apps_de_la_store_ocupan_y_liberan() {
+        const REAL: &str = r"C:\XboxGames\Carreras\Content";
+        let t = std::time::SystemTime::now();
+        let dirs = KnownDirs::standard("Ana");
+        let fs = MemFs::new();
+        fs.add_file(r"C:\Program Files\WindowsApps\Chat\chat.exe", 700, t)
+            .add_file(&format!(r"{REAL}\juego.exe"), 9000, t)
+            .add_link_to(r"C:\Program Files\WindowsApps\Carreras", REAL, t)
+            .add_link(r"C:\Program Files\WindowsApps\Rota", t);
+        let e = Engine::new(Platform { reg: Arc::new(MemRegistry::new()), fs: Arc::new(fs), sys: Arc::new(NullSystem::default()), env: Arc::new(dirs.env_map()), dirs, demo: false });
+        let app = |name: &str| Program {
+            id: format!("store:{name}"),
+            name: name.into(),
+            source: ProgramSource::Store,
+            install_location: Some(format!(r"C:\Program Files\WindowsApps\{name}")),
+            store: Some(StoreInfo { full_name: format!("{name}_1_x64__abc"), family_name: format!("{name}_abc") }),
+            ..Default::default()
+        };
+        let all = [app("Chat"), app("Carreras"), app("Rota"), app("NoEsta")];
+        assert_eq!(all.each_ref().map(|p| e.size(p, &all)), [Some(700), Some(9000), None, None]);
+        let procs = [ProcessInfo { pid: 7, name: "juego.exe".into(), exe: Some(format!(r"{REAL}\juego.exe")), memory: 5 }];
+        let usage = e.usage_index();
+        assert_eq!(all.each_ref().map(|p| e.activity(p, &all, &procs, &usage).running_processes), [0, 1, 0, 0]);
+        // Son de Windows: se miden, pero nunca se ofrece quitar nada de ahí.
+        assert!(e.program_dirs(&all[1], &all).is_empty());
+        let anchors = e.prepare(&all[1]);
+        assert_eq!(anchors.size_before, 9000);
+        let freed = || e.scan(&all[1], &anchors, ScanMode::AfterUninstall, &|_| {}).uninstaller_bytes;
+        assert_eq!(freed(), 0, "sigue ahí: no se ha liberado nada");
+        for dir in [REAL, r"C:\Program Files\WindowsApps\Carreras"] {
+            e.p.fs.remove_dir_all(dir).unwrap();
+        }
+        assert_eq!(freed(), 9000);
+    }
+
+    #[test]
+    fn el_icono_que_no_se_dice_se_busca() {
+        let (dirs, reg, fs, t) = (KnownDirs::standard("Ana"), MemRegistry::new(), MemFs::new(), std::time::SystemTime::now());
+        for (file, size) in [("unins000.exe", 90), ("grande.exe", 80), ("FooPlayer.exe", 5), ("leeme.txt", 99), (r"bin\foo.exe", 6), (r"datos\otro.exe", 70)] {
+            fs.add_file(&format!(r"C:\Program Files\Foo\{file}"), size, t);
+        }
+        fs.add_file(r"C:\Program Files\Bar\uno.exe", 1, t).add_file(r"C:\Program Files\Bar\dos.exe", 2, t);
+        reg.put(Hive::LocalMachine, r"SOFTWARE\Classes\Installer\Products\68AB67CA330133017706CB5110E47A00", RegValue::sz("ProductIcon", r"C:\Windows\Installer\x.ico"));
+        let e = Engine::new(Platform { reg: Arc::new(reg), fs: Arc::new(fs), sys: Arc::new(NullSystem::default()), env: Arc::new(dirs.env_map()), dirs, demo: false });
+        let at = |name: &str, dir: &str| Program { id: name.into(), name: name.into(), install_location: Some(dir.into()), ..Default::default() };
+        assert_eq!(e.main_exe(&at("Foo Player 2", r"C:\Program Files\Foo")).as_deref(), Some(r"C:\Program Files\Foo\bin\foo.exe"), "se llama como él, y es el mayor de los dos");
+        assert_eq!(e.main_exe(&at("Bar", r"C:\Program Files\Bar")).as_deref(), Some(r"C:\Program Files\Bar\dos.exe"));
+        // Un sitio que no es suyo no dice nada.
+        assert_eq!(e.main_exe(&at("Mala", r"C:\Program Files")), None);
+        let msi = Program { msi_product_code: Some("{AC76BA86-1033-1033-7760-BC15014EA700}".into()), ..at("Msi", "") };
+        assert_eq!(e.msi_icon(&msi).as_deref(), Some(r"C:\Windows\Installer\x.ico"));
+        assert_eq!(e.msi_icon(&at("Foo", "")), None);
     }
 
     // ------------------------------------------------------------ Uso

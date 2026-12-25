@@ -1321,16 +1321,19 @@ fn user_assist(c: &Ctx, items: &[(String, u32, i64)]) {
 fn store_apps_list(c: &Ctx) -> Vec<StoreApp> {
     let t = at(2024, 9, 12, 8, 30, 0);
     let wa = format!(r"{}\WindowsApps", c.d.program_files);
-    let mk = |name: &str, display: &str, publisher: &str, ver: &str, arch: &str, hash: &str, framework: bool, nonrem: bool, sig: &str| {
+    let mk = |name: &str, display: &str, publisher: &str, mb: u64, ver: &str, arch: &str, hash: &str, framework: bool, nonrem: bool, sig: &str| {
         let full = format!("{name}_{ver}_{arch}__{hash}");
         let family = format!("{name}_{hash}");
         let loc = format!(r"{wa}\{full}");
-        c.dir(&loc, t);
+        c.file(&format!(r"{loc}\resources.pri"), mb * MB, t);
         c.dir(&format!(r"{}\Packages\{family}", c.d.local_app_data), t);
         c.file(&format!(r"{}\Packages\{family}\Settings\settings.dat", c.d.local_app_data), 8_192, t);
         StoreApp {
             name: name.into(),
             display_name: Some(display.into()),
+            opens_several: false,
+            app_id: None,
+            in_start: None,
             publisher: Some(publisher.into()),
             version: Some(ver.into()),
             full_name: full,
@@ -1343,11 +1346,11 @@ fn store_apps_list(c: &Ctx) -> Vec<StoreApp> {
     };
     let ms = "Microsoft Corporation";
     vec![
-        mk("Microsoft.MicrosoftSolitaireCollection", "Microsoft Solitaire Collection", ms, "4.20.8100.0", "x64", "8wekyb3d8bbwe", false, false, "Store"),
-        mk("Clipchamp.Clipchamp", "Clipchamp", ms, "3.1.8470.0", "neutral", "yxz26nhyzhsrt", false, false, "Store"),
-        mk("Microsoft.GamingApp", "Xbox", ms, "2407.1001.14.0", "x64", "8wekyb3d8bbwe", false, false, "Store"),
-        mk("Microsoft.VCLibs.140.00", "Microsoft Visual C++ 2015 UWP Desktop Runtime Package", ms, "14.0.33519.0", "x64", "8wekyb3d8bbwe", true, false, "Store"),
-        mk("Microsoft.WindowsStore", "Microsoft Store", ms, "22409.1401.5.0", "x64", "8wekyb3d8bbwe", false, true, "System"),
+        mk("Microsoft.MicrosoftSolitaireCollection", "Microsoft Solitaire Collection", ms, 164, "4.20.8100.0", "x64", "8wekyb3d8bbwe", false, false, "Store"),
+        mk("Clipchamp.Clipchamp", "Clipchamp", ms, 412, "3.1.8470.0", "neutral", "yxz26nhyzhsrt", false, false, "Store"),
+        mk("Microsoft.GamingApp", "Xbox", ms, 287, "2407.1001.14.0", "x64", "8wekyb3d8bbwe", false, false, "Store"),
+        mk("Microsoft.VCLibs.140.00", "Microsoft Visual C++ 2015 UWP Desktop Runtime Package", ms, 6, "14.0.33519.0", "x64", "8wekyb3d8bbwe", true, false, "Store"),
+        mk("Microsoft.WindowsStore", "Microsoft Store", ms, 121, "22409.1401.5.0", "x64", "8wekyb3d8bbwe", false, true, "System"),
     ]
 }
 

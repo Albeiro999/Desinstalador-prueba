@@ -9,12 +9,12 @@ use std::sync::OnceLock;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{VARIANT_FALSE, VARIANT_TRUE};
+use windows::Win32::Foundation::{SIZE, VARIANT_FALSE, VARIANT_TRUE};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize, IPersistFile, STGM_READ};
 use windows::Win32::System::TaskScheduler::{ITaskService, TaskScheduler};
 use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::UI::Shell::{IShellLinkW, SLR_NO_UI, SLR_NOSEARCH, SLR_NOUPDATE, ShellLink};
-use windows::core::{BSTR, Interface, PCWSTR};
+use windows::Win32::UI::Shell::{IShellItemImageFactory, IShellLinkW, SHCreateItemFromParsingName, SIIGBF_ICONONLY, SLR_NO_UI, SLR_NOSEARCH, SLR_NOUPDATE, ShellLink};
+use windows::core::{BSTR, HSTRING, Interface, PCWSTR};
 use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS, HWND, LPARAM};
 use windows_sys::Win32::Globalization::{MB_ERR_INVALID_CHARS, MultiByteToWideChar};
 use windows_sys::Win32::Networking::WinHttp::{
@@ -30,7 +30,7 @@ use windows_sys::Win32::System::RestartManager::{CCH_RM_SESSION_KEY, RM_PROCESS_
 use windows_sys::Win32::System::Restore::{APPLICATION_UNINSTALL, BEGIN_SYSTEM_CHANGE, END_SYSTEM_CHANGE, RESTOREPOINTINFOW, STATEMGRSTATUS};
 use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows_sys::Win32::System::WindowsProgramming::GetComputerNameW;
-use windows_sys::Win32::UI::Shell::{SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHEmptyRecycleBinW, SHQUERYRBINFO, SHQueryRecycleBinW};
+use windows_sys::Win32::UI::Shell::{SHERB_NOCONFIRMATION, SHERB_NOPROGRESSUI, SHERB_NOSOUND, SHEmptyRecycleBinW, SHLoadIndirectString, SHQUERYRBINFO, SHQueryRecycleBinW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, EnumWindows, GW_OWNER, GetWindow, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE,
     SetForegroundWindow, ShowWindowAsync,
@@ -40,8 +40,9 @@ use winreg::RegKey;
 use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
 
 use super::session;
-use super::windows::{from_wide, last_error, to_wide};
-use crate::model::{DiskSpace, FileInfo, RecycleBin};
+use super::windows::{from_wide, last_error, shell_bitmap_to_rgba, to_wide};
+use crate::model::{DiskSpace, FileInfo, IconImage, RecycleBin};
+use crate::store::APPS_FOLDER;
 
 fn bad_input(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg.to_string())
@@ -216,6 +217,60 @@ fn com_thread<T: Send + 'static>(apartment: COINIT, limit: Duration, f: impl FnO
         Err(RecvTimeoutError::Timeout) => Err(io::Error::new(io::ErrorKind::TimedOut, "Windows no contestó a tiempo")),
         Err(RecvTimeoutError::Disconnected) => Err(io::Error::other("el hilo de COM se cortó")),
     }
+}
+
+// ---------------------------------------------------------------- Apps de la Store
+
+/// Letras, números y lo poco más que lleva el nombre de un paquete o de una app.
+fn is_app_id(s: &str) -> bool {
+    !s.is_empty() && s.len() < 256 && s.chars().all(|c| c.is_ascii_alphanumeric() || "._-!~".contains(c))
+}
+
+/// Icono de una app (`familia!App`) como lo enseña el menú Inicio.
+pub(super) fn app_icon(app: &str, size: u32) -> Option<IconImage> {
+    if !is_app_id(app) || !(8..=256).contains(&size) {
+        return None;
+    }
+    let name = HSTRING::from(format!("{APPS_FOLDER}{app}"));
+    let none = |_| io::Error::from(io::ErrorKind::NotFound);
+    com_thread(COINIT_APARTMENTTHREADED, Duration::from_secs(5), move || {
+        // SAFETY: `name` vive durante la llamada; los objetos COM se crean y se sueltan en este hilo.
+        let bmp = unsafe {
+            let item: IShellItemImageFactory = SHCreateItemFromParsingName(&name, None).map_err(none)?;
+            item.GetImage(SIZE { cx: size as i32, cy: size as i32 }, SIIGBF_ICONONLY).map_err(none)?
+        };
+        shell_bitmap_to_rgba(bmp.0).ok_or_else(|| io::ErrorKind::InvalidData.into())
+    })
+    .ok()
+}
+
+/// Las formas en que puede estar escrita la referencia a un texto de la app.
+fn resource_forms(full_name: &str, resource: &str) -> Vec<String> {
+    let key = resource.get("ms-resource:".len()..).unwrap_or_default();
+    // Sale de un archivo de la app: solo se le pide a Windows lo que parece uno de sus textos.
+    if !is_app_id(full_name) || key.is_empty() || key.len() > 512 || key.chars().any(|c| c.is_control() || "{}?@,\\".contains(c)) {
+        return Vec::new();
+    }
+    let keys = if key.starts_with("//") {
+        vec![key.to_string()]
+    } else if key.starts_with('/') {
+        vec![format!("//{key}")]
+    } else {
+        vec![format!("///Resources/{key}"), format!("///{key}")]
+    };
+    keys.into_iter().map(|k| format!("@{{{full_name}?ms-resource:{k}}}")).collect()
+}
+
+/// Lo que pone en un texto de una app, en el idioma de Windows.
+pub(super) fn package_text(full_name: &str, resource: &str) -> Option<String> {
+    resource_forms(full_name, resource).iter().find_map(|form| {
+        let w = to_wide(form);
+        let mut buf = [0u16; 512];
+        // SAFETY: `w` termina en NUL; `buf` va con su tamaño; el último parámetro se deja en nulo.
+        let hr = unsafe { SHLoadIndirectString(w.as_ptr(), buf.as_mut_ptr(), buf.len() as u32, std::ptr::null()) };
+        let end = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+        (hr >= 0).then(|| String::from_utf16_lossy(&buf[..end])).filter(|t| !t.trim().is_empty() && !t.starts_with('@'))
+    })
 }
 
 // ---------------------------------------------------------------- Tareas programadas
@@ -692,6 +747,21 @@ pub(super) fn create_restore_point(description: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn referencias_a_los_textos_de_una_app() {
+        let app = "Acme.Chat_1.0_x64__abc";
+        assert_eq!(resource_forms(app, "ms-resource:Nombre"), ["@{Acme.Chat_1.0_x64__abc?ms-resource:///Resources/Nombre}", "@{Acme.Chat_1.0_x64__abc?ms-resource:///Nombre}"]);
+        assert_eq!(resource_forms(app, "ms-resource:/Textos/Nombre"), ["@{Acme.Chat_1.0_x64__abc?ms-resource:///Textos/Nombre}"]);
+        assert_eq!(resource_forms(app, "ms-resource://Acme.Chat/Resources/Nombre"), ["@{Acme.Chat_1.0_x64__abc?ms-resource://Acme.Chat/Resources/Nombre}"]);
+        // Nada que pueda acabar cargando un archivo.
+        for bad in ["ms-resource:", "ms", "", r"ms-resource:C:\mala.dll", "ms-resource:x,-1", "ms-resource:x}@{otra?ms-resource:y", "ms-resource:a\nb"] {
+            assert!(resource_forms(app, bad).is_empty(), "{bad}");
+        }
+        assert!(resource_forms(r"C:\mala.dll", "ms-resource:x").is_empty());
+        assert!(app_icon(r"..\..\x", 48).is_none() && app_icon("Acme.Chat_abc!App", 0).is_none());
+        assert_eq!(package_text(app, "ms-resource:Nombre"), None, "no está instalada");
+    }
 
     /// Wine no implementa todo: lo que no sepa hacer, la prueba lo acepta.
     fn en_wine() -> bool {

@@ -18,7 +18,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Graphics::Gdi::{
     BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
-    DeleteObject, GetDIBits, GetObjectW,
+    DeleteObject, GetDIBits, GetObjectW, HBITMAP,
 };
 use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
 use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
@@ -385,6 +385,13 @@ impl FileSystem for WinFs {
         guard::long_name(path)
     }
 
+    fn real_path(&self, path: &str) -> Option<String> {
+        let real = std::fs::canonicalize(guard::exact(path)).ok()?;
+        let real = real.to_str()?.strip_prefix(r"\\?\")?.to_string();
+        // Un volumen sin letra (`Volume{…}`) no tiene ruta que se pueda enseñar ni medir igual.
+        (real.as_bytes().get(1..3) == Some(b":\\")).then_some(real)
+    }
+
     fn dir_size(&self, path: &str) -> u64 {
         let root = trim_trailing_sep(path);
         let Ok(md) = std::fs::symlink_metadata(guard::exact(root)) else { return 0 };
@@ -680,11 +687,11 @@ impl Drop for IconGuard {
     }
 }
 
-struct GdiBitmap(windows_sys::Win32::Graphics::Gdi::HBITMAP);
+struct GdiBitmap(HBITMAP);
 impl Drop for GdiBitmap {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            // SAFETY: el bitmap lo devolvió GetIconInfo y es nuestro.
+            // SAFETY: Windows lo creó para nosotros y no lo tiene nadie más.
             unsafe {
                 DeleteObject(self.0.cast());
             }
@@ -780,6 +787,37 @@ fn icon_to_rgba(icon: &IconGuard) -> Option<IconImage> {
         p.swap(0, 2); // BGRA -> RGBA
     }
     Some(IconImage { width: w as u32, height: h as u32, rgba: px })
+}
+
+/// Dibujo que da el Explorador: 32 bits, con el color ya multiplicado por la transparencia.
+/// Se queda con `bmp` y lo suelta.
+pub(super) fn shell_bitmap_to_rgba(bmp: HBITMAP) -> Option<IconImage> {
+    let bmp = GdiBitmap(bmp);
+    if bmp.0.is_null() {
+        return None;
+    }
+    let (w, h) = bitmap_size(&bmp)?;
+    // SAFETY: DC compatible con la pantalla, liberado por el guard.
+    let dc = DcGuard(unsafe { CreateCompatibleDC(std::ptr::null_mut()) });
+    if dc.0.is_null() {
+        return None;
+    }
+    let mut px = dib_pixels(&dc, &bmp, w, h)?;
+    unmultiply(&mut px);
+    Some(IconImage { width: w as u32, height: h as u32, rgba: px })
+}
+
+/// De BGRA multiplicado a RGBA. Si nada es opaco, el dibujo no llevaba transparencia.
+fn unmultiply(px: &mut [u8]) {
+    let flat = px.as_chunks::<4>().0.iter().all(|p| p[3] == 0);
+    for p in px.as_chunks_mut::<4>().0 {
+        p.swap(0, 2);
+        match p[3] {
+            _ if flat => p[3] = 255,
+            0 | 255 => {}
+            a => p[..3].iter_mut().for_each(|c| *c = (u16::from(*c) * 255 / u16::from(a)).min(255) as u8),
+        }
+    }
 }
 
 // -- Ventanas
@@ -900,22 +938,31 @@ fn publisher_cn(dn: &str) -> String {
     if out.is_empty() { dn.to_string() } else { out }
 }
 
-fn parse_store_apps(packages: &serde_json::Value, start_apps: &serde_json::Value) -> Vec<StoreApp> {
-    let mut names: HashMap<String, String> = HashMap::new();
+/// `mine`: el menú Inicio que se leyó es el de la persona a la que pertenecen las apps.
+fn parse_store_apps(packages: &serde_json::Value, start_apps: &serde_json::Value, mine: bool) -> Vec<StoreApp> {
+    // Familia → nombre y app de la primera entrada, y cuántas tiene.
+    let mut start: HashMap<String, (String, String, usize)> = HashMap::new();
     for sa in json_items(start_apps) {
         let (Some(id), Some(name)) = (json_str(sa, "AppID"), json_str(sa, "Name")) else { continue };
         if let Some((family, _)) = id.split_once('!') {
-            names.entry(family.to_lowercase()).or_insert(name);
+            start.entry(family.to_lowercase()).or_insert((name, id, 0)).2 += 1;
         }
     }
+    // Un menú Inicio vacío es que no se pudo leer.
+    let known = mine && !start.is_empty();
     json_items(packages)
         .into_iter()
         .filter_map(|p| {
             let full_name = json_str(p, "PackageFullName")?;
             let family_name = json_str(p, "PackageFamilyName").unwrap_or_default();
+            let entry = start.get(&family_name.to_lowercase());
+            let in_start = if entry.is_some() { Some(true) } else { known.then_some(false) };
             Some(StoreApp {
                 name: json_str(p, "Name").unwrap_or_else(|| full_name.clone()),
-                display_name: names.get(&family_name.to_lowercase()).cloned(),
+                display_name: entry.map(|e| e.0.clone()),
+                opens_several: entry.is_some_and(|e| e.2 > 1),
+                app_id: entry.map(|e| e.1.clone()),
+                in_start,
                 publisher: json_str(p, "Publisher").map(|d| publisher_cn(&d)),
                 version: json_str(p, "Version"),
                 full_name,
@@ -1087,13 +1134,17 @@ impl System for WinSystem {
         // Las apps de quien mira la pantalla, no las de la cuenta que dio los permisos.
         let user = session::foreign().map(|s| s.sid.as_str()).unwrap_or_default();
         let who = if user.is_empty() { "" } else { "-User $env:RAIZ_ARG" };
-        let pkgs = ps_json(
-            &format!("@(Get-AppxPackage {who} | Select-Object Name,PackageFullName,PackageFamilyName,Publisher,Version,InstallLocation,IsFramework,NonRemovable,SignatureKind) | ConvertTo-Json -Compress"),
-            user,
+        // Las dos listas de una vez: abrir PowerShell es lo que más tarda.
+        let script = format!(
+            "$start = try {{ @(Get-StartApps | Select-Object Name,AppID) }} catch {{ @() }}; \
+             ConvertTo-Json -Compress -Depth 3 @{{ start = $start; packages = @(Get-AppxPackage {who} | Select-Object Name,PackageFullName,PackageFamilyName,Publisher,Version,InstallLocation,IsFramework,NonRemovable,SignatureKind) }}"
         );
-        let Some(pkgs) = pkgs else { return Vec::new() };
-        let start = ps_json("@(Get-StartApps) | ConvertTo-Json -Compress", "").unwrap_or(serde_json::Value::Null);
-        parse_store_apps(&pkgs, &start)
+        let Some(both) = ps_json(&script, user) else { return Vec::new() };
+        parse_store_apps(&both["packages"], &both["start"], user.is_empty())
+    }
+
+    fn package_text(&self, full_name: &str, resource: &str) -> Option<String> {
+        shell::package_text(full_name, resource)
     }
 
     fn all_store_apps(&self) -> io::Result<Vec<StoreApp>> {
@@ -1103,7 +1154,7 @@ impl System for WinSystem {
         );
         match pkgs {
             Some(serde_json::Value::Null) | None => Err(io::Error::other("no se pudieron leer las apps de la Store")),
-            Some(v) => Ok(parse_store_apps(&v, &serde_json::Value::Null)),
+            Some(v) => Ok(parse_store_apps(&v, &serde_json::Value::Null, false)),
         }
     }
 
@@ -1131,6 +1182,9 @@ impl System for WinSystem {
     }
 
     fn file_icon(&self, path: &str, size: u32) -> Option<IconImage> {
+        if let Some(app) = path.strip_prefix(crate::store::APPS_FOLDER) {
+            return shell::app_icon(app, size);
+        }
         let (file, index) = split_icon_spec(path);
         if file.is_empty() || size == 0 {
             return None;
@@ -1665,13 +1719,46 @@ mod tests {
         .unwrap();
         let sa: serde_json::Value =
             serde_json::from_str(r#"[{"Name":"Foo Pretty","AppID":"Foo.App_abc!App"}]"#).unwrap();
-        let apps = parse_store_apps(&pk, &sa);
+        let apps = parse_store_apps(&pk, &sa, true);
         assert_eq!(apps.len(), 1);
         assert_eq!(apps[0].display_name.as_deref(), Some("Foo Pretty"));
+        assert_eq!((apps[0].app_id.as_deref(), apps[0].in_start, apps[0].opens_several), (Some("Foo.App_abc!App"), Some(true), false));
+        let two: serde_json::Value = serde_json::from_str(r#"[{"Name":"Agenda","AppID":"Foo.App_abc!A"},{"Name":"Correo","AppID":"foo.app_abc!B"}]"#).unwrap();
+        let app = &parse_store_apps(&pk, &two, true)[0];
+        assert_eq!((app.display_name.as_deref(), app.opens_several), (Some("Agenda"), true));
+        // Sin menú Inicio, o con el de otra persona, no se sabe si sale.
+        let other: serde_json::Value = serde_json::from_str(r#"[{"Name":"Otra","AppID":"Otra_abc!App"}]"#).unwrap();
+        let listed = |start: &serde_json::Value, mine| parse_store_apps(&pk, start, mine)[0].in_start;
+        assert_eq!((listed(&other, true), listed(&other, false), listed(&serde_json::Value::Null, true)), (Some(false), None, None));
         assert_eq!(apps[0].publisher.as_deref(), Some("Foo, Inc."));
         assert_eq!(apps[0].signature_kind, "Store");
         assert!(apps[0].non_removable && !apps[0].is_framework);
         assert_eq!(publisher_cn("CN=Acme, O=X"), "Acme");
+    }
+
+    /// Lo que haya en este Windows: cada una con un nombre que se lee y, si se abre, su icono.
+    #[test]
+    fn apps_de_la_store_de_verdad() {
+        let p = platform().unwrap();
+        for a in crate::inventory::store_programs(&p) {
+            assert!(!a.name.trim().is_empty() && !a.name.contains("ms-resource"), "{a:?}");
+            let icon = a.display_icon.as_deref().and_then(|i| p.sys.file_icon(i, 48));
+            if let Some(i) = &icon {
+                assert_eq!(i.rgba.len(), (i.width * i.height * 4) as usize);
+                assert!(i.rgba.as_chunks::<4>().0.iter().any(|c| c[3] > 0), "icono vacío: {}", a.name);
+            }
+            println!("{} | {:?} | pieza={} | {:?} | {:?} bytes | icono={:?}", a.name, a.publisher, a.is_runtime, a.display_icon, crate::store::size(&p, &a), icon.map(|i| (i.width, i.height)));
+        }
+    }
+
+    #[test]
+    fn colores_sin_multiplicar() {
+        let mut px = [0, 0, 128, 128, 10, 20, 30, 255, 0, 0, 0, 0];
+        unmultiply(&mut px);
+        assert_eq!(px, [255, 0, 0, 128, 30, 20, 10, 255, 0, 0, 0, 0]);
+        let mut flat = [1, 2, 3, 0];
+        unmultiply(&mut flat);
+        assert_eq!(flat, [3, 2, 1, 255]);
     }
 
     #[test]

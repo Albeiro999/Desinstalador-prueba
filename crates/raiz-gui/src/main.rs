@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Raíz: interfaz gráfica del desinstalador.
 
+#[cfg(test)]
+mod a11y;
 mod app;
 mod crash;
 mod garden;
