@@ -1452,6 +1452,27 @@ impl System for DemoSystem {
         self.fs.copy_file(xml_path, &dest)
     }
 
+    fn set_task_enabled(&self, name: &str, enabled: bool) -> io::Result<()> {
+        let dir = format!(r"{}\Tasks", self.dirs.system32);
+        let path = winpath::join(&dir, name);
+        let bad = |m: &str| io::Error::new(io::ErrorKind::InvalidData, m.to_string());
+        if !winpath::is_strictly_within(&path, &dir) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "tarea fuera de Tasks"));
+        }
+        let bytes = self.fs.read_file(&path, 1 << 20).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no existe: {name}")))?;
+        let units: Vec<u16> = bytes.strip_prefix(&[0xFF, 0xFE]).ok_or_else(|| bad("no es UTF-16"))?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let xml = String::from_utf16_lossy(&units);
+        // Solo el <Enabled> de <Settings>: los disparadores tienen el suyo.
+        let settings = xml.find("<Settings>").ok_or_else(|| bad("sin <Settings>"))?;
+        let end = xml[settings..].find("</Settings>").ok_or_else(|| bad("sin </Settings>"))? + settings;
+        let from = xml[settings..end].find("<Enabled>").ok_or_else(|| bad("sin <Enabled>"))? + settings + "<Enabled>".len();
+        let to = xml[from..end].find("</Enabled>").ok_or_else(|| bad("sin </Enabled>"))? + from;
+        let new = format!("{}{enabled}{}", &xml[..from], &xml[to..]);
+        let mut out = vec![0xFF, 0xFE];
+        out.extend(new.encode_utf16().flat_map(u16::to_le_bytes));
+        self.fs.write_file(&path, &out)
+    }
+
     fn create_restore_point(&self, _description: &str) -> io::Result<()> {
         std::thread::sleep(Duration::from_millis(500));
         Ok(())

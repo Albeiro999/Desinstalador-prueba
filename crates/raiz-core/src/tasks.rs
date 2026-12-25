@@ -8,6 +8,8 @@ pub struct TaskInfo {
     pub file: String,
     pub commands: Vec<String>,
     pub runs_at_logon_or_boot: bool,
+    /// Lo que dice `<Enabled>` dentro de `<Settings>`; sin él, activada.
+    pub enabled: bool,
 }
 
 const MAX_TASK_BYTES: usize = 1024 * 1024;
@@ -89,17 +91,27 @@ fn extract_all(xml: &str, tag: &str) -> Vec<String> {
 
 /// Comandos, argumentos y directorios de trabajo de una tarea, y si arranca con Windows o al iniciar sesión.
 pub fn parse_task_xml(bytes: &[u8]) -> (Vec<String>, bool) {
-    let xml = decode_text(bytes);
+    let (cmds, logon, _) = parse_xml(&decode_text(bytes));
+    (cmds, logon)
+}
+
+/// Como [`parse_task_xml`], más si la tarea está activada. Los disparadores tienen su propio
+/// `<Enabled>`; solo cuenta el de `<Settings>`.
+fn parse_xml(xml: &str) -> (Vec<String>, bool, bool) {
     let mut cmds = Vec::new();
     for tag in ["Command", "Arguments", "WorkingDirectory"] {
-        for v in extract_all(&xml, tag) {
+        for v in extract_all(xml, tag) {
             if !v.is_empty() {
                 cmds.push(v);
             }
         }
     }
     let logon = xml.contains("<LogonTrigger") || xml.contains("<BootTrigger");
-    (cmds, logon)
+    let enabled = extract_all(xml, "Settings")
+        .first()
+        .and_then(|s| extract_all(s, "Enabled").into_iter().next())
+        .is_none_or(|v| !matches!(v.to_ascii_lowercase().as_str(), "false" | "0"));
+    (cmds, logon, enabled)
 }
 
 /// Tareas programadas de terceros (se omite `Microsoft`).
@@ -122,7 +134,7 @@ pub fn list_tasks(p: &Platform) -> Vec<TaskInfo> {
                 continue;
             }
             let Some(data) = p.fs.read_file(&e.path, MAX_TASK_BYTES) else { continue };
-            let (cmds, logon) = parse_task_xml(&data);
+            let (cmds, logon, enabled) = parse_xml(&decode_text(&data));
             let rel = winpath::clean(&e.path);
             let rel = if winpath::norm(&rel).starts_with(&format!("{}\\", winpath::norm(&root))) {
                 rel[root.len()..].to_string()
@@ -134,6 +146,7 @@ pub fn list_tasks(p: &Platform) -> Vec<TaskInfo> {
                 file: e.path.clone(),
                 commands: cmds.iter().map(|c| p.expand(c)).collect(),
                 runs_at_logon_or_boot: logon,
+                enabled,
             });
         }
     }
@@ -188,6 +201,18 @@ mod tests {
         let raw: Vec<u8> = xml.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
         assert_eq!(parse_task_xml(&raw).0.len(), 2);
         assert_eq!(parse_task_xml(&[0xFF]).0.len(), 0);
+    }
+
+    #[test]
+    fn enabled_only_counts_in_settings() {
+        let en = |x: &str| parse_xml(x).2;
+        assert!(en("<Task><Triggers><LogonTrigger><Enabled>false</Enabled></LogonTrigger></Triggers><Settings><Enabled>true</Enabled></Settings></Task>"));
+        assert!(!en("<Task><Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers><Settings><Hidden>false</Hidden><Enabled> False </Enabled></Settings></Task>"));
+        assert!(!en("<Task><Settings><Enabled>0</Enabled></Settings></Task>"));
+        assert!(en("<Task><Triggers><LogonTrigger><Enabled>false</Enabled></LogonTrigger></Triggers></Task>"));
+        assert!(en("<Task><Settings/></Task>"));
+        assert!(en("<Task><Settings><Hidden>true</Hidden></Settings></Task>"));
+        assert!(en(""));
     }
 
     #[test]
