@@ -1111,7 +1111,7 @@ mod tests {
         assert!(v["uninstaller_bytes"].as_u64().unwrap() > 0);
         assert_eq!(v["freed_bytes"], v["uninstaller_bytes"]);
         assert!(v["kept_bytes"].as_u64().unwrap() > 0 && v["record"]["id"].is_string() && !v["left_untouched"].as_array().unwrap().is_empty());
-        for args in [&["list", "--json"][..], &["quarantine", "list", "--json"], &["history", "--json"], &["orphans", "--json"], &["clean", "--json"], &["startup", "--json"]] {
+        for args in [&["list", "--json"][..], &["quarantine", "list", "--json"], &["history", "--json"], &["orphans", "--json"], &["startup", "--json"]] {
             serde_json::from_str::<serde_json::Value>(&ok(&e, Lang::En, args)).unwrap_or_else(|err| panic!("{args:?}: {err}"));
         }
         let h: serde_json::Value = serde_json::from_str(&ok(&e, Lang::En, &["history", "--json"])).unwrap();
@@ -1122,15 +1122,17 @@ mod tests {
     fn ordenes_nuevas_sin_datos_en_los_dos_idiomas() {
         let e = Engine::demo();
         for (lang, orphans, clean, startup, history) in [
-            (Lang::Es, "No se encontraron restos.", "No hay nada que limpiar.", "Carpeta Inicio", "Todavía no se ha quitado nada."),
-            (Lang::En, "No leftovers found.", "Nothing to clean.", "Startup folder", "Nothing has been removed yet."),
+            (Lang::Es, "No se encontraron restos.", "Temporales del usuario", "Carpeta Inicio", "Todavía no se ha quitado nada."),
+            (Lang::En, "No leftovers found.", "Your temporary files", "Startup folder", "Nothing has been removed yet."),
         ] {
             assert!(ok(&e, lang, &["orphans"]).contains(orphans));
             // Sin nada que quitar, `--remove` no pregunta ni apunta nada.
             let (r, out) = exec(&e, lang, "", &["orphans", "--remove"]);
             r.unwrap();
             assert!(out.contains(orphans) && e.history().is_empty());
-            assert!(ok(&e, lang, &["clean"]).contains(clean));
+            // La demo sí tiene temporales: lista lo que hay y, sin «sí», no borra nada.
+            let (r, out) = exec(&e, lang, "", &["clean"]);
+            assert!(r.is_err() && out.contains(clean) && out.contains("[x]") && out.contains("[ ]"), "{out}");
             assert!(ok(&e, lang, &["startup"]).contains(startup));
             assert!(ok(&e, lang, &["history"]).contains(history));
         }
@@ -1138,6 +1140,22 @@ mod tests {
         assert!(r.unwrap_err().to_string().contains("Nothing that starts with Windows matches “nada”"));
         let (r, _) = exec(&e, Lang::Es, "", &["quarantine", "restore", "../x"]);
         assert!(r.is_err());
+    }
+
+    #[test]
+    fn limpiar_la_demo_borra_lo_marcado_y_nada_mas() {
+        let e = Engine::demo();
+        let out = ok(&e, Lang::En, &["clean", "--yes", "--json"]);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let kinds: Vec<_> = v["groups"].as_array().unwrap().iter().map(|g| g["kind"].as_str().unwrap()).collect();
+        assert!(kinds.contains(&"UserTemp") && kinds.contains(&"RecycleBin") && kinds.contains(&"TempDocuments"));
+        assert!(v["outcome"]["freed"].as_u64().unwrap() > 1 << 30 && v["outcome"]["removed"].as_u64().unwrap() > 5);
+        // Lo de hoy y los documentos siguen ahí; lo viejo no.
+        assert!(e.p.fs.exists(r"C:\Users\Ana\AppData\Local\Temp\descarga-de-hoy.tmp"));
+        assert!(!e.p.fs.exists(r"C:\Users\Ana\AppData\Local\Temp\nsu8E1C.tmp"));
+        // La papelera no va marcada de serie.
+        assert!(e.p.sys.recycle_bin().is_some_and(|b| b.bytes > 0));
+        assert!(ok(&e, Lang::En, &["history"]).contains("Freed"));
     }
 
     #[test]
