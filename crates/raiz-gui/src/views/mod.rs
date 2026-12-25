@@ -5,3 +5,5 @@ pub mod programs;
 pub mod quarantine;
 pub mod settings;
 pub mod wizard;
+#[cfg(debug_assertions)]
+pub mod gallery;

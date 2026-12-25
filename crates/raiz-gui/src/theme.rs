@@ -1,70 +1,95 @@
-//! Paleta, estilos y tipografía.
+//! Colores, letra y estilos.
+//!
+//! La paleta sale de lo que dibuja la aplicación: tierra, raíces y brotes. La tierra del
+//! jardín es tierra en los dos temas; lo que cambia es el «aire» que hay encima.
 
-use egui::{Color32, Context, CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle, Theme, ThemePreference, Ui, Visuals};
+use egui::{Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, FontTweak, Margin, Stroke, TextStyle, Theme, ThemePreference, Ui, Visuals};
 use raiz_core::model::Confidence;
 
 use crate::settings::ThemePref;
 
-const fn hex(v: u32) -> Color32 {
+pub const fn hex(v: u32) -> Color32 {
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub dark: bool,
+    // Superficies
+    /// Fondo de las páginas (y «aire» del jardín).
     pub bg: Color32,
+    /// Barra lateral y barras fijas.
     pub panel: Color32,
     pub card: Color32,
     pub card_hover: Color32,
     pub border: Color32,
+    // Texto
     pub text: Color32,
     pub dim: Color32,
+    pub faint: Color32,
+    // Señales
     pub accent: Color32,
     pub accent_hover: Color32,
     pub on_accent: Color32,
     pub danger: Color32,
+    pub on_danger: Color32,
     pub warn: Color32,
+    pub info: Color32,
 }
 
 impl Palette {
     pub const fn dark() -> Self {
         Self {
             dark: true,
-            bg: hex(0x0F1412),
-            panel: hex(0x161D1A),
-            card: hex(0x1C2521),
-            card_hover: hex(0x232E29),
-            border: hex(0x26312C),
-            text: hex(0xE6EDE9),
-            dim: hex(0x9AA8A1),
-            accent: hex(0x3DDC97),
-            accent_hover: hex(0x5BE6AA),
-            on_accent: hex(0x07150E),
-            danger: hex(0xFF6B6B),
-            warn: hex(0xF5B94C),
+            bg: hex(0x1F1813),
+            panel: hex(0x18120E),
+            card: hex(0x2B211A),
+            card_hover: hex(0x372B22),
+            border: hex(0x42342A),
+            text: hex(0xF3EADB),
+            dim: hex(0xBCAC98),
+            faint: hex(0x8D7D6C),
+            accent: hex(0xA3CB5C),
+            accent_hover: hex(0xB6DB74),
+            on_accent: hex(0x1A2409),
+            danger: hex(0xEB7A60),
+            on_danger: hex(0x2C0D05),
+            warn: hex(0xEDB544),
+            info: hex(0x86BAC9),
         }
     }
 
     pub const fn light() -> Self {
         Self {
             dark: false,
-            bg: hex(0xEEF2F0),
-            panel: hex(0xFFFFFF),
-            card: hex(0xFFFFFF),
-            card_hover: hex(0xF1F6F3),
-            border: hex(0xD5DED9),
-            text: hex(0x17201C),
-            dim: hex(0x5E6D66),
-            accent: hex(0x12A36A),
-            accent_hover: hex(0x0E8A59),
+            bg: hex(0xECF0E6),
+            panel: hex(0xE0E7D8),
+            card: hex(0xFBFCF9),
+            card_hover: hex(0xF0F4EA),
+            border: hex(0xCBD5C0),
+            text: hex(0x1E281A),
+            dim: hex(0x53604B),
+            faint: hex(0x7C8873),
+            accent: hex(0x3B7A22),
+            accent_hover: hex(0x2F661A),
             on_accent: hex(0xFFFFFF),
-            danger: hex(0xD64545),
-            warn: hex(0xB26B00),
+            danger: hex(0xB43C22),
+            on_danger: hex(0xFFFFFF),
+            warn: hex(0x8A5A00),
+            info: hex(0x2A6C80),
         }
     }
 
+    pub const fn get(dark: bool) -> Self {
+        if dark { Self::dark() } else { Self::light() }
+    }
+
     pub fn of(ui: &Ui) -> Self {
-        if ui.visuals().dark_mode { Self::dark() } else { Self::light() }
+        Self::get(ui.visuals().dark_mode)
+    }
+
+    pub fn of_ctx(ctx: &Context) -> Self {
+        Self::get(ctx.global_style().visuals.dark_mode)
     }
 
     pub fn confidence(&self, c: Confidence) -> Color32 {
@@ -74,29 +99,183 @@ impl Palette {
             Confidence::Low => self.danger,
         }
     }
+
+    /// Fondo suave de un color (avisos, insignias).
+    pub fn soft(&self, c: Color32) -> Color32 {
+        c.gamma_multiply(if self.dark { 0.15 } else { 0.11 })
+    }
+
+    pub fn press(&self) -> Color32 {
+        if self.dark { hex(0x46382D) } else { hex(0xDFE7D4) }
+    }
 }
 
-pub const RADIUS: u8 = 9;
+/// Colores de la tierra, las raíces y las plantas. Iguales en los dos temas salvo el tono.
+#[derive(Clone, Copy, Debug)]
+pub struct Soil {
+    /// De arriba abajo.
+    pub layers: [Color32; 4],
+    pub line: Color32,
+    pub stone: Color32,
+    pub speck: Color32,
+    pub text: Color32,
+    pub dim: Color32,
+    pub root: Color32,
+    pub tip: Color32,
+    /// Raíces de programas que ya no están.
+    pub ghost: Color32,
+    pub stem: Color32,
+    pub leaf: Color32,
+    pub leaf_light: Color32,
+    pub old: Color32,
+    pub dead: Color32,
+    pub wood: Color32,
+    pub grass: Color32,
+}
+
+impl Soil {
+    pub const fn get(dark: bool) -> Self {
+        if dark {
+            Self {
+                layers: [hex(0x57402E), hex(0x483324), hex(0x39281C), hex(0x2A1D14)],
+                line: hex(0x6B5140),
+                stone: hex(0x7A6350),
+                speck: hex(0x8A705A),
+                text: hex(0xF3EADB),
+                dim: hex(0xC9B49C),
+                root: hex(0xC9AE88),
+                tip: hex(0xF4E7CC),
+                ghost: hex(0xE08A6A),
+                stem: hex(0x7FA548),
+                leaf: hex(0x8DB94E),
+                leaf_light: hex(0xB4D777),
+                old: hex(0xD9B24A),
+                dead: hex(0xA98863),
+                wood: hex(0x94704E),
+                grass: hex(0x6E8F3E),
+            }
+        } else {
+            Self {
+                layers: [hex(0x7A5B42), hex(0x684B35), hex(0x553C2A), hex(0x422E20)],
+                line: hex(0x8D6E54),
+                stone: hex(0x9A7F69),
+                speck: hex(0xA68A72),
+                text: hex(0xFBF5EA),
+                dim: hex(0xE0CFBB),
+                root: hex(0xDCC29D),
+                tip: hex(0xFBF0D9),
+                ghost: hex(0xF0A184),
+                stem: hex(0x5B8A2E),
+                leaf: hex(0x5F9731),
+                leaf_light: hex(0x8DBB55),
+                old: hex(0xC79A2B),
+                dead: hex(0x9C7B57),
+                wood: hex(0x8A6646),
+                grass: hex(0x6A9A3A),
+            }
+        }
+    }
+
+    pub fn of(ui: &Ui) -> Self {
+        Self::get(ui.visuals().dark_mode)
+    }
+
+    /// Color de la tierra a una profundidad de 0 (superficie) a 1 (fondo).
+    pub fn at(&self, t: f32) -> Color32 {
+        let x = t.clamp(0.0, 1.0) * (self.layers.len() - 1) as f32;
+        let i = (x as usize).min(self.layers.len() - 2);
+        self.layers[i].lerp_to_gamma(self.layers[i + 1], x - i as f32)
+    }
+}
+
+pub const RADIUS: u8 = 10;
+
+// ------------------------------------------------------------------ Letra
+
+const DISPLAY: &str = "raiz-display";
+const STRONG: &str = "raiz-strong";
+const ICONS: &str = "raiz-icons";
+const ICONS_FILL: &str = "raiz-icons-fill";
+
+fn family(name: &'static str) -> FontFamily {
+    FontFamily::Name(name.into())
+}
+
+/// Títulos y cifras grandes (Bricolage Grotesque).
+pub fn display(size: f32) -> FontId {
+    FontId::new(size, family(DISPLAY))
+}
+
+/// Texto destacado (Figtree seminegrita).
+pub fn strong(size: f32) -> FontId {
+    FontId::new(size, family(STRONG))
+}
+
+pub fn body(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Proportional)
+}
+
+/// Rutas y claves del registro.
+pub fn mono(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Monospace)
+}
+
+pub fn icon(size: f32) -> FontId {
+    FontId::new(size, family(ICONS))
+}
+
+pub fn icon_fill(size: f32) -> FontId {
+    FontId::new(size, family(ICONS_FILL))
+}
+
+/// Fuentes propias por delante de las de egui, que quedan de respaldo.
+pub fn fonts() -> FontDefinitions {
+    let mut f = FontDefinitions::default();
+    let mut add = |name: &str, bytes: &'static [u8], tweak: FontTweak| {
+        f.font_data.insert(name.to_string(), std::sync::Arc::new(FontData::from_static(bytes).tweak(tweak)));
+    };
+    add("figtree", include_bytes!("../assets/fonts/Figtree_400Regular.ttf"), FontTweak::default());
+    add("figtree-600", include_bytes!("../assets/fonts/Figtree_600SemiBold.ttf"), FontTweak::default());
+    add("bricolage", include_bytes!("../assets/fonts/BricolageGrotesque_600SemiBold.ttf"), FontTweak::default());
+    add("jetbrains", include_bytes!("../assets/fonts/JetBrainsMono_400Regular.ttf"), FontTweak { scale: 0.94, ..Default::default() });
+    let glyph = FontTweak { hinting: Some(false), ..Default::default() };
+    add("phosphor", include_bytes!("../assets/fonts/Phosphor-Regular.ttf"), glyph.clone());
+    add("phosphor-fill", include_bytes!("../assets/fonts/Phosphor-Fill.ttf"), glyph);
+
+    let fallback = f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    let chain = |first: &[&str]| first.iter().map(|s| s.to_string()).chain(fallback.iter().cloned()).collect::<Vec<_>>();
+    f.families.insert(FontFamily::Proportional, chain(&["figtree"]));
+    f.families.insert(family(STRONG), chain(&["figtree-600", "figtree"]));
+    f.families.insert(family(DISPLAY), chain(&["bricolage", "figtree-600"]));
+    f.families.insert(family(ICONS), chain(&["phosphor"]));
+    f.families.insert(family(ICONS_FILL), chain(&["phosphor-fill"]));
+    let mono = f.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
+    f.families.insert(FontFamily::Monospace, std::iter::once("jetbrains".to_string()).chain(mono).collect());
+    f
+}
+
+// ------------------------------------------------------------------ Estilos de egui
 
 fn visuals(p: &Palette) -> Visuals {
     let mut v = if p.dark { Visuals::dark() } else { Visuals::light() };
-    let r = CornerRadius::same(8);
+    let r = CornerRadius::same(RADIUS);
+    let field = if p.dark { hex(0x150F0B) } else { hex(0xFFFFFF) };
     v.panel_fill = p.bg;
     v.window_fill = p.card;
     v.window_stroke = Stroke::new(1.0, p.border);
-    v.window_corner_radius = CornerRadius::same(12);
-    v.menu_corner_radius = CornerRadius::same(8);
-    v.extreme_bg_color = if p.dark { p.bg } else { hex(0xF6F9F7) };
-    v.text_edit_bg_color = Some(if p.dark { p.bg } else { hex(0xF6F9F7) });
+    v.window_corner_radius = CornerRadius::same(16);
+    v.menu_corner_radius = CornerRadius::same(12);
+    v.extreme_bg_color = field;
+    v.text_edit_bg_color = Some(field);
     v.faint_bg_color = p.card;
     v.hyperlink_color = p.accent;
     v.warn_fg_color = p.warn;
     v.error_fg_color = p.danger;
-    v.selection.bg_fill = p.accent.gamma_multiply(if p.dark { 0.38 } else { 0.30 });
-    v.selection.stroke = Stroke::new(1.0, p.accent);
+    v.selection.bg_fill = p.accent.gamma_multiply(if p.dark { 0.34 } else { 0.26 });
+    v.selection.stroke = Stroke::new(1.0, if p.dark { p.text } else { p.accent });
     v.slider_trailing_fill = true;
-    v.window_shadow = egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(if p.dark { 120 } else { 40 }) };
-    v.popup_shadow = v.window_shadow;
+    v.window_shadow = egui::Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_black_alpha(if p.dark { 130 } else { 45 }) };
+    v.popup_shadow = egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(if p.dark { 110 } else { 40 }) };
 
     let w = &mut v.widgets;
     w.noninteractive.bg_fill = p.panel;
@@ -111,46 +290,44 @@ fn visuals(p: &Palette) -> Visuals {
     w.inactive.fg_stroke = Stroke::new(1.0, p.text);
     w.inactive.corner_radius = r;
 
-    w.hovered.bg_fill = if p.dark { hex(0x2A3731) } else { hex(0xE4EEE9) };
-    w.hovered.weak_bg_fill = w.hovered.bg_fill;
-    w.hovered.bg_stroke = Stroke::new(1.0, p.accent.gamma_multiply(0.7));
+    w.hovered.bg_fill = p.press();
+    w.hovered.weak_bg_fill = p.press();
+    w.hovered.bg_stroke = Stroke::new(1.0, p.faint);
     w.hovered.fg_stroke = Stroke::new(1.5, p.text);
     w.hovered.corner_radius = r;
     w.hovered.expansion = 0.0;
 
-    w.active.bg_fill = if p.dark { hex(0x33453D) } else { hex(0xD6E6DE) };
-    w.active.weak_bg_fill = w.active.bg_fill;
+    w.active = w.hovered;
     w.active.bg_stroke = Stroke::new(1.0, p.accent);
-    w.active.fg_stroke = Stroke::new(1.5, p.text);
-    w.active.corner_radius = r;
-    w.active.expansion = 0.0;
 
     w.open = w.hovered;
     v
 }
 
-/// Aplica tema (claro, oscuro y preferencia) y estilos comunes.
+/// Aplica tema (claro, oscuro o el de Windows) y estilos comunes.
 pub fn apply(ctx: &Context, pref: ThemePref) {
     ctx.set_visuals_of(Theme::Dark, visuals(&Palette::dark()));
     ctx.set_visuals_of(Theme::Light, visuals(&Palette::light()));
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = egui::vec2(10.0, 8.0);
         s.spacing.button_padding = egui::vec2(14.0, 7.0);
-        s.spacing.interact_size.y = 30.0;
-        s.spacing.window_margin = Margin::same(20);
-        s.spacing.menu_margin = Margin::same(10);
+        s.spacing.interact_size.y = 32.0;
+        s.spacing.window_margin = Margin::same(24);
+        s.spacing.menu_margin = Margin::same(8);
         s.spacing.indent = 18.0;
-        s.spacing.slider_width = 220.0;
+        s.spacing.slider_width = 240.0;
         s.spacing.scroll = egui::style::ScrollStyle::solid();
         s.spacing.scroll.bar_width = 8.0;
         s.spacing.scroll.floating = true;
         s.spacing.scroll.floating_width = 5.0;
-        s.spacing.scroll.floating_allocated_width = 8.0;
-        s.text_styles.insert(TextStyle::Body, FontId::new(14.5, FontFamily::Proportional));
-        s.text_styles.insert(TextStyle::Button, FontId::new(14.5, FontFamily::Proportional));
-        s.text_styles.insert(TextStyle::Small, FontId::new(12.0, FontFamily::Proportional));
-        s.text_styles.insert(TextStyle::Heading, FontId::new(23.0, FontFamily::Proportional));
-        s.text_styles.insert(TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace));
+        s.spacing.scroll.floating_allocated_width = 10.0;
+        s.interaction.selectable_labels = false;
+        s.interaction.tooltip_delay = 0.35;
+        s.text_styles.insert(TextStyle::Body, body(14.5));
+        s.text_styles.insert(TextStyle::Button, strong(14.5));
+        s.text_styles.insert(TextStyle::Small, body(12.5));
+        s.text_styles.insert(TextStyle::Heading, display(26.0));
+        s.text_styles.insert(TextStyle::Monospace, mono(13.0));
     });
     ctx.set_theme(match pref {
         ThemePref::Dark => ThemePreference::Dark,
@@ -159,14 +336,78 @@ pub fn apply(ctx: &Context, pref: ThemePref) {
     });
 }
 
-/// Color del avatar derivado del nombre.
-pub fn avatar_color(name: &str, dark: bool) -> Color32 {
-    let mut h: u32 = 2166136261;
-    for b in name.to_lowercase().bytes() {
-        h ^= u32::from(b);
-        h = h.wrapping_mul(16777619);
+/// Huella estable de un texto (FNV-1a): el mismo programa siempre tiene el mismo dibujo.
+pub fn hash(name: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in name.trim().to_lowercase().bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    let hue = (h % 360) as f32 / 360.0;
-    let hsva = egui::ecolor::Hsva::new(hue, if dark { 0.42 } else { 0.50 }, if dark { 0.62 } else { 0.72 }, 1.0);
-    Color32::from(hsva)
+    h
+}
+
+/// Color de la «semilla» de un programa sin icono: tonos de flores y frutos, nunca grises.
+pub fn seed_color(name: &str, dark: bool) -> Color32 {
+    const DARK: [u32; 10] = [0xC96F4A, 0xD39A3A, 0x7E9E45, 0x4E9A7C, 0x5C97AE, 0x7B86C4, 0xA477B5, 0xC26A88, 0xB4583F, 0x8F8A3C];
+    const LIGHT: [u32; 10] = [0xB9572F, 0xB07A12, 0x5E8228, 0x2F7F62, 0x357F99, 0x5865B0, 0x88559C, 0xAB4A6C, 0x9A3F28, 0x747022];
+    let i = (hash(name) >> 7) as usize % DARK.len();
+    hex(if dark { DARK[i] } else { LIGHT[i] })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Contraste WCAG entre dos colores opacos.
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let lum = |c: Color32| {
+            let f = |v: u8| {
+                let v = f32::from(v) / 255.0;
+                if v <= 0.040_45 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * f(c.r()) + 0.7152 * f(c.g()) + 0.0722 * f(c.b())
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn el_texto_se_lee_en_los_dos_temas() {
+        for dark in [true, false] {
+            let p = Palette::get(dark);
+            for bg in [p.bg, p.panel, p.card, p.card_hover] {
+                assert!(contrast(p.text, bg) >= 7.0, "texto, oscuro={dark}: {}", contrast(p.text, bg));
+                assert!(contrast(p.dim, bg) >= 4.5, "secundario, oscuro={dark}: {}", contrast(p.dim, bg));
+                assert!(contrast(p.accent, bg) >= 4.0, "acento, oscuro={dark}: {}", contrast(p.accent, bg));
+                assert!(contrast(p.danger, bg) >= 4.0, "peligro, oscuro={dark}: {}", contrast(p.danger, bg));
+                assert!(contrast(p.warn, bg) >= 4.0, "aviso, oscuro={dark}: {}", contrast(p.warn, bg));
+            }
+            assert!(contrast(p.on_accent, p.accent) >= 4.5);
+            assert!(contrast(p.on_danger, p.danger) >= 4.5);
+            let s = Soil::get(dark);
+            for l in s.layers {
+                assert!(contrast(s.text, l) >= 4.5, "texto en la tierra, oscuro={dark}: {}", contrast(s.text, l));
+            }
+        }
+    }
+
+    #[test]
+    fn huella_estable() {
+        assert_eq!(hash("Firefox"), hash(" firefox "));
+        assert_ne!(hash("Firefox"), hash("Firefo"));
+        for n in ["", "🎮", "测试", "ñandú"] {
+            let _ = seed_color(n, true);
+        }
+    }
+
+    #[test]
+    fn fuentes_completas() {
+        let f = fonts();
+        for (fam, names) in &f.families {
+            assert!(!names.is_empty(), "{fam:?} sin fuentes");
+            for n in names {
+                assert!(f.font_data.contains_key(n), "{fam:?} pide {n}, que no está");
+            }
+        }
+    }
 }

@@ -177,7 +177,7 @@ pub fn card<R>(ui: &mut Ui, p: &Palette, add: impl FnOnce(&mut Ui) -> R) -> egui
 
 /// Avatar redondo con la inicial.
 pub fn paint_avatar(painter: &egui::Painter, center: Pos2, radius: f32, name: &str, dark: bool) {
-    let color = theme::avatar_color(name, dark);
+    let color = theme::seed_color(name, dark);
     painter.circle_filled(center, radius, color);
     let initial = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
     painter.text(center, Align2::CENTER_CENTER, initial, FontId::proportional(radius * 1.05), Color32::WHITE);
@@ -346,7 +346,7 @@ mod tests {
     #[test]
     fn avatar_initial_never_panics() {
         for n in ["", "   ", "🎮", "测试", "ß", "ǆ", "\u{0}", "...", "ñandú"] {
-            let c = crate::theme::avatar_color(n, true);
+            let c = crate::theme::seed_color(n, true);
             let _ = c;
             let initial = n.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
             assert!(!initial.is_empty());

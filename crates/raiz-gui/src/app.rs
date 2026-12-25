@@ -112,6 +112,7 @@ pub struct RaizApp {
 impl RaizApp {
     pub fn new(cc: &eframe::CreationContext<'_>, engine: Engine) -> Self {
         let settings = Settings::load();
+        cc.egui_ctx.set_fonts(theme::fonts());
         theme::apply(&cc.egui_ctx, settings.theme);
         let lang = Lang::resolve(settings.language);
         let (tx, rx) = mpsc::channel();
@@ -440,6 +441,10 @@ impl eframe::App for RaizApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         ui.set_min_size(ui.available_size());
+        #[cfg(debug_assertions)]
+        if self.shot.as_deref() == Some("gallery") {
+            return crate::views::gallery::ui(ui);
+        }
         self.header(ui);
         let in_flow = self.wizard.is_some() || self.batch.is_some();
         if self.wizard.is_some() {

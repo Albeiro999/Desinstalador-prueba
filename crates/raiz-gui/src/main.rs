@@ -3,7 +3,10 @@
 
 mod app;
 mod crash;
+mod garden;
 mod i18n;
+mod icons;
+mod kit;
 mod sample;
 mod settings;
 mod sys;
