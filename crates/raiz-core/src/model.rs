@@ -385,6 +385,9 @@ pub struct Anchors {
     /// Bytes que ocupaban `dirs` antes de empezar.
     #[serde(default)]
     pub size_before: u64,
+    /// Si no se sabe dónde está: el sitio libre que había en el disco y lo que declara ocupar.
+    #[serde(default)]
+    pub unseen: Option<(u64, u64)>,
     /// Otros programas instalados dentro de sus carpetas (los juegos de Steam): (carpeta, nombre).
     /// Su desinstalador puede llevárselos por delante.
     #[serde(default)]

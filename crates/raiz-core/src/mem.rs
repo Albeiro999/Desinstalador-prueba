@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
-use crate::model::{Hive, IconImage, ProcessInfo, StoreApp};
+use crate::model::{DiskSpace, Hive, IconImage, ProcessInfo, StoreApp};
 use crate::platform::{FileSystem, FsEntry, RegValue, Registry, System};
 use crate::winpath;
 
@@ -489,6 +489,8 @@ pub struct NullSystem {
     pub running: Vec<String>,
     /// Windows no quiere decir qué aplicaciones de la Store hay.
     pub no_store_list: bool,
+    /// Sitio en el disco.
+    pub disk: Mutex<Option<DiskSpace>>,
 }
 
 impl NullSystem {
@@ -503,6 +505,9 @@ impl System for NullSystem {
     }
     fn all_store_apps(&self) -> io::Result<Vec<StoreApp>> {
         if self.no_store_list { Err(io::ErrorKind::PermissionDenied.into()) } else { Ok(self.store_apps()) }
+    }
+    fn disk_space(&self, _: &str) -> Option<DiskSpace> {
+        *self.disk.lock().unwrap()
     }
     fn computer_name(&self) -> Option<String> {
         self.pc.clone()

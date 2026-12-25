@@ -314,6 +314,7 @@ pub fn prepare(p: &Platform, prog: &Program) -> Anchors {
         uninstall_key: prog.registry_key.clone(),
         store_family: prog.store.as_ref().map(|s| s.family_name.clone()),
         size_before: 0,
+        unseen: None,
         guests: Vec::new(),
         startup: startup_states(p, &dirs),
         exes: traces::executables(p, &dirs, 5_000).0,
@@ -1368,7 +1369,9 @@ impl<'a> Ctx<'a> {
         // Lo que ya se llevó el desinstalador: lo que había (`Engine::prepare`) menos lo que queda.
         let uninstaller_bytes = if mode == ScanMode::AfterUninstall && !still_installed {
             let left: u64 = validate_with(self.p, self.prog, &self.anchors.dirs, &self.other_dirs).iter().chain(&store::home(self.p, self.prog)).map(|d| self.p.fs.dir_size(d)).sum();
-            self.anchors.size_before.saturating_sub(left)
+            // Sin carpeta que medir, lo que ha crecido el sitio libre (y no más de lo que decía ocupar).
+            let gained = self.anchors.unseen.and_then(|(free, size)| Some(self.p.sys.disk_space(&self.p.dirs.system_drive)?.free.saturating_sub(free).min(size)));
+            self.anchors.size_before.saturating_sub(left).max(gained.unwrap_or(0))
         } else {
             0
         };

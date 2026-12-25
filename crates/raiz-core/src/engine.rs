@@ -91,6 +91,13 @@ fn lives_in(exe: &str, prog: &Program) -> bool {
     prog.install_location.as_deref().filter(|d| !d.trim().is_empty()).is_some_and(|d| dir.is_some_and(|mine| winpath::eq(d, &mine)))
 }
 
+/// ¿No se sabe dónde está el programa, o solo dónde guarda Windows la copia de su instalador?
+/// Entonces lo que ocupan esas carpetas no dice lo que ocupa él.
+fn only_setup(dirs: &[String]) -> bool {
+    let cached = |d: &String| d.split('\\').any(|s| s.eq_ignore_ascii_case("Package Cache") || s.eq_ignore_ascii_case("InstallShield Installation Information"));
+    dirs.iter().all(cached)
+}
+
 impl Engine {
     pub fn new(p: Platform) -> Self {
         Self { p, cache: Arc::default(), exes_gate: Arc::default() }
@@ -278,7 +285,8 @@ impl Engine {
         }
         let dirs = self.program_dirs(prog, all);
         let hosts = self.hosts(prog, all);
-        dirs.iter().filter(|d| self.p.fs.exists(d)).map(|d| self.p.fs.dir_size(d)).chain(hosts.iter().map(|h| self.own_size(h))).reduce(u64::saturating_add).or(prog.estimated_size)
+        let measured = dirs.iter().filter(|d| self.p.fs.exists(d)).map(|d| self.p.fs.dir_size(d)).chain(hosts.iter().map(|h| self.own_size(h))).reduce(u64::saturating_add);
+        if hosts.is_empty() && only_setup(&dirs) { measured.max(prog.estimated_size) } else { measured.or(prog.estimated_size) }
     }
 
     /// Cuándo se usó, si está abierto y si arranca con Windows. El tamaño es el que declara su instalador.
@@ -355,7 +363,11 @@ impl Engine {
     pub fn prepare(&self, prog: &Program) -> Anchors {
         let mut a = scan::prepare(&self.p, prog);
         let all = self.programs();
-        a.size_before = crate::store::size(&self.p, prog).unwrap_or_else(|| self.program_dirs(prog, &all).iter().map(|d| self.p.fs.dir_size(d)).sum());
+        let dirs = self.program_dirs(prog, &all);
+        a.size_before = crate::store::size(&self.p, prog).unwrap_or_else(|| dirs.iter().map(|d| self.p.fs.dir_size(d)).sum());
+        if let (false, true, Some(size)) = (prog.is_store(), only_setup(&dirs), prog.estimated_size) {
+            a.unseen = self.disk().map(|d| (d.free, size));
+        }
         a.guests = self.hosts(prog, &all).into_iter().flat_map(|h| h.guests).collect();
         a.guests.sort_by_key(|(_, name)| name.to_lowercase());
         a.guests.dedup_by(|a, b| a.1 == b.1);
@@ -781,6 +793,30 @@ mod tests {
         let msi = Program { msi_product_code: Some("{AC76BA86-1033-1033-7760-BC15014EA700}".into()), ..at("Msi", "") };
         assert_eq!(e.msi_icon(&msi).as_deref(), Some(r"C:\Windows\Installer\x.ico"));
         assert_eq!(e.msi_icon(&at("Foo", "")), None);
+    }
+
+    /// Python y el SDK de Windows solo dicen dónde está la copia de su instalador: lo que ocupan
+    /// es lo que declaran, y lo que se gana al quitarlos, lo que crece el sitio libre.
+    #[test]
+    fn lo_que_no_dice_donde_vive_tambien_ocupa() {
+        const SETUP: &str = r"C:\ProgramData\Package Cache\{5a1b}\python-3.12.exe";
+        let (dirs, fs, sys, t) = (KnownDirs::standard("Ana"), MemFs::new(), Arc::new(NullSystem::default()), std::time::SystemTime::now());
+        fs.add_file(SETUP, 30, t).add_file(r"C:\Program Files\Foo\foo.exe", 30, t);
+        let e = Engine::new(Platform { reg: Arc::new(MemRegistry::new()), fs: Arc::new(fs), sys: sys.clone(), env: Arc::new(dirs.env_map()), dirs, demo: false });
+        let app = |id: &str, exe: &str, size: Option<u64>| Program { id: id.into(), name: id.into(), uninstall_string: Some(format!("\"{exe}\" /uninstall")), estimated_size: size, ..Default::default() };
+        let all = [app("Python 3.12", SETUP, Some(900)), app("Pequeño", SETUP, Some(5)), app("Foo", r"C:\Program Files\Foo\foo.exe", Some(900)), app("Sin nada", r"C:\Program Files\Bar\x.exe", None)];
+        assert_eq!(all.each_ref().map(|p| e.size(p, std::slice::from_ref(p))), [Some(900), Some(30), Some(30), None]);
+        let gained = |p: &Program, before: u64, after: u64| {
+            let disk = |free| *sys.disk.lock().unwrap() = Some(DiskSpace { total: 10_000, free });
+            disk(before);
+            let a = e.prepare(p);
+            disk(after);
+            e.scan(p, &a, ScanMode::AfterUninstall, &|_| {}).uninstaller_bytes
+        };
+        assert_eq!(gained(&all[0], 1000, 1600), 600);
+        assert_eq!(gained(&all[0], 1000, 9000), 900, "no más de lo que dice ocupar");
+        assert_eq!(gained(&all[0], 1000, 400), 0);
+        assert_eq!(gained(&all[2], 1000, 1600), 0, "su carpeta sigue ahí");
     }
 
     // ------------------------------------------------------------ Uso
