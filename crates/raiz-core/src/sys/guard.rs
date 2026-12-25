@@ -21,7 +21,7 @@ use windows_sys::Win32::Security::{
     PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CREATE_NEW, COPY_FILE_FAIL_IF_EXISTS, CopyFileExW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
+    CREATE_NEW, COPY_FILE_COPY_SYMLINK, COPY_FILE_FAIL_IF_EXISTS, CopyFileExW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
     FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileBasicInfo,
     FileIdBothDirectoryInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetLongPathNameW, MoveFileExW, OPEN_EXISTING, READ_CONTROL,
@@ -53,6 +53,13 @@ pub(super) fn exact(p: &str) -> PathBuf {
     } else {
         PathBuf::from(p)
     }
+}
+
+/// Como [`exact`], pero solo con `\\?\` si hace falta: con ese prefijo no todas las versiones
+/// traducen los nombres cortos (`PROGRA~1`).
+pub(super) fn plain(p: &str) -> PathBuf {
+    let odd = p.len() >= 248 || p.split('\\').any(|s| s.ends_with(['.', ' ']) && s != "." && s != "..");
+    if odd { exact(p) } else { PathBuf::from(p) }
 }
 
 /// Carpeta y nombre. La carpeta de `C:\x` es `C:\`.
@@ -100,8 +107,9 @@ fn final_path(h: &Handle) -> io::Result<String> {
     if n == 0 || n >= buf.len() { Err(last_error()) } else { Ok(strip_prefix(from_wide(&buf[..n]))) }
 }
 
-fn long_name(path: &str) -> Option<String> {
-    let w = to_wide(exact(path));
+/// La misma ruta con los nombres largos de cada carpeta.
+pub(super) fn long_name(path: &str) -> Option<String> {
+    let w = to_wide(plain(path));
     let mut buf = vec![0u16; 32_768];
     // SAFETY: `w` termina en NUL; `buf` tiene la capacidad indicada.
     let n = unsafe { GetLongPathNameW(w.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
@@ -295,8 +303,11 @@ pub(super) fn copy_file(from: &str, to: &str) -> io::Result<()> {
     let (_a, from) = pinned(from)?;
     let (_b, to) = pinned(to)?;
     let (a, b) = (to_wide(from), to_wide(to));
+    // Un enlace se copia como enlace: nunca se lee lo que tiene detrás, que podría ser algo que
+    // solo ven los administradores.
+    let flags = COPY_FILE_FAIL_IF_EXISTS | COPY_FILE_COPY_SYMLINK;
     // SAFETY: rutas terminadas en NUL; sin función de progreso ni cancelación.
-    let ok = unsafe { CopyFileExW(a.as_ptr(), b.as_ptr(), None, std::ptr::null(), std::ptr::null_mut(), COPY_FILE_FAIL_IF_EXISTS) };
+    let ok = unsafe { CopyFileExW(a.as_ptr(), b.as_ptr(), None, std::ptr::null(), std::ptr::null_mut(), flags) };
     if ok == 0 { Err(last_error()) } else { Ok(()) }
 }
 

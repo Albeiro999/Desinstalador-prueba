@@ -424,6 +424,9 @@ impl<'a> Remover<'a> {
 /// Copia a su sitio solo lo que falte: nunca pisa nada.
 fn copy_missing(p: &Platform, from: &str, to: &str) -> io::Result<()> {
     let st = p.fs.stat(from).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, GONE_COPY))?;
+    if st.is_link {
+        return Err(io::Error::new(io::ErrorKind::Unsupported, format!("contiene un enlace o un archivo en la nube: {from}")));
+    }
     if !st.is_dir {
         return if p.fs.exists(to) { Ok(()) } else { p.fs.copy_file(from, to) };
     }

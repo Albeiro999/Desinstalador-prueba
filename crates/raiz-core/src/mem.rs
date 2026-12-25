@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use crate::model::{Hive, IconImage, ProcessInfo, StoreApp};
@@ -461,6 +461,10 @@ impl FileSystem for MemFs {
 pub struct NullSystem {
     /// Registro de las operaciones pedidas, para comprobarlas en las pruebas.
     pub calls: Mutex<Vec<String>>,
+    /// Cuenta que está delante de la pantalla.
+    pub sid: Mutex<Option<String>>,
+    /// Los desinstaladores piden permisos de administrador.
+    pub asks_admin: AtomicBool,
 }
 
 impl NullSystem {
@@ -477,8 +481,11 @@ impl System for NullSystem {
         self.log(format!("kill {pid}"));
         Ok(())
     }
-    fn run_and_wait(&self, exe: &str, command_line: &str, _ctx: &crate::wait::WaitCtx) -> io::Result<Option<i32>> {
-        self.log(format!("run {exe} | {command_line}"));
+    fn run_and_wait(&self, exe: &str, command_line: &str, ctx: &crate::wait::WaitCtx) -> io::Result<Option<i32>> {
+        self.log(format!("run{} {exe} | {command_line}", if ctx.as_user { "-user" } else { "" }));
+        if ctx.as_user && self.asks_admin.load(Ordering::Relaxed) {
+            return Err(io::Error::from_raw_os_error(crate::wait::ELEVATION_REQUIRED));
+        }
         Ok(Some(0))
     }
     fn open_url(&self, url: &str) -> io::Result<()> {
@@ -525,6 +532,9 @@ impl System for NullSystem {
     }
     fn user_language(&self) -> String {
         "es-ES".into()
+    }
+    fn user_sid(&self) -> Option<String> {
+        self.sid.lock().unwrap().clone()
     }
 }
 

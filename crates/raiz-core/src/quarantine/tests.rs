@@ -109,29 +109,198 @@ fn firefox_full_cycle_and_restore() {
     assert_eq!(e.quarantine_bytes(), 0);
 }
 
-#[test]
-fn locked_files_are_deleted_on_reboot() {
-    let (p, _reg, fs) = mem_platform();
-    let dir = winpath::join(&p.dirs.app_data, "Foo");
+/// Carpeta con un archivo normal y otro que tiene abierto un programa.
+fn busy_dir(fs: &MemFs, base: &str) -> (String, String, String) {
+    let dir = winpath::join(base, "Foo");
+    let (free, busy) = (winpath::join(&dir, "a.dat"), winpath::join(&dir, "in-use.dll"));
     let now = SystemTime::now();
-    fs.add_dir(&dir, now);
-    fs.add_file(&winpath::join(&dir, "a.dat"), 100, now);
-    fs.add_file(&winpath::join(&dir, "in-use.dll"), 50, now);
-    fs.locked.lock().unwrap().push(winpath::join(&dir, "in-use.dll"));
+    fs.add_file(&free, 100, now);
+    fs.add_file(&busy, 50, now);
+    (dir, free, busy)
+}
+
+#[test]
+fn en_archivos_de_programa_se_borra_al_reiniciar() {
+    let (p, _reg, fs) = mem_platform();
+    let (dir, free, busy) = busy_dir(&fs, &p.dirs.program_files);
+    fs.locked.lock().unwrap().push(busy.clone());
 
     let rec = execute(&p, "Foo", &[folder(&dir)], &[], false).unwrap();
     assert_eq!(rec.items[0].status, ItemStatus::PendingReboot);
     assert_eq!(rec.items[0].size, 150);
-    assert!(!fs.exists(&winpath::join(&dir, "a.dat")));
+    assert!(!fs.exists(&free));
     let pending = fs.pending_reboot.lock().unwrap().clone();
     assert!(pending.iter().any(|x| x.ends_with("in-use.dll")), "{pending:?}");
     // La copia está en la cuarentena.
-    let stored = winpath::join(&winpath::join(&p.dirs.quarantine, &rec.id), r"files\0\Foo\in-use.dll");
-    assert!(fs.exists(&stored));
+    assert!(fs.exists(&winpath::join(&winpath::join(&p.dirs.quarantine, &rec.id), r"files\0\Foo\in-use.dll")));
     // Restaurar antes de reiniciar: avisa en vez de pisar nada.
     let rep = restore(&p, &rec.id).unwrap();
     assert_eq!(rep.failed.len(), 1);
     assert!(rep.failed[0].1.contains("reinicia"));
+}
+
+#[test]
+fn en_la_carpeta_del_usuario_no_se_programa_nada_para_el_reinicio() {
+    // Allí escribe cualquier programa: hasta el reinicio podría cambiar la carpeta por un enlace
+    // a Windows. Lo que está en uso se deja, y se puede devolver lo que ya se había quitado.
+    let (p, _reg, fs) = mem_platform();
+    let (dir, free, busy) = busy_dir(&fs, &p.dirs.app_data);
+    fs.locked.lock().unwrap().push(busy.clone());
+
+    let rec = execute(&p, "Foo", &[folder(&dir)], &[], false).unwrap();
+    assert_eq!(rec.items[0].status, ItemStatus::Failed(IN_USE.into()));
+    assert!(fs.pending_reboot.lock().unwrap().is_empty());
+    assert!(!fs.exists(&free) && fs.exists(&busy));
+    let rep = restore(&p, &rec.id).unwrap();
+    assert_eq!((rep.restored, rep.failed.len()), (1, 0), "{rep:?}");
+    assert!(fs.exists(&free) && fs.exists(&busy));
+}
+
+#[test]
+fn una_biblioteca_cargada_se_aparta() {
+    let (p, _reg, fs) = mem_platform();
+    let (dir, _free, busy) = busy_dir(&fs, &p.dirs.app_data);
+    fs.loaded.lock().unwrap().push(busy.clone());
+
+    let rec = execute(&p, "Foo", &[folder(&dir)], &[], false).unwrap();
+    assert_eq!(rec.items[0].status, ItemStatus::Done);
+    assert!(!fs.exists(&dir));
+    let entry = winpath::join(&p.dirs.quarantine, &rec.id);
+    assert_eq!(fs.list_dir(&winpath::join(&entry, "en-uso")).len(), 1);
+    // Lo que se programa para el reinicio es lo apartado, donde solo llegan los administradores.
+    assert!(fs.pending_reboot.lock().unwrap().iter().all(|x| winpath::is_strictly_within(x, &entry)));
+    let rep = restore(&p, &rec.id).unwrap();
+    assert!(rep.failed.is_empty(), "{rep:?}");
+    assert!(fs.exists(&busy));
+}
+
+/// Quita una carpeta con un archivo y devuelve la entrada y la carpeta.
+fn removed(p: &Platform, fs: &MemFs, name: &str) -> (Record, String) {
+    let dir = winpath::join(&p.dirs.app_data, name);
+    fs.add_file(&winpath::join(&dir, "a.dat"), 100, SystemTime::now());
+    (execute(p, name, &[folder(&dir)], &[], false).unwrap(), dir)
+}
+
+#[test]
+fn dos_a_la_vez_nunca_comparten_entrada() {
+    let (p, _reg, fs) = mem_platform();
+    let ids: std::collections::HashSet<String> = (0..40).map(|i| removed(&p, &fs, &format!("P{i}")).0.id).collect();
+    assert_eq!(ids.len(), 40);
+    assert!(ids.iter().all(|i| valid_id(i)));
+}
+
+/// Cambia el manifiesto guardado, como si lo hubiera escrito otro.
+fn tamper(p: &Platform, id: &str, f: impl Fn(&mut Manifest)) {
+    let dir = record_dir(p, id).unwrap();
+    let mut m = load(p, &dir).unwrap();
+    f(&mut m);
+    save(p, &dir, &m).unwrap();
+}
+
+#[test]
+fn las_copias_no_salen_de_su_entrada() {
+    for bad in [r"..\..\..\Windows\win.ini", r"files\..\..\x", r"C:\Windows\win.ini", r"files\0\a:b", "files", r"otros\0\x", r"files\\x", "files/0/x"] {
+        assert!(stored_path(r"C:\q\id", bad).is_err(), "{bad}");
+        let (p, _reg, fs) = mem_platform();
+        let (rec, dir) = removed(&p, &fs, "Foo");
+        tamper(&p, &rec.id, |m| m.entries[0].backup = Backup::Moved { stored: bad.into(), copied: false });
+        let rep = restore(&p, &rec.id).unwrap();
+        assert_eq!((rep.restored, rep.failed.len()), (0, 1), "{bad}");
+        assert!(!fs.exists(&dir));
+    }
+    assert_eq!(stored_path(r"C:\q\id", r"files\0\Foo").unwrap(), r"C:\q\id\files\0\Foo");
+}
+
+#[test]
+fn devolver_no_escribe_en_windows() {
+    let (p, _reg, fs) = mem_platform();
+    let (rec, _) = removed(&p, &fs, "Foo");
+    let victim = winpath::join(&p.dirs.system32, "drivers");
+    tamper(&p, &rec.id, |m| m.entries[0].target = Target::Path { path: victim.clone(), is_dir: true });
+    let rep = restore(&p, &rec.id).unwrap();
+    assert_eq!((rep.restored, rep.failed.len()), (0, 1));
+    assert!(!fs.exists(&victim));
+}
+
+#[test]
+fn lo_que_puso_otra_cuenta_no_cuenta() {
+    let (p, _reg, fs) = mem_platform();
+    let (rec, _) = removed(&p, &fs, "Foo");
+    fs.foreign.lock().unwrap().push(winpath::join(&p.dirs.quarantine, &rec.id));
+    assert!(list(&p).is_empty());
+    assert!(restore(&p, &rec.id).is_err());
+}
+
+#[test]
+fn una_entrada_rota_se_ve_y_no_se_vacia_sola() {
+    let (p, _reg, fs) = mem_platform();
+    let (rec, _) = removed(&p, &fs, "Foo");
+    fs.write_file(&winpath::join(&winpath::join(&p.dirs.quarantine, &rec.id), MANIFEST), b"{\"version\":1,").unwrap();
+    let l = list(&p);
+    assert!(l.len() == 1 && l[0].damaged && l[0].bytes >= 100, "{l:?}");
+    assert!(restore(&p, &rec.id).is_err());
+    assert_eq!(purge_older_than(&p, 0).unwrap(), 0);
+    assert_eq!(expire(&p, 0, Utc::now() + chrono::Duration::days(90)).unwrap(), 0);
+    assert!(delete(&p, &rec.id).unwrap() >= 100);
+    assert!(list(&p).is_empty());
+}
+
+#[test]
+fn lo_caducado_avisa_antes_de_irse() {
+    let (p, _reg, fs) = mem_platform();
+    let (rec, dir) = removed(&p, &fs, "Foo");
+    let day = chrono::Duration::days(1);
+    let t0 = rec.created;
+    let notice = || list(&p)[0].expiry_notice;
+    assert_eq!(expire(&p, 7, t0 + day * 6).unwrap(), 0);
+    assert_eq!(notice(), None);
+    // Aunque Raíz lleve un año sin abrirse, primero avisa.
+    let t1 = t0 + day * 365;
+    assert_eq!(expire(&p, 7, t1).unwrap(), 0);
+    assert_eq!(notice(), Some(t1));
+    assert_eq!(expire(&p, 7, t1 + chrono::Duration::hours(23)).unwrap(), 0);
+    // El reloj estaba adelantado y se ha corregido: avisa otra vez.
+    let t2 = t0 + day * 10;
+    assert_eq!(expire(&p, 7, t2).unwrap(), 0);
+    assert_eq!(notice(), Some(t2));
+    assert!(expire(&p, 7, t2 + day).unwrap() >= 100);
+    assert!(list(&p).is_empty() && !fs.exists(&dir));
+}
+
+#[test]
+fn lo_de_otra_cuenta_lo_devuelve_ella() {
+    let (mut p, reg, fs) = mem_platform();
+    let sys = Arc::new(NullSystem::default());
+    p.sys = sys.clone();
+    let who = |sid: &str| *sys.sid.lock().unwrap() = Some(format!("S-1-5-21-1-2-3-{sid}"));
+    reg.put(Hive::CurrentUser, r"Software\Foo", RegValue::sz("Theme", "dark"));
+    let dir = winpath::join(&p.dirs.app_data, "Foo");
+    fs.add_file(&winpath::join(&dir, "a.dat"), 100, SystemTime::now());
+    let key = leftover(LeftoverKind::RegistryKey, Target::RegKey { hive: Hive::CurrentUser, path: r"Software\Foo".into() });
+    who("1001");
+    let rec = execute(&p, "Foo", &[key, folder(&dir)], &[], false).unwrap();
+    who("1002");
+    let rep = restore(&p, &rec.id).unwrap();
+    assert_eq!((rep.restored, rep.failed.len()), (1, 1), "{rep:?}");
+    assert_eq!(rep.failed[0].1, OTHER_ACCOUNT);
+    assert!(!reg.key_exists(Hive::CurrentUser, r"Software\Foo"));
+    // Desde la suya sí vuelve lo que faltaba.
+    who("1001");
+    let rep = restore(&p, &rec.id).unwrap();
+    assert_eq!((rep.restored, rep.failed.len()), (1, 0), "{rep:?}");
+    assert_eq!(reg.string(Hive::CurrentUser, r"Software\Foo", "Theme").as_deref(), Some("dark"));
+}
+
+#[test]
+fn de_uno_en_uno() {
+    let (p, _reg, fs) = mem_platform();
+    let dir = winpath::join(&p.dirs.app_data, "Foo");
+    fs.add_file(&winpath::join(&dir, "a.dat"), 100, SystemTime::now());
+    let lock = winpath::join(&store_dir(&p).unwrap(), "raiz.lock");
+    fs.locked.lock().unwrap().push(lock);
+    let e = Engine::new(p);
+    let err = e.purge_older_than(0).unwrap_err();
+    assert!(err.downcast_ref::<crate::engine::Busy>().is_some(), "{err}");
 }
 
 #[test]

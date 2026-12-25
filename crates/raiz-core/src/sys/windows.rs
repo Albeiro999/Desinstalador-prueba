@@ -23,7 +23,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
 use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FindClose, FindFirstFileW, GetLongPathNameW, GetShortPathNameW,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FindClose, FindFirstFileW, GetShortPathNameW,
     MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW, WIN32_FIND_DATAW,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
@@ -370,15 +370,7 @@ impl FileSystem for WinFs {
     }
 
     fn long_path(&self, path: &str) -> Option<String> {
-        let w = to_wide(guard::exact(path));
-        let mut buf = vec![0u16; 32768];
-        // SAFETY: `w` termina en NUL; `buf` tiene la capacidad indicada.
-        let n = unsafe { GetLongPathNameW(w.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
-        if n == 0 || n >= buf.len() {
-            return None;
-        }
-        let s = from_wide(&buf[..n]);
-        Some(s.strip_prefix(r"\\?\").map(str::to_string).unwrap_or(s))
+        guard::long_name(path)
     }
 
     fn dir_size(&self, path: &str) -> u64 {
@@ -1103,7 +1095,7 @@ impl System for WinSystem {
     }
 
     fn short_path(&self, path: &str) -> Option<String> {
-        let w = to_wide(guard::exact(path));
+        let w = to_wide(guard::plain(path));
         let mut buf = vec![0u16; 32768];
         // SAFETY: `w` termina en NUL; `buf` tiene la capacidad indicada.
         let n = unsafe { GetShortPathNameW(w.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
@@ -1497,13 +1489,6 @@ mod tests {
         fs.remove_file(&format!(r"{root}\b.bin")).unwrap();
         fs.remove_dir(&root).unwrap();
         assert!(!fs.exists(&root));
-    }
-
-    #[test]
-    fn long_paths_get_prefix() {
-        let long = format!(r"C:\{}", "a".repeat(260));
-        assert!(guard::exact(&long).to_string_lossy().starts_with(r"\\?\C:\"));
-        assert_eq!(guard::exact(r"C:\short"), PathBuf::from(r"C:\short"));
     }
 
     #[test]

@@ -127,7 +127,9 @@ pub fn entries(p: &Platform, programs: &[Program]) -> Vec<StartupEntry> {
     for name in p.reg.subkeys(LM, SERVICES) {
         let vals = p.reg.values(LM, &format!(r"{SERVICES}\{name}"));
         let find = |n: &str| vals.iter().find(|v| v.name.eq_ignore_ascii_case(n));
-        if find("Start").and_then(RegValue::as_u32) != Some(2) || find("Type").and_then(RegValue::as_u32).unwrap_or(0) & 0x30 == 0 {
+        // 0xC0: plantillas y copias de los servicios de cada usuario, que son de Windows.
+        let kind = find("Type").and_then(RegValue::as_u32).unwrap_or(0);
+        if find("Start").and_then(RegValue::as_u32) != Some(2) || kind & 0x30 == 0 || kind & 0xC0 != 0 {
             continue;
         }
         let Some(image) = find("ImagePath").and_then(RegValue::as_string).filter(|s| !s.trim().is_empty()) else { continue };
@@ -187,6 +189,10 @@ pub fn set_enabled(p: &Platform, entry: &StartupEntry, enabled: bool) -> io::Res
                 _ => return Err(invalid("estado desconocido")),
             }
             p.reg.set_value(CU, key, &RegValue::dword("State", if enabled { 2 } else { 1 }))?;
+            if enabled {
+                // Sin esta marca Windows lo trata como si el usuario nunca lo hubiera permitido.
+                p.reg.set_value(CU, key, &RegValue::dword("UserEnabledStartupOnce", 1))?;
+            }
             if store_state(p, key).map(|s| s == 2) != Some(enabled) {
                 return Err(not_saved());
             }
@@ -416,6 +422,7 @@ impl<'a> Builder<'a> {
         self.out.push(StartupEntry { id, name, publisher, command, exe, program: prog.map(|g| g.id.clone()), enabled, missing, keep, source });
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -505,6 +512,9 @@ mod tests {
         }
         fn read_file(&self, p: &str, n: usize) -> Option<Vec<u8>> {
             self.0.read_file(p, n)
+        }
+        fn create_dir(&self, p: &str) -> io::Result<()> {
+            self.0.create_dir(p)
         }
         fn create_dir_all(&self, p: &str) -> io::Result<()> {
             self.0.create_dir_all(p)

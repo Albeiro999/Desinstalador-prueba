@@ -30,7 +30,7 @@ pub struct ExecuteOptions {
 /// Cuánto vale lo calculado sobre el equipo (carpetas de programas, arranque automático).
 const CACHE_TTL: Duration = Duration::from_secs(30);
 /// Lo que se espera a que otra copia de Raíz termine lo que está haciendo.
-const LOCK_WAIT: Duration = Duration::from_secs(10);
+const LOCK_WAIT: Duration = Duration::from_millis(if cfg!(test) { 300 } else { 10_000 });
 
 /// Otra copia de Raíz está cambiando cosas.
 #[derive(Clone, Copy, Debug)]
@@ -486,5 +486,59 @@ impl Engine {
     /// Espera a que el usuario haga clic en una ventana y devuelve su proceso.
     pub fn pick_window(&self, timeout: Duration, cancel: &AtomicBool) -> Option<ProcessInfo> {
         self.p.sys.pick_window_process(timeout, cancel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::Ordering;
+
+    use super::*;
+    use crate::mem::{MemFs, MemRegistry, NullSystem};
+    use crate::platform::KnownDirs;
+
+    const USER: &str = r"C:\Users\Ana\AppData\Local\Foo\unins000.exe";
+    const FILES: &str = r"C:\Program Files\Foo\unins000.exe";
+
+    fn engine(asks_admin: bool) -> (Engine, Arc<NullSystem>) {
+        let dirs = KnownDirs::standard("Ana");
+        let sys = Arc::new(NullSystem::default());
+        sys.asks_admin.store(asks_admin, Ordering::Relaxed);
+        let fs = MemFs::new();
+        fs.add_file(USER, 1, std::time::SystemTime::now()).add_file(FILES, 1, std::time::SystemTime::now());
+        let p = Platform { reg: Arc::new(MemRegistry::new()), fs: Arc::new(fs), sys: sys.clone(), env: Arc::new(dirs.env_map()), dirs, demo: false };
+        (Engine::new(p), sys)
+    }
+
+    fn program(hive: Hive, exe: &str) -> Program {
+        Program {
+            id: "x".into(),
+            name: "Foo".into(),
+            uninstall_string: Some(format!(r#""{exe}""#)),
+            registry_key: Some(RegKeyRef::new(hive, r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Foo")),
+            ..Default::default()
+        }
+    }
+
+    /// Resultado y con qué permisos se intentó cada vez.
+    fn run(asks_admin: bool, hive: Hive, exe: &str, admin: bool) -> (UninstallOutcome, Vec<bool>) {
+        let (e, sys) = engine(asks_admin);
+        let out = e.run_uninstaller(&program(hive, exe), false, admin, &AtomicBool::new(false)).unwrap();
+        let calls = sys.calls.lock().unwrap().iter().filter(|c| c.starts_with("run")).map(|c| !c.starts_with("run-user")).collect();
+        (out, calls)
+    }
+
+    #[test]
+    fn a_cada_desinstalador_sus_permisos() {
+        let done = UninstallOutcome::Finished { exit_code: Some(0) };
+        // De todo el equipo: su orden solo la escribe un administrador.
+        assert_eq!(run(false, Hive::LocalMachine, FILES, false), (done.clone(), vec![true]));
+        // Solo del usuario: con los permisos del usuario.
+        assert_eq!(run(false, Hive::CurrentUser, USER, false), (done.clone(), vec![false]));
+        // Pide permisos y su archivo solo lo cambian los administradores: se le dan.
+        assert_eq!(run(true, Hive::CurrentUser, FILES, false), (done.clone(), vec![false, true]));
+        // Pide permisos desde una carpeta donde escribe cualquiera: decide la persona.
+        assert_eq!(run(true, Hive::CurrentUser, USER, false), (UninstallOutcome::NeedsAdmin { exe: USER.into() }, vec![false]));
+        assert_eq!(run(true, Hive::CurrentUser, USER, true), (done, vec![true]));
     }
 }
