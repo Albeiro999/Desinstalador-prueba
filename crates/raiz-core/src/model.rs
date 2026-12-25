@@ -382,9 +382,12 @@ pub struct Anchors {
     pub msi_product_code: Option<String>,
     pub uninstall_key: Option<RegKeyRef>,
     pub store_family: Option<String>,
-    /// Bytes que ocupaban `dirs` antes de empezar.
+    /// Bytes que ocupaba antes de empezar.
     #[serde(default)]
     pub size_before: u64,
+    /// Dónde se midió: al acabar se mira lo que queda en esas mismas carpetas.
+    #[serde(default)]
+    pub measured: Vec<String>,
     /// Si no se sabe dónde está: el sitio libre que había en el disco y lo que declara ocupar.
     #[serde(default)]
     pub unseen: Option<(u64, u64)>,

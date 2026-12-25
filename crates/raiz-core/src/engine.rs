@@ -363,9 +363,9 @@ impl Engine {
     pub fn prepare(&self, prog: &Program) -> Anchors {
         let mut a = scan::prepare(&self.p, prog);
         let all = self.programs();
-        let dirs = self.program_dirs(prog, &all);
-        a.size_before = crate::store::size(&self.p, prog).unwrap_or_else(|| dirs.iter().map(|d| self.p.fs.dir_size(d)).sum());
-        if let (false, true, Some(size)) = (prog.is_store(), only_setup(&dirs), prog.estimated_size) {
+        a.measured = crate::store::home(&self.p, prog).map_or_else(|| self.program_dirs(prog, &all), |d| vec![d]);
+        a.size_before = a.measured.iter().map(|d| self.p.fs.dir_size(d)).sum();
+        if let (false, true, Some(size)) = (prog.is_store(), only_setup(&a.measured), prog.estimated_size) {
             a.unseen = self.disk().map(|d| (d.free, size));
         }
         a.guests = self.hosts(prog, &all).into_iter().flat_map(|h| h.guests).collect();

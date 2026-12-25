@@ -8,7 +8,7 @@ use crate::engine::Engine;
 use crate::lnk;
 use crate::mem::{MemFs, MemRegistry, NullSystem};
 use crate::model::*;
-use crate::platform::{KnownDirs, Platform, RegValue};
+use crate::platform::{FileSystem, KnownDirs, Platform, RegValue, Registry};
 
 use Hive::{CurrentUser as HKCU, LocalMachine as HKLM};
 
@@ -157,6 +157,24 @@ fn el_desinstalador_que_usan_otros_se_queda() {
     marca(&m, r"c:\program files (x86)\battle.net");
     no_marca(&m, r"programdata\battle.net");
     no_marca(&solo.marcado("World of Warcraft"), r"programdata\battle.net");
+}
+
+/// VALORANT se desinstala con lo que hay en la carpeta de Riot Client: esa carpeta se queda, y lo
+/// que se queda no se ha liberado.
+#[test]
+fn lo_que_se_queda_no_cuenta_como_liberado() {
+    let (pc, riot) = (Pc::new(), r"C:\Riot Games\Riot Client");
+    pc.programa("Riot", &[("DisplayName", "Riot Client"), ("InstallLocation", riot), ("UninstallString", &format!(r#""{riot}\quitar.exe""#))])
+        .programa("VALORANT", &[("DisplayName", "VALORANT"), ("InstallLocation", r"C:\Riot Games\VALORANT\live"), ("UninstallString", &format!(r#""{riot}\RiotClientServices.exe" --uninstall-product=valorant"#))])
+        .archivos(&[r"C:\Riot Games\Riot Client\quitar.exe", r"C:\Riot Games\Riot Client\RiotClientServices.exe", r"C:\Riot Games\Riot Client\datos.bin", r"C:\Riot Games\VALORANT\live\VALORANT.exe"]);
+    let e = pc.motor();
+    let prog = e.programs().into_iter().find(|p| p.name == "Riot Client").unwrap();
+    let before = e.prepare(&prog);
+    pc.reg.delete_key_tree(HKLM, &format!(r"{UNINSTALL}\Riot")).unwrap();
+    let freed = || e.scan(&prog, &before, ScanMode::AfterUninstall, &|_| {}).uninstaller_bytes;
+    assert_eq!((before.size_before, freed()), (30, 0));
+    pc.fs.remove_file(r"C:\Riot Games\Riot Client\datos.bin").unwrap();
+    assert_eq!(freed(), 10);
 }
 
 /// La consola de sonido de la Store no es dueña de la carpeta del controlador, que viene de fábrica
