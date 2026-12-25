@@ -40,6 +40,17 @@ W, H = win32api.GetSystemMetrics(0), win32api.GetSystemMetrics(1)
 di("pantalla", W, H)
 
 
+def clic(x, y):
+    """Como un ratón de verdad: el movimiento entra en la cola antes que el botón. (SetCursorPos lo avisa después.)"""
+    for dx in (9, 0):
+        win32api.mouse_event(win32con.MOUSEEVENTF_MOVE | win32con.MOUSEEVENTF_ABSOLUTE, int((x + dx) * 65535 / (W - 1)), int(y * 65535 / (H - 1)), 0, 0)
+        time.sleep(0.12)
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+    time.sleep(0.09)
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    time.sleep(0.2)
+
+
 def abrir(tema, idioma):
     d = os.environ["APPDATA"] + r"\Raiz"
     os.makedirs(d, exist_ok=True)
@@ -98,7 +109,7 @@ def pulsa(*que, seg=30, tipo=None, exacto=False):
         comprueba(f"está «{que[0]}»", False)
         return False
     r = x[1]
-    auto.Click((r.left + r.right) // 2, (r.top + r.bottom) // 2, waitTime=0.3)
+    clic((r.left + r.right) // 2, (r.top + r.bottom) // 2)
     di("pulsado", x[0][:70])
     return True
 
