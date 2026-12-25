@@ -1,0 +1,19 @@
+name: Tamaños en Windows de verdad (temporal)
+on:
+  push:
+    paths: ['.github/workflows/temporal2.yml', '.github/scripts/tamanos.ps1']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  tamanos:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download (Get-Content .github/ejecucion.txt).Trim() -R $env:GITHUB_REPOSITORY -n raiz-windows-x64 -D nueva
+          pwsh -File .github/scripts/tamanos.ps1 (Resolve-Path nueva\raiz-cli.exe)

@@ -1,5 +1,7 @@
 name: Raíz en Windows de verdad (temporal)
-on: push
+on:
+  push:
+    paths: ['.github/ejecucion.txt', '.github/scripts/ventana_real.py', '.github/workflows/temporal.yml']
 permissions:
   contents: read
   actions: read
