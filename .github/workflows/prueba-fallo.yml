@@ -1,0 +1,34 @@
+name: TEMPORAL fallo
+on:
+  push:
+    branches: [v1-publicar]
+permissions:
+  contents: read
+jobs:
+  fallo:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - shell: pwsh
+        run: |
+          $lineas = Get-Content .github/workflows/release.yml
+          $i = [array]::IndexOf($lineas, "      - name: Si algo falla, dejar la release como versión de prueba")
+          while ($lineas[$i] -ne "        run: |") { $i++ }
+          $script = ($lineas[($i+1)..($lineas.Count-1)] | ForEach-Object { $_ -replace '^          ', '' }) -join "`n"
+          $stub = @'
+          function gh { if ($args -contains "PATCH") { Write-Host "PATCH: $args" } else { $env:FALSA; $global:LASTEXITCODE = [int]$env:CODIGO } }
+          '@
+          Set-Content paso.ps1 ($stub + "`n" + $script)
+          $env:GITHUB_REF_NAME = "v1.0.0"
+          $casos = @(
+            @("sin release", '{"message":"Not Found"}', 1),
+            @("sin archivos", '{"id":7,"assets":[]}', 0),
+            @("a medias", '{"id":7,"assets":[{"name":"SHA256SUMS.txt"}]}', 0),
+            @("completa", '{"id":7,"assets":[{"name":"SHA256SUMS.txt"},{"name":"Raiz-portable.zip"},{"name":"Raiz-instalador.exe"}]}', 0)
+          )
+          foreach ($c in $casos) {
+            $env:FALSA = $c[1]; $env:CODIGO = $c[2]; $global:LASTEXITCODE = 0
+            Write-Host "=== $($c[0])"
+            pwsh -command ". ./paso.ps1"
+            Write-Host "salida $LASTEXITCODE"
+          }

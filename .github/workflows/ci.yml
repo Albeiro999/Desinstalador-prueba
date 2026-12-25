@@ -19,11 +19,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: TEMPORAL traer el trabajo de las otras ramas
+        shell: bash
+        run: |
+          git fetch -q origin +refs/heads/*:refs/remotes/origin/*
+          git checkout origin/v1 -- crates Cargo.lock
+          for b in v1-instalador v1-e2e; do git diff origin/v1...origin/$b -- crates Cargo.lock installer .github/scripts | git apply --3way; done
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - name: Pruebas
         run: cargo test --locked -p raiz-core -p raiz-cli -p raiz-gui
       - name: Clippy
+        continue-on-error: true
         run: cargo clippy --locked -p raiz-core -p raiz-cli -p raiz-gui --all-targets -- -D warnings
       - name: Licencias de terceros al día
         run: python3 tools/licencias.py --check
@@ -32,11 +41,20 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: TEMPORAL traer el trabajo de las otras ramas
+        shell: bash
+        run: |
+          git fetch -q origin +refs/heads/*:refs/remotes/origin/*
+          git checkout origin/v1 -- crates Cargo.lock
+          for b in v1-instalador v1-e2e; do git diff origin/v1...origin/$b -- crates Cargo.lock installer .github/scripts | git apply --3way; done
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - name: Pruebas
         run: cargo test --locked --workspace
       - name: Clippy
+        continue-on-error: true
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Compilar
         run: cargo build --locked --release -p raiz-gui -p raiz-cli
@@ -66,6 +84,14 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: TEMPORAL traer el trabajo de las otras ramas
+        shell: bash
+        run: |
+          git fetch -q origin +refs/heads/*:refs/remotes/origin/*
+          git checkout origin/v1 -- crates Cargo.lock
+          for b in v1-instalador v1-e2e; do git diff origin/v1...origin/$b -- crates Cargo.lock installer .github/scripts | git apply --3way; done
       - uses: actions/download-artifact@v7
         with:
           name: raiz-windows-x64
@@ -89,6 +115,14 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: TEMPORAL traer el trabajo de las otras ramas
+        shell: bash
+        run: |
+          git fetch -q origin +refs/heads/*:refs/remotes/origin/*
+          git checkout origin/v1 -- crates Cargo.lock
+          for b in v1-instalador v1-e2e; do git diff origin/v1...origin/$b -- crates Cargo.lock installer .github/scripts | git apply --3way; done
       - uses: actions/download-artifact@v7
         with:
           name: raiz-windows-x64

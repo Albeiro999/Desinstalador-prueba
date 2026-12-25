@@ -3,6 +3,7 @@ name: Release
 # Al crear una etiqueta publica la versión. Lanzado a mano es un ensayo: hace todo menos firmar y publicar.
 on:
   push:
+    branches: [v1-publicar]
     tags:
       - "v*"
       # Mal escritas: se lanzan para que fallen con un mensaje en vez de no hacer nada.
@@ -25,6 +26,14 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: TEMPORAL traer el trabajo de las otras ramas
+        shell: bash
+        run: |
+          git fetch -q origin +refs/heads/*:refs/remotes/origin/*
+          git checkout origin/v1 -- crates Cargo.lock
+          for b in v1-instalador v1-e2e; do git diff origin/v1...origin/$b -- crates Cargo.lock installer .github/scripts | git apply --3way; done
       - run: rustup toolchain install
       - name: La etiqueta, la versión y las notas cuadran
         shell: pwsh
@@ -50,6 +59,14 @@ jobs:
       - name: Prueba de humo (abre raiz.exe en Windows)
         shell: pwsh
         run: ./.github/scripts/smoke-test.ps1 -Dir target\release
+      - name: TEMPORAL nada de lo que hay en los .exe falta en la lista de licencias
+        shell: bash
+        run: |
+          grep -aohE 'registry[\\/]src[\\/][^\\/]+[\\/][A-Za-z0-9_.+-]+' target/release/raiz.exe target/release/raiz-cli.exe | sed -E 's#.*[\\/]##' | sort -u > dentro.txt
+          wc -l dentro.txt
+          mal=0
+          while read -r c; do n=$(echo "$c" | sed -E 's/-([0-9]+\.[0-9].*)$/ \1/'); grep -q "^$n - " LICENCIAS-DE-TERCEROS.txt || { echo "FALTA $n"; mal=1; }; done < dentro.txt
+          echo "resultado licencias: $mal"; exit $mal
       - name: Crear el instalador
         shell: pwsh
         run: |
@@ -65,6 +82,12 @@ jobs:
           Compress-Archive -Path $carpeta -DestinationPath dist\Raiz-portable.zip
           $sumas = Get-Item dist\Raiz-instalador.exe, dist\Raiz-portable.zip | ForEach-Object { "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $($_.Name)`n" }
           Set-Content -Path dist\SHA256SUMS.txt -Value ($sumas -join "") -NoNewline -Encoding utf8NoBOM
+      - name: TEMPORAL las sumas se pueden comprobar
+        shell: bash
+        run: |
+          cd dist && sha256sum -c SHA256SUMS.txt && od -c SHA256SUMS.txt | head -20
+          for f in Raiz-instalador.exe Raiz-portable.zip; do h=$(certutil -hashfile $f SHA256 | sed -n 2p | tr -d ' \r'); grep -q "^$h  $f$" SHA256SUMS.txt && echo "certutil $f OK"; done
+          unzip -l Raiz-portable.zip
       # La firma queda en un registro público: solo para lo que se publica.
       - name: Procedencia firmada
         if: github.event_name == 'push' && github.ref_type == 'tag'
