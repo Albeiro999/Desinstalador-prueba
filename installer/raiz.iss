@@ -45,6 +45,8 @@ WizardStyle=modern dynamic
 WizardImageFile=installer\arte\claro-202.png,installer\arte\claro-336.png,installer\arte\claro-534.png
 WizardImageFileDynamicDark=installer\arte\oscuro-202.png,installer\arte\oscuro-336.png,installer\arte\oscuro-534.png
 WizardSmallImageFile=installer\arte\icono-58.png,installer\arte\icono-97.png,installer\arte\icono-159.png
+; Sin esta línea, en oscuro sale el dibujo de Inno.
+WizardSmallImageFileDynamicDark=installer\arte\icono-58.png,installer\arte\icono-97.png,installer\arte\icono-159.png
 Compression=lzma2/max
 SolidCompression=yes
 ShowLanguageDialog=auto
@@ -52,6 +54,31 @@ ShowLanguageDialog=auto
 [Languages]
 Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
+
+[Messages]
+; El botón de esa página es «Instalar», no «Siguiente».
+en.SelectTasksLabel2=Choose what you want, then click Install.
+; El español de Inno trata de usted y Raíz, de tú: se cambian las frases que se llegan a ver.
+es.SelectLanguageLabel=Elige el idioma de la instalación.
+es.WizardSelectDir=Elige la carpeta
+es.SelectDirDesc=¿Dónde instalamos [name]?
+es.SelectDirLabel3=[name] se instalará en esta carpeta.
+es.SelectDirBrowseLabel=Pulsa Siguiente para seguir. Para elegir otra carpeta, pulsa Examinar.
+es.DirExists=Esta carpeta ya existe:%n%n%1%n%n¿Instalar ahí de todas formas?
+es.WizardSelectTasks=Elige qué más hacer
+es.SelectTasksDesc=¿Quieres algo más?
+es.SelectTasksLabel2=Marca lo que quieras y pulsa Instalar.
+es.InstallingLabel=Espera mientras se instala [name] en tu equipo.
+es.FinishedLabel=[name] ya está en tu equipo. Puedes abrirlo desde sus accesos directos.
+es.FinishedLabelNoIcons=[name] ya está en tu equipo.
+es.ClickFinish=Pulsa Finalizar para salir.
+es.ExitSetupMessage=La instalación no ha terminado. Si sales ahora, no se instalará.%n%n¿Salir?
+es.SetupAppRunningError=%1 está abierta.%n%nCiérrala y pulsa Aceptar para seguir, o Cancelar para salir.
+es.UninstallAppRunningError=%1 está abierta.%n%nCiérrala y pulsa Aceptar para seguir, o Cancelar para salir.
+es.ConfirmUninstall=¿Quieres quitar %1 de tu equipo?
+es.UninstallStatusLabel=Espera mientras se quita %1 de tu equipo.
+es.UninstalledAll=%1 se ha quitado de tu equipo.
+es.UninstalledMost=%1 se ha quitado, pero quedan algunas cosas. Puedes borrarlas a mano.
 
 [CustomMessages]
 en.MenuTask=Add "Uninstall with Raíz" to the File Explorer right-click menu
