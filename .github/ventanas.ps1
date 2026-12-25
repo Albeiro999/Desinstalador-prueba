@@ -1,5 +1,6 @@
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+Add-Type 'using System; using System.Runtime.InteropServices; public class W { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l); }'
 $A = [System.Windows.Automation.AutomationElement]
 $All = [System.Windows.Automation.Condition]::TrueCondition
 function Shot($name) {
@@ -18,8 +19,8 @@ function Press($pattern, $button) {
     foreach ($w in @(Windows $pattern)) {
       foreach ($e in $w.FindAll("Descendants", $All)) {
         if ($e.Current.Name -match $button -and $e.Current.ClassName -match "Button") {
-          $p = $null
-          if ($e.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { Write-Host "pulso $($e.Current.Name)"; $p.Invoke(); return }
+          $h = [IntPtr]$e.Current.NativeWindowHandle
+          if ($h -ne [IntPtr]::Zero -and $e.Current.IsEnabled) { Write-Host "pulso $($e.Current.Name)"; [void][W]::PostMessage($h, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero); return }
         }
       }
     }
