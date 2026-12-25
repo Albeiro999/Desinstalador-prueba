@@ -199,6 +199,11 @@ pub trait FileSystem: Send + Sync {
     fn stat(&self, path: &str) -> Option<FsEntry>;
     /// Contenido directo de una carpeta. Vacío si no existe o no se puede leer.
     fn list_dir(&self, path: &str) -> Vec<FsEntry>;
+    /// Como [`FileSystem::list_dir`], pero avisa si no se pudo leer todo (para copias de
+    /// seguridad: una copia incompleta no vale).
+    fn try_list_dir(&self, path: &str) -> io::Result<Vec<FsEntry>> {
+        Ok(self.list_dir(path))
+    }
     /// Lee como mucho `max_bytes` del principio del archivo.
     fn read_file(&self, path: &str, max_bytes: usize) -> Option<Vec<u8>>;
     fn create_dir_all(&self, path: &str) -> io::Result<()>;

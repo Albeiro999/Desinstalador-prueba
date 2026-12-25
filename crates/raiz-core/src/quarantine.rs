@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::*;
 use crate::platform::{Platform, REG_EXPAND_SZ, RegValue};
-use crate::{safety, scan, tasks, winpath};
+use crate::{history, safety, scan, tasks, winpath};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ItemStatus {
@@ -78,6 +78,7 @@ const MANIFEST_VERSION: u32 = 1;
 const INTERRUPTED: &str = "se interrumpió a medias";
 const IN_USE: &str = "lo tiene abierto otro programa";
 const GONE_COPY: &str = "la copia ya no está";
+const NEWER_VALUE: &str = "ahora tiene otro valor más nuevo; no se toca";
 const OCCUPIED: &str = "ya hay algo en ese sitio";
 const NEEDS_REBOOT: &str = "aún no se ha borrado: reinicia el equipo y vuelve a intentarlo";
 const OTHER_ACCOUNT: &str = "lo quitó otra cuenta de este equipo: hay que devolverlo desde ella";
@@ -106,7 +107,7 @@ pub(crate) const REASONS: &[(&str, &str)] = &[
     ("solo se tocan entradas del PATH", "only PATH entries are touched"),
     ("clave demasiado grande para copiarla con seguridad", "key too large to copy safely"),
     ("contiene un enlace o un archivo en la nube: ", "it contains a link or a cloud file: "),
-    ("ahora tiene otro valor más nuevo; no se toca", "it has a newer value now; left alone"),
+    (NEWER_VALUE, "it has a newer value now; left alone"),
     ("ya existe un servicio con ese nombre", "a service with that name already exists"),
     ("ya existe una tarea con ese nombre", "a task with that name already exists"),
     ("copia dañada", "damaged copy"),
@@ -142,8 +143,13 @@ enum Backup {
     },
     Key { stored: String },
     Value { value: RegValue },
-    /// Posición que ocupaba en el PATH.
-    PathEntry { index: usize },
+    /// Posición que ocupaba en el PATH. `removed`: cada trozo quitado, tal como estaba escrito,
+    /// con su sitio, para devolver el valor idéntico.
+    PathEntry {
+        index: usize,
+        #[serde(default)]
+        removed: Vec<(usize, String)>,
+    },
     Service { stored: String },
     Task { stored: String },
     /// Tarea con contraseña guardada: no se podría volver a crear, así que solo se desactiva.
@@ -162,6 +168,10 @@ struct Entry {
     backup: Backup,
     #[serde(default)]
     personal: bool,
+    /// Una devolución empezó a rellenar el destino y no acabó: lo que haya allí es suyo y se
+    /// completa lo que falte.
+    #[serde(default)]
+    merging: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -183,7 +193,8 @@ struct Manifest {
 
 impl Manifest {
     fn record(&self) -> Record {
-        let removed = |s: &ItemStatus| matches!(s, ItemStatus::Done | ItemStatus::PendingReboot);
+        // Lo que no se pudo devolver sigue guardado: cuenta igual.
+        let removed = |s: &ItemStatus| matches!(s, ItemStatus::Done | ItemStatus::PendingReboot | ItemStatus::RestoreFailed(_));
         Record {
             id: self.id.clone(),
             program_name: self.program_name.clone(),
@@ -261,6 +272,10 @@ fn load(p: &Platform, dir: &str) -> Result<Manifest> {
     }
     let data = p.fs.read_file(&path, 64 << 20).with_context(|| format!("no se pudo leer {path}"))?;
     let m: Manifest = serde_json::from_slice(&data).with_context(|| format!("manifiesto dañado: {path}"))?;
+    // Lo de una versión más nueva no se toca: al guardarlo se perdería lo que aquí no se entiende.
+    if m.version > MANIFEST_VERSION {
+        bail!("lo escribió una versión más nueva de Raíz: {path}");
+    }
     Ok(m)
 }
 
@@ -293,18 +308,21 @@ fn export_key(p: &Platform, hive: Hive, path: &str) -> Result<RegTree, String> {
     walk(p, hive, path, &mut count, 0)
 }
 
-/// Vuelve a crear la clave. Los valores que ya existan (más nuevos) no se pisan.
-fn import_key(p: &Platform, hive: Hive, path: &str, t: &RegTree) -> io::Result<()> {
+/// Vuelve a crear la clave. Los valores que ya existan (más nuevos) no se pisan. `true`: había
+/// alguno distinto, así que la copia todavía hace falta.
+fn import_key(p: &Platform, hive: Hive, path: &str, t: &RegTree) -> io::Result<bool> {
     p.reg.create_key(hive, path)?;
+    let mut newer = false;
     for v in &t.values {
-        if p.reg.value(hive, path, &v.name).is_none() {
-            p.reg.set_value(hive, path, v)?;
+        match p.reg.value(hive, path, &v.name) {
+            None => p.reg.set_value(hive, path, v)?,
+            Some(now) => newer |= now.kind != v.kind || now.data != v.data,
         }
     }
     for (name, child) in &t.subkeys {
-        import_key(p, hive, &format!(r"{path}\{name}"), child)?;
+        newer |= import_key(p, hive, &format!(r"{path}\{name}"), child)?;
     }
-    Ok(())
+    Ok(newer)
 }
 
 fn service_key(name: &str) -> String {
@@ -317,6 +335,9 @@ fn string_value(like: &RegValue, data: &str) -> RegValue {
 }
 
 // ================================================================== Archivos
+
+/// Nombre de un archivo mientras se está devolviendo copiándolo.
+const COPYING: &str = "~raiz-devolviendo.tmp";
 
 const IGNORABLE: &[&str] = &["desktop.ini", "thumbs.db"];
 
@@ -335,7 +356,8 @@ fn copy_tree(p: &Platform, from: &str, to: &str) -> io::Result<()> {
         return p.fs.copy_file(from, to);
     }
     p.fs.create_dir_all(to)?;
-    for e in p.fs.list_dir(from) {
+    // Si no se puede ver todo lo que hay, no hay copia: después se borraría el original.
+    for e in p.fs.try_list_dir(from)? {
         copy_tree(p, &e.path, &winpath::join(to, &e.name))?;
     }
     Ok(())
@@ -433,10 +455,19 @@ fn copy_missing(p: &Platform, from: &str, to: &str) -> io::Result<()> {
         return Err(io::Error::new(io::ErrorKind::Unsupported, format!("contiene un enlace o un archivo en la nube: {from}")));
     }
     if !st.is_dir {
-        return if p.fs.exists(to) { Ok(()) } else { p.fs.copy_file(from, to) };
+        if p.fs.exists(to) {
+            return Ok(());
+        }
+        // Se copia con otro nombre y se renombra: en su sitio nunca queda un archivo a medias.
+        let Some(parent) = winpath::parent(to) else { return Err(io::ErrorKind::InvalidInput.into()) };
+        let tmp = winpath::join(&parent, COPYING);
+        let _ = p.fs.remove_file(&tmp);
+        return p.fs.copy_file(from, &tmp).and_then(|()| p.fs.rename(&tmp, to)).inspect_err(|_| {
+            let _ = p.fs.remove_file(&tmp);
+        });
     }
     p.fs.create_dir_all(to)?;
-    for e in p.fs.list_dir(from) {
+    for e in p.fs.try_list_dir(from)? {
         copy_missing(p, &e.path, &winpath::join(to, &e.name))?;
     }
     Ok(())
@@ -586,6 +617,7 @@ impl Run<'_> {
             status: ItemStatus::Failed(INTERRUPTED.into()),
             backup,
             personal: it.personal.is_some(),
+            merging: false,
         });
         self.save()
     }
@@ -608,6 +640,7 @@ impl Run<'_> {
             status,
             backup: Backup::None,
             personal: false,
+            merging: false,
         });
     }
 
@@ -618,7 +651,8 @@ impl Run<'_> {
 
     fn write_artifact(&self, folder: &str, abs: &str, data: &[u8]) -> io::Result<()> {
         self.p.fs.create_dir_all(&winpath::join(&self.dir, folder))?;
-        self.p.fs.write_file(abs, data)
+        // Asegurada en el disco: justo después se borra el original.
+        self.p.fs.write_atomic(abs, data)
     }
 
     fn remove(&mut self, n: usize, it: &Leftover) {
@@ -684,9 +718,10 @@ impl Run<'_> {
                 }
             }
             Target::KeyIfEmpty { hive, path } => {
+                // Si no se puede leer lo de dentro, no se sabe si está vacía.
                 if !p.reg.key_exists(*hive, path)
-                    || !p.reg.subkeys(*hive, path).is_empty()
-                    || !p.reg.values(*hive, path).is_empty()
+                    || !p.reg.try_subkeys(*hive, path).is_ok_and(|k| k.is_empty())
+                    || !p.reg.try_values(*hive, path).is_ok_and(|v| v.is_empty())
                 {
                     return;
                 }
@@ -737,7 +772,8 @@ impl Run<'_> {
                     return self.note(it, ItemStatus::Done);
                 };
                 let kept: Vec<&str> = parts.iter().copied().filter(|x| !same(x)).collect();
-                let backup = if permanent { Backup::None } else { Backup::PathEntry { index } };
+                let removed = parts.iter().enumerate().filter(|(_, x)| same(x)).map(|(i, x)| (i, x.to_string())).collect();
+                let backup = if permanent { Backup::None } else { Backup::PathEntry { index, removed } };
                 if self.begin(it, 0, backup) {
                     let r = p.reg.set_value(*hive, path, &string_value(&v, &kept.join(";")));
                     self.finish(io_status(r.map(|_| false)));
@@ -836,6 +872,7 @@ pub fn execute(p: &Platform, name: &str, items: &[Leftover], others: &[Program],
                 status: ItemStatus::Failed("no se pudo escribir el registro de la cuarentena".into()),
                 backup: Backup::None,
                 personal: false,
+                merging: false,
             });
             continue;
         }
@@ -855,7 +892,10 @@ enum Undo {
     Restored { reboot: bool },
 }
 
-fn restore_one(p: &Platform, guard: &Guard, dir: &str, e: &Entry, same_user: bool) -> Result<Undo, String> {
+/// `starting` se llama justo antes de cambiar algo (`true`: rellenando el destino), para que
+/// quede anotado si se va la luz.
+fn restore_one(p: &Platform, guard: &Guard, dir: &str, e: &Entry, same_user: bool, starting: &mut dyn FnMut(bool)) -> Result<Undo, String> {
+    let interrupted = e.status == ItemStatus::RestoreFailed(INTERRUPTED.into());
     let was_failed = matches!(e.status, ItemStatus::Failed(_));
     let stored_abs = |rel: &str| stored_path(dir, rel);
     if e.backup == Backup::None {
@@ -869,6 +909,10 @@ fn restore_one(p: &Platform, guard: &Guard, dir: &str, e: &Entry, same_user: boo
         (Backup::Moved { stored, copied }, Target::Path { path, .. }) => {
             let src = stored_abs(stored)?;
             if !p.fs.exists(&src) {
+                // Se movió y se fue la luz antes de anotarlo: ya está en su sitio.
+                if interrupted && p.fs.exists(path) {
+                    return Ok(Undo::Restored { reboot: false });
+                }
                 return if was_failed { Ok(Undo::Nothing) } else { Err(GONE_COPY.into()) };
             }
             let taken = p.fs.exists(path);
@@ -876,7 +920,7 @@ fn restore_one(p: &Platform, guard: &Guard, dir: &str, e: &Entry, same_user: boo
                 return Err(NEEDS_REBOOT.into());
             }
             // Si se quedó a medias (algo estaba en uso), se completa lo que falte.
-            if taken && !(*copied && was_failed) {
+            if taken && !(*copied && was_failed) && !e.merging {
                 return Err(OCCUPIED.into());
             }
             if let Some(parent) = winpath::parent(path) {
@@ -884,41 +928,57 @@ fn restore_one(p: &Platform, guard: &Guard, dir: &str, e: &Entry, same_user: boo
             }
             // Lo que se movió conserva sus permisos y vuelve tal cual; lo que se copió toma
             // los de su sitio.
+            starting(false);
             if *copied || p.fs.rename(&src, path).is_err() {
+                starting(true);
                 copy_missing(p, &src, path).map_err(|e| e.to_string())?;
             }
             Ok(Undo::Restored { reboot: false })
         }
         (Backup::Key { stored }, Target::RegKey { hive, path }) => {
             let tree = read_tree(p, &stored_abs(stored)?)?;
-            import_key(p, *hive, path, &tree).map_err(|e| e.to_string())?;
+            starting(false);
+            if import_key(p, *hive, path, &tree).map_err(|e| e.to_string())? {
+                return Err(NEWER_VALUE.into());
+            }
             Ok(Undo::Restored { reboot: false })
         }
         (Backup::Service { stored }, Target::Service { name }) => {
-            if p.reg.key_exists(Hive::LocalMachine, &service_key(name)) && !was_failed {
+            if p.reg.key_exists(Hive::LocalMachine, &service_key(name)) && !was_failed && !e.merging {
                 return Err("ya existe un servicio con ese nombre".into());
             }
             let tree = read_tree(p, &stored_abs(stored)?)?;
-            import_key(p, Hive::LocalMachine, &service_key(name), &tree).map_err(|e| e.to_string())?;
+            starting(true);
+            if import_key(p, Hive::LocalMachine, &service_key(name), &tree).map_err(|e| e.to_string())? {
+                return Err(NEWER_VALUE.into());
+            }
             // Windows carga los servicios del registro al arrancar.
             Ok(Undo::Restored { reboot: true })
         }
         (Backup::Value { value }, Target::RegValue { hive, path, .. }) => {
             match p.reg.value(*hive, path, &value.name) {
                 Some(now) if now == *value => {}
-                Some(_) => return Err("ahora tiene otro valor más nuevo; no se toca".into()),
-                None => p.reg.set_value(*hive, path, value).map_err(|e| e.to_string())?,
+                Some(_) => return Err(NEWER_VALUE.into()),
+                None => {
+                    starting(false);
+                    p.reg.set_value(*hive, path, value).map_err(|e| e.to_string())?;
+                }
             }
             Ok(Undo::Restored { reboot: false })
         }
-        (Backup::PathEntry { index }, Target::PathEntry { hive, path, name, entry }) => {
+        (Backup::PathEntry { index, removed }, Target::PathEntry { hive, path, name, entry }) => {
             let v = p.reg.value(*hive, path, name).unwrap_or_else(|| RegValue::expand_sz(name, ""));
             let current = v.as_string().unwrap_or_default();
             let want = winpath::norm(&p.expand(entry));
             let mut parts: Vec<String> =
-                current.split(';').filter(|s| !s.trim().is_empty()).map(str::to_string).collect();
-            if !parts.iter().any(|x| winpath::norm(&p.expand(x.trim())) == want) {
-                parts.insert((*index).min(parts.len()), entry.clone());
+                if current.is_empty() { Vec::new() } else { current.split(';').map(str::to_string).collect() };
+            if !parts.iter().any(|x| !x.trim().is_empty() && winpath::norm(&p.expand(x.trim())) == want) {
+                // Los manifiestos sin `removed` solo sabían la primera posición.
+                let fallback = [(*index, entry.clone())];
+                for (i, text) in if removed.is_empty() { &fallback[..] } else { removed.as_slice() } {
+                    parts.insert((*i).min(parts.len()), text.clone());
+                }
+                starting(false);
                 p.reg.set_value(*hive, path, &string_value(&v, &parts.join(";"))).map_err(|e| e.to_string())?;
             }
             Ok(Undo::Restored { reboot: false })
@@ -929,20 +989,28 @@ fn restore_one(p: &Platform, guard: &Guard, dir: &str, e: &Entry, same_user: boo
                 return Err(GONE_COPY.into());
             }
             if tasks::list_tasks(p).iter().any(|t| t.name.eq_ignore_ascii_case(name)) {
+                // La crea Windows de una vez: si ya se había pedido, es esta.
+                if e.merging {
+                    return Ok(Undo::Restored { reboot: false });
+                }
                 return if was_failed { Ok(Undo::Nothing) } else { Err("ya existe una tarea con ese nombre".into()) };
             }
+            starting(true);
             p.sys.create_task_from_xml(name, &src).map_err(|e| e.to_string())?;
             Ok(Undo::Restored { reboot: false })
         }
         (Backup::TaskOff, Target::Task { name }) => {
+            starting(false);
             p.sys.set_task_enabled(name, true).map_err(|e| e.to_string())?;
             Ok(Undo::Restored { reboot: false })
         }
         (Backup::Container, Target::DirIfEmpty { path }) => {
+            starting(false);
             p.fs.create_dir_all(path).map_err(|e| e.to_string())?;
             Ok(Undo::Restored { reboot: false })
         }
         (Backup::Container, Target::KeyIfEmpty { hive, path }) => {
+            starting(false);
             p.reg.create_key(*hive, path).map_err(|e| e.to_string())?;
             Ok(Undo::Restored { reboot: false })
         }
@@ -972,7 +1040,13 @@ pub fn restore(p: &Platform, id: &str) -> Result<RestoreReport> {
         if m.entries[i].status == ItemStatus::Restored {
             continue;
         }
-        match restore_one(p, &guard, &dir, &m.entries[i], same_user) {
+        let entry = m.entries[i].clone();
+        let mut starting = |merging: bool| {
+            m.entries[i].status = ItemStatus::RestoreFailed(INTERRUPTED.into());
+            m.entries[i].merging |= merging;
+            let _ = save(p, &dir, &m);
+        };
+        match restore_one(p, &guard, &dir, &entry, same_user, &mut starting) {
             Ok(Undo::Nothing) => {}
             Ok(Undo::Restored { reboot }) => {
                 m.entries[i].status = ItemStatus::Restored;
@@ -980,6 +1054,10 @@ pub fn restore(p: &Platform, id: &str) -> Result<RestoreReport> {
                 rep.needs_reboot |= reboot;
             }
             Err(msg) => {
+                // Si Windows no llegó a crear la tarea, una con ese nombre no sería la nuestra.
+                if matches!(entry.target, Target::Task { .. }) {
+                    m.entries[i].merging = false;
+                }
                 rep.failed.push((m.entries[i].location.clone(), msg.clone()));
                 m.entries[i].status = ItemStatus::RestoreFailed(msg);
             }
@@ -994,6 +1072,8 @@ pub fn restore(p: &Platform, id: &str) -> Result<RestoreReport> {
         for sub in ["files", "reg", "tasks"] {
             let _ = bin.tree(&winpath::join(&dir, sub));
         }
+        // Que conste como devuelto aunque luego se vacíe la entrada.
+        let _ = history::persist(p);
     }
     Ok(rep)
 }
@@ -1035,30 +1115,41 @@ pub fn delete(p: &Platform, id: &str) -> Result<u64> {
     Ok(bytes.saturating_sub(p.fs.dir_size(&dir)))
 }
 
-/// Lo que lleva guardado más de `days` días, salvo las cosas del usuario, lo que no se pudo
-/// devolver y lo dañado: eso solo se vacía a mano, una por una.
+/// Lo que lleva guardado más de `days` días, salvo las cosas del usuario, lo que se empezó a
+/// devolver y no se acabó, y lo dañado: eso solo se vacía a mano, una por una.
 fn older_than(p: &Platform, days: u32, now: DateTime<Utc>) -> Vec<Record> {
     let limit = chrono::Duration::days(i64::from(days));
-    let restore_failed = |r: &Record| r.items.iter().any(|i| matches!(i.status, ItemStatus::RestoreFailed(_)));
-    list(p).into_iter().filter(|r| now - r.created >= limit && !r.personal && !r.damaged && !restore_failed(r)).collect()
+    let half = |r: &Record| !r.restored && r.items.iter().any(|i| matches!(i.status, ItemStatus::Restored | ItemStatus::RestoreFailed(_)));
+    list(p).into_iter().filter(|r| now - r.created >= limit && !r.personal && !r.damaged && !half(r)).collect()
 }
 
 /// Vacía ahora lo que lleve más de `days` días. Devuelve los bytes liberados.
 pub fn purge_older_than(p: &Platform, days: u32) -> Result<u64> {
     let mut total = 0;
+    let mut failed = None;
+    // Una que no se deje vaciar no detiene a las demás.
     for r in older_than(p, days, Utc::now()) {
-        total += delete(p, &r.id)?;
+        match delete(p, &r.id) {
+            Ok(bytes) => total += bytes,
+            Err(e) => failed = failed.or(Some(e)),
+        }
     }
-    Ok(total)
+    failed.map_or(Ok(total), Err)
 }
 
 /// Lo mismo, solo y sin prisas: la primera vez que ve algo caducado lo avisa, para que dé
 /// tiempo a devolverlo, y lo vacía a partir de un día después. Devuelve los bytes liberados.
 pub fn expire(p: &Platform, days: u32, now: DateTime<Utc>) -> Result<u64> {
     let mut total = 0;
+    let mut failed = None;
     for r in older_than(p, days, now) {
-        match r.expiry_notice {
-            Some(at) if now - at >= chrono::Duration::hours(NOTICE_HOURS) => total += delete(p, &r.id)?,
+        // Un aviso dado cuando aún no había caducado (se guardaban menos días) ya no vale.
+        let due = r.created + chrono::Duration::days(i64::from(days));
+        match r.expiry_notice.filter(|at| *at >= due) {
+            Some(at) if now - at >= chrono::Duration::hours(NOTICE_HOURS) => match delete(p, &r.id) {
+                Ok(bytes) => total += bytes,
+                Err(e) => failed = failed.or(Some(e)),
+            },
             Some(at) if at <= now => {}
             // Sin avisar, o avisado con el reloj del equipo mal puesto: se avisa (otra vez).
             _ => {
@@ -1069,8 +1160,10 @@ pub fn expire(p: &Platform, days: u32, now: DateTime<Utc>) -> Result<u64> {
             }
         }
     }
-    Ok(total)
+    failed.map_or(Ok(total), Err)
 }
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod faults;
