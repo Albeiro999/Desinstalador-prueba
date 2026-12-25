@@ -1,0 +1,55 @@
+name: Prueba e2e (temporal)
+on:
+  push:
+    branches: [v1-e2e-2]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  normal:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          name: raiz-windows-x64
+          path: target/release
+          run-id: 51844093424
+          github-token: ${{ github.token }}
+      - shell: pwsh
+        run: ./.github/scripts/e2e.ps1 -Cli target\release\raiz-cli.exe
+  medir:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: python -I .github/medir.py
+      - run: cargo build --release -p raiz-cli
+      - shell: pwsh
+        run: |
+          foreach ($i in 1, 2) {
+            $t = Measure-Command { target\release\raiz-cli.exe list --json --all 2>err.txt | Out-Null }
+            Write-Host "MEDIDA vuelta $i total $([int]$t.TotalMilliseconds) ms"
+            Get-Content err.txt
+          }
+  mutante:
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [comun, registro, hoy, tuyo, beta, cortafuegos]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: e2e
+          save-if: ${{ matrix.v == 'comun' }}
+      - run: python -I .github/mutantes.py ${{ matrix.v }}
+      - run: cargo build --release -p raiz-cli
+      - shell: pwsh
+        run: ./.github/scripts/e2e.ps1 -Cli target\release\raiz-cli.exe

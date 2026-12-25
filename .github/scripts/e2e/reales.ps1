@@ -18,10 +18,11 @@ $puestos = @()
 foreach ($r in $reales) {
   Write-Host "::group::instalar $($r.n)"
   if (-not (Entrada $r.nombre)) {
-    foreach ($i in 1..3) {
-      choco install $r.pkg --version $r.ver -y --no-progress 2>&1 | Select-Object -Last 8
+    # Las descargas fallan a veces sin motivo: se insiste, cada vez más despacio.
+    foreach ($espera in 10, 30, 60, 0) {
+      choco install $r.pkg --version $r.ver -y --no-progress --force 2>&1 | Select-Object -Last 8
       if (Entrada $r.nombre) { break }
-      Start-Sleep 15
+      Start-Sleep $espera
     }
   } else { Write-Host "ya estaba instalado: $((Entrada $r.nombre).DisplayName)" }
   Write-Host "::endgroup::"
@@ -30,6 +31,8 @@ foreach ($r in $reales) {
   else { Write-Host "AVISO: se salta $($r.n), no se pudo instalar" }
 }
 Comprueba ($puestos.Count -ge 2) "hay al menos dos programas reales instalados ($($puestos.Count))"
+# Es el único caso de MSI sin carpeta apuntada: sin él no se prueba.
+Comprueba ($puestos.n -contains "PuTTY") "PuTTY está instalado"
 
 $t = Measure-Command { $null = Raiz @("list", "--json", "--all") }
 Write-Host "TIEMPO raiz-cli list --json --all: $([int]$t.TotalMilliseconds) ms"
@@ -51,6 +54,11 @@ foreach ($r in $puestos) {
   if ($n -eq "WinSCP" -and -not (Test-Path "HKCU:\Software\Martin Prikryl\WinSCP 2")) {
     New-Item -Force -Path "HKCU:\Software\Martin Prikryl\WinSCP 2\Configuration" | Out-Null
   }
+  # PuTTY solo apunta algo al guardar una sesión.
+  if ($n -eq "PuTTY") {
+    New-Item -Force "HKCU:\Software\SimonTatham\PuTTY\Sessions\raiz" | Out-Null
+    New-ItemProperty "HKCU:\Software\SimonTatham\PuTTY\Sessions\raiz" -Name HostName -Value "example.com" -Force | Out-Null
+  }
   Write-Host "lo que creó: APPDATA\$n=$(Test-Path "$env:APPDATA\$n") HKCU\Software\Martin Prikryl=$(Test-Path 'HKCU:\Software\Martin Prikryl')"
 
   # Restos realistas.
@@ -67,9 +75,10 @@ foreach ($r in $puestos) {
     }
   }
   $antesH = & $huellas
+  # Sin algo que comparar, «devuelto igual» no diría nada.
+  Comprueba ($antesH.datos -and $antesH.datos -ne "(no está)") "$n tiene datos propios"
   $entrada = Entrada $r.nombre
-  # Sin carpeta apuntada en su entrada, Raíz no puede saber con seguridad qué es suyo.
-  $sinCarpeta = -not $entrada.InstallLocation -and -not $entrada.DisplayIcon -and $entrada.UninstallString -match "msiexec"
+  if ($n -eq "PuTTY") { Comprueba (-not $entrada.InstallLocation -and $entrada.UninstallString -match "msiexec") "PuTTY sigue siendo un MSI sin InstallLocation" }
   $suyo = $r.suyo + "|" + [regex]::Escape($entrada.PSChildName)
   $foto = Foto
 
@@ -78,29 +87,22 @@ foreach ($r in $puestos) {
   Muestra $ensayo.report
   $items = @($ensayo.report.items)
   $marca = { param($texto) @($items | Where-Object { $_.selected -and (Donde $_) -like "*$texto*" }).Count -gt 0 }
-  $seguro = $true
   foreach ($c in @(@("$n acceso.lnk", "el acceso del escritorio"), @("CurrentVersion\Run -> $n", "el valor de Run"), @("Tarea: \$tarea", "la tarea"))) {
-    if (& $marca $c[0]) { Bien "$n marca $($c[1])" }
-    elseif ($sinCarpeta) { $seguro = $false; Conocido "$n (MSI sin InstallLocation ni icono): no marca $($c[1]) que abre $exe" }
-    else { $seguro = $false; Fallo "$n no marca $($c[1])" }
+    Comprueba (& $marca $c[0]) "$n marca $($c[1])"
   }
   $conLocal = @($items | Where-Object { (Donde $_) -eq $local })
-  if ($conLocal -and $conLocal[0].selected) { Bien "$n marca LOCALAPPDATA\$n" }
-  elseif ($sinCarpeta -and $conLocal -and $conLocal[0].confidence -eq "Medium") { Conocido "$n deja LOCALAPPDATA\$n sin marcar (confianza media: el nombre de la carpeta no es exactamente el del programa)" }
-  else { Fallo "$n no encuentra LOCALAPPDATA\$n" }
+  Comprueba ($conLocal -and $conLocal[0].selected) "$n marca LOCALAPPDATA\$n"
 
   $u = RaizJson @("uninstall", $n, "--yes", "--silent") "$n uninstall --yes --silent"
   if (-not $u) { continue }
-  if ($u.record.id -or -not $sinCarpeta) { CompruebaRegistro $u.record $n }
+  CompruebaRegistro $u.record $n
   Comprueba (-not (Entrada $r.nombre)) "$n sin entrada de desinstalación"
   Comprueba (-not (Test-Path -LiteralPath $r.dir)) "$n sin su carpeta $($r.dir)"
   if (Test-Path -LiteralPath $r.dir) { Get-ChildItem -LiteralPath $r.dir -Recurse -Force | ForEach-Object { Write-Host "   queda $($_.FullName)" } }
-  if ($seguro) {
-    Comprueba (-not (Test-Path -LiteralPath $lnk)) "$n sin el acceso del escritorio"
-    Comprueba ((HuellaValor CurrentUser "Software\Microsoft\Windows\CurrentVersion\Run" $n) -eq "(no está)") "$n sin el valor de Run"
-    Comprueba ((HuellaTarea $tarea) -eq "(no está)") "$n sin la tarea"
-  }
-  if ($conLocal -and $conLocal[0].selected) { Comprueba (-not (Test-Path -LiteralPath $local)) "$n sin LOCALAPPDATA\$n" }
+  Comprueba (-not (Test-Path -LiteralPath $lnk)) "$n sin el acceso del escritorio"
+  Comprueba ((HuellaValor CurrentUser "Software\Microsoft\Windows\CurrentVersion\Run" $n) -eq "(no está)") "$n sin el valor de Run"
+  Comprueba ((HuellaTarea $tarea) -eq "(no está)") "$n sin la tarea"
+  Comprueba (-not (Test-Path -LiteralPath $local)) "$n sin LOCALAPPDATA\$n"
   foreach ($l in $u.left_untouched) { Comprueba (Test-Path -LiteralPath $l) "$n deja lo tuyo en su sitio: $l" }
   CompruebaResto $foto (Foto) $suyo $n
   $clases = @(Get-ChildItem -LiteralPath "HKLM:\SOFTWARE\Classes" | ForEach-Object PSChildName)

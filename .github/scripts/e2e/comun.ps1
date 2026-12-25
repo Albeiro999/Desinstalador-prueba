@@ -1,7 +1,6 @@
 # Utilidades: comprobaciones, llamadas a raiz-cli, huellas y fotos del equipo.
 $script:NumOk = 0
 $script:Errores = [Collections.Generic.List[string]]::new()
-$script:Conocidos = [Collections.Generic.List[string]]::new()
 $script:ErrFile = Join-Path $env:RUNNER_TEMP "raiz-stderr.txt"
 $Desktop = [Environment]::GetFolderPath("Desktop")
 $PublicDesktop = [Environment]::GetFolderPath("CommonDesktopDirectory")
@@ -15,7 +14,6 @@ if (-not (Test-Path $RunCU)) { New-Item -Force $RunCU | Out-Null }
 
 function Bien($m) { $script:NumOk++; Write-Host "OK $m" }
 function Fallo($m) { $script:Errores.Add($m); Write-Host "ERROR $m" }
-function Conocido($m) { $script:Conocidos.Add($m); Write-Host "CONOCIDO $m" }
 function Comprueba($cond, $m) { if ($cond) { Bien $m } else { Fallo $m } }
 
 function Raiz([string[]]$orden) {
@@ -125,6 +123,37 @@ function CompruebaDevuelto($record, $que, $dir) {
     } elseif (-not (Existe $i.location)) { Fallo "$que no devolvió $($i.location)"; $mal++ }
   }
   if ($hechos -and -not $mal) { Bien "$que devolvió los $($hechos.Count) restos" } elseif (-not $hechos) { Fallo "$que no guardó nada" }
+}
+
+# Reglas del cortafuegos tal como están en el registro: nombre del valor -> datos.
+$FwKey = "SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules"
+function Reglas {
+  $k = [Microsoft.Win32.RegistryKey]::OpenBaseKey("LocalMachine", "Registry64").OpenSubKey($FwKey)
+  $r = @{}
+  foreach ($n in $k.GetValueNames()) { $r[$n] = "$($k.GetValueKind($n))=$($k.GetValue($n))" }
+  $r
+}
+function NombresRegla($nombre) { $r = Reglas; @($r.Keys | Where-Object { $r[$_] -like "*|Name=$nombre|*" } | Sort-Object) }
+function Regla($nombre) {
+  $r = Reglas
+  $v = @(NombresRegla $nombre | ForEach-Object { "$_ $($r[$_])" })
+  if ($v) { $v -join ";" } else { "(no está)" }
+}
+# Lo que ve el propio Windows, que no lee el registro cada vez.
+function VeRegla($nombre) { [bool](Get-NetFirewallRule -DisplayName $nombre -ErrorAction SilentlyContinue) }
+function CompruebaVeRegla($nombre, $que) {
+  if (-not (VeRegla $nombre)) {
+    try { Restart-Service mpssvc -Force -ErrorAction Stop } catch { Write-Host "   no se puede reiniciar el cortafuegos: $_" }
+  }
+  Comprueba (VeRegla $nombre) "${que}: Get-NetFirewallRule ve la regla $nombre"
+}
+function FotoReglas { @{ registro = Reglas; windows = @(Get-NetFirewallRule | ForEach-Object Name) } }
+# Las reglas que no son $quitadas siguen igual, para el registro y para Windows.
+function CompruebaOtrasReglas($antes, [string[]]$quitadas, $que) {
+  $ahora = FotoReglas
+  $mal = @($antes.registro.Keys | Where-Object { $quitadas -notcontains $_ -and $ahora.registro[$_] -cne $antes.registro[$_] })
+  $mal += @($antes.windows | Where-Object { $quitadas -notcontains $_ -and $ahora.windows -notcontains $_ })
+  Comprueba (-not $mal) "${que}: las demás reglas del cortafuegos siguen igual $(($mal | Select-Object -First 5) -join ', ')"
 }
 
 # Lo que hay en el equipo y no debería cambiar al quitar un programa.

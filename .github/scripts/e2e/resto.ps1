@@ -38,6 +38,11 @@ Copy-Item $sys $fantasma
 Acceso "$Desktop\Raiz Fantasma.lnk" $fantasma
 Remove-Item (Split-Path $fantasma) -Recurse -Force
 Acceso "$Desktop\Raiz Viva.lnk" $sys
+netsh advfirewall firewall add rule name="Raiz Fantasma" dir=in action=allow program="$fantasma" | Out-Null
+netsh advfirewall firewall add rule name="Raiz Viva" dir=in action=allow program="$sys" | Out-Null
+$muerta = NombresRegla "Raiz Fantasma"
+Comprueba ($muerta.Count -eq 1 -and (VeRegla "Raiz Fantasma") -and (VeRegla "Raiz Viva")) "las reglas de prueba del cortafuegos están puestas"
+$reglas = FotoReglas
 $o = RaizJson @("orphans") "orphans"
 if ($o) {
   Muestra $o
@@ -45,7 +50,9 @@ if ($o) {
   $programa = { param($orden) if ([Environment]::ExpandEnvironmentVariables("$orden") -match '^\s*"?(.+?\.(exe|com|bat|cmd|scr))') { $Matches[1] } }
   foreach ($i in @($o.items | Where-Object selected)) {
     $donde = Donde $i
-    $apunta = if ($i.kind -eq "ScheduledTask") {
+    $apunta = if ($i.kind -eq "FirewallRule") {
+      if ($reglas.registro[($donde -split ' -> ')[1]] -match '\|App=([^|]+)') { & $programa $Matches[1] }
+    } elseif ($i.kind -eq "ScheduledTask") {
       (Get-ScheduledTask -TaskName $donde.Substring("Tarea: \".Length)).Actions | ForEach-Object { & $programa $_.Execute }
     } elseif ($donde -like "*.lnk") {
       & $programa (New-Object -ComObject WScript.Shell).CreateShortcut($donde).TargetPath
@@ -60,9 +67,13 @@ if ($o) {
   $hay = { param($t) @($o.items | Where-Object { $_.selected -and (Donde $_) -like "*$t*" }).Count -gt 0 }
   Comprueba (& $hay "Run -> RaizFantasma") "orphans marca el Run que no existe"
   Comprueba (& $hay "Raiz Fantasma.lnk") "orphans marca el acceso que no existe"
-  Comprueba (-not (@($o.items | Where-Object { (Donde $_) -match "RaizArranque|Raiz Viva" }))) "orphans no propone lo que existe"
+  Comprueba ($muerta -and (& $hay "FirewallRules -> $muerta")) "orphans marca la regla del cortafuegos de un programa que no está"
+  $vivas = @("RaizArranque", "Raiz Viva") + (NombresRegla "Raiz Viva")
+  Comprueba (-not (@($o.items | Where-Object { $d = Donde $_; $vivas | Where-Object { $d.Contains($_) } }))) "orphans no propone lo que existe"
+  # Las reglas rotas que ya hubiera en esta máquina también se quitan.
+  $quitadas = @($o.items | Where-Object { $_.selected -and $_.kind -eq "FirewallRule" } | ForEach-Object { ((Donde $_) -split ' -> ')[1] })
   $rotos = {
-    "$(HuellaValor CurrentUser 'Software\Microsoft\Windows\CurrentVersion\Run' 'RaizFantasma') | $(Huella "$Desktop\Raiz Fantasma.lnk")"
+    "$(HuellaValor CurrentUser 'Software\Microsoft\Windows\CurrentVersion\Run' 'RaizFantasma') | $(Huella "$Desktop\Raiz Fantasma.lnk") | $(Regla 'Raiz Fantasma')"
   }
   $antes = & $rotos
   $foto = Foto
@@ -72,17 +83,22 @@ if ($o) {
   Comprueba ((HuellaValor CurrentUser "Software\Microsoft\Windows\CurrentVersion\Run" "RaizFantasma") -eq "(no está)") "el Run roto ya no está"
   Comprueba (-not (Test-Path "$Desktop\Raiz Fantasma.lnk")) "el acceso roto ya no está"
   Comprueba (Test-Path "$Desktop\Raiz Viva.lnk") "el acceso que existe sigue"
+  Comprueba ((Regla "Raiz Fantasma") -eq "(no está)" -and -not (VeRegla "Raiz Fantasma")) "la regla muerta ya no está"
+  CompruebaOtrasReglas $reglas $quitadas "orphans --remove"
   Comprueba ((HuellaValor CurrentUser "Software\Microsoft\Windows\CurrentVersion\Run" "RaizArranque") -ne "(no está)") "el Run que existe sigue"
   if ($marcados) { CompruebaResto $foto (Foto) ($marcados -join "|") "orphans --remove" }
   if ($r.record.id) {
     $d = Raiz @("quarantine", "restore", $r.record.id)
     Comprueba ($d.code -eq 0) "orphans quarantine restore -> código $($d.code) $($d.err) $($d.out)"
     CompruebaDevuelto $r.record "orphans"
-    Comprueba ((& $rotos) -ceq $antes) "orphans devuelve el Run y el acceso igual que estaban"
+    CompruebaVeRegla "Raiz Fantasma" "orphans devuelto"
+    Comprueba ((& $rotos) -ceq $antes) "orphans devuelve el Run, el acceso y la regla igual que estaban"
   }
 }
 Remove-ItemProperty $RunCU -Name RaizArranque, RaizFantasma -ErrorAction SilentlyContinue
 Remove-Item "$Desktop\Raiz Viva.lnk", "$Desktop\Raiz Fantasma.lnk" -ErrorAction SilentlyContinue
+netsh advfirewall firewall delete rule name="Raiz Fantasma" | Out-Null
+netsh advfirewall firewall delete rule name="Raiz Viva" | Out-Null
 
 Write-Host "`n=================== Limpieza"
 # La edad mira creado, escrito y cambiado; el último solo se puede poner con la API.
