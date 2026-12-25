@@ -27,7 +27,7 @@ No entra en la 1.0: desinstalar controladores, «limpiar el registro» en genera
 | Eliminación forzada | Quitar sin su desinstalador / Remove without its uninstaller |
 | Modo cazador | Señalar una ventana / Point at a window |
 | Runtime | Lo usan otros programas / Used by other programs |
-| Rotos | No se desinstalan bien / Can't uninstall properly |
+| Rotos | Se desinstalan mal / Hard to uninstall |
 | Confianza alta / media / baja | Es suyo / Parece suyo / No es seguro |
 | PID, RAM, proceso | Está abierto |
 | Lote | Varios a la vez |

@@ -169,7 +169,7 @@ impl Engine {
 
     /// Una sola Raíz cambia cosas a la vez, sea la ventana o `raiz-cli`.
     fn lock(&self) -> Result<Box<dyn Send>> {
-        let dir = quarantine::store_dir(&self.p).ok_or_else(|| anyhow!("no hay carpeta de Raíz"))?;
+        let dir = quarantine::store_dir(&self.p).ok_or_else(|| anyhow!(quarantine::NO_STORE))?;
         quarantine::secure_store(&self.p)?;
         let path = winpath::join(&dir, "raiz.lock");
         let deadline = Instant::now() + LOCK_WAIT;

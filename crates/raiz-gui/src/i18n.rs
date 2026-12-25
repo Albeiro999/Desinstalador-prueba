@@ -5,6 +5,18 @@
 use raiz_core::model::*;
 pub use raiz_core::text::*;
 
+/// Con mayúscula al empezar.
+pub fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// Un fallo del motor dicho como una frase entera.
+pub fn fail(lang: Lang, why: &str) -> String {
+    let text = capital(reason(lang, why).trim());
+    if text.ends_with(['.', '!', '?', ')']) { text } else { text + "." }
+}
+
 use crate::icons;
 use crate::settings::LangPref;
 

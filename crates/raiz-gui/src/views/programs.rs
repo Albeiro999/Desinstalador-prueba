@@ -41,7 +41,7 @@ impl Filter {
             Filter::Big => lang.pick("Más de 1 GB", "Over 1 GB"),
             Filter::New => lang.pick("Recién instalados", "Just installed"),
             Filter::Store => lang.pick("De la Store", "From the Store"),
-            Filter::Broken => lang.pick("Rotos", "Broken"),
+            Filter::Broken => lang.pick("Se desinstalan mal", "Hard to uninstall"),
             Filter::Components => lang.pick("Componentes", "Components"),
         }
     }
@@ -564,7 +564,7 @@ impl RaizApp {
         let x = icon.right() + 13.0;
         let mut width = cols.name_to - x;
         let mark = if q.is_broken {
-            Some((lang.pick("Roto", "Broken"), p.danger))
+            Some((lang.pick("Se desinstala mal", "Hard to uninstall"), p.danger))
         } else if q.is_runtime {
             Some((lang.pick("Componente", "Component"), p.info))
         } else {

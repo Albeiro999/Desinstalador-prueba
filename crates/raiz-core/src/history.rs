@@ -144,7 +144,7 @@ pub fn load(p: &Platform) -> Vec<HistoryEvent> {
 
 /// Apunta algo que se acaba de quitar. Un archivo ilegible se aparta y se empieza de nuevo.
 pub fn add(p: &Platform, event: HistoryEvent) -> io::Result<()> {
-    let dir = dir(p).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no hay carpeta para el historial"))?;
+    let dir = dir(p).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, crate::quarantine::NO_STORE))?;
     let path = winpath::join(&dir, FILE);
     let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut events = match read(p, &path) {

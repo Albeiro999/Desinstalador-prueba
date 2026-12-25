@@ -156,7 +156,7 @@ pub fn set_enabled(p: &Platform, entry: &StartupEntry, enabled: bool) -> io::Res
                 return Err(invalid("clave de arranque desconocida"));
             }
             if p.reg.value(*hive, key, value).is_none() {
-                return Err(io::Error::new(io::ErrorKind::NotFound, "ya no está en el registro"));
+                return Err(io::Error::new(io::ErrorKind::NotFound, GONE));
             }
             write_approved(p, *hive, approved, value, enabled)
         }
@@ -167,7 +167,7 @@ pub fn set_enabled(p: &Platform, entry: &StartupEntry, enabled: bool) -> io::Res
                 return Err(invalid("archivo de la carpeta Inicio no válido"));
             }
             if !p.fs.exists(&winpath::join(&winpath::join(dir, "Startup"), file)) {
-                return Err(io::Error::new(io::ErrorKind::NotFound, "ya no está en la carpeta Inicio"));
+                return Err(io::Error::new(io::ErrorKind::NotFound, GONE));
             }
             write_approved(p, folder_hive(*common), folder_approved(*common), file, enabled)
         }
@@ -181,11 +181,11 @@ pub fn set_enabled(p: &Platform, entry: &StartupEntry, enabled: bool) -> io::Res
             if !store_key_ok(key) {
                 return Err(invalid("app de la Store no válida"));
             }
-            let state = store_state(p, key).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "ya no está en el registro"))?;
+            let state = store_state(p, key).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, GONE))?;
             match state {
                 0..=2 if (state == 2) == enabled => return Ok(()),
                 0..=2 => {}
-                3 | 4 => return Err(io::Error::new(io::ErrorKind::PermissionDenied, "lo manda la empresa")),
+                3 | 4 => return Err(io::Error::new(io::ErrorKind::PermissionDenied, "lo decide quien administra este equipo")),
                 _ => return Err(invalid("estado desconocido")),
             }
             p.reg.set_value(CU, key, &RegValue::dword("State", if enabled { 2 } else { 1 }))?;
@@ -209,6 +209,8 @@ fn task_name_ok(name: &str) -> bool {
     let first = parts.clone().next().unwrap_or("").trim_end_matches([' ', '.']);
     !first.eq_ignore_ascii_case("microsoft") && parts.all(|s| !s.is_empty() && s != "." && s != ".." && !s.contains(['/', ':']))
 }
+
+const GONE: &str = "ya no está: quizá lo quitó el propio programa";
 
 fn invalid(msg: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg)

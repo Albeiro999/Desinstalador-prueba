@@ -274,7 +274,7 @@ impl RaizApp {
                 }
                 Err(e) => {
                     wz.done = DoneState::Idle;
-                    toast = Some((ToastKind::Error, i18n::reason(lang, &e)));
+                    toast = Some((ToastKind::Error, i18n::fail(lang, &e)));
                 }
             },
             WizMsg::Emptied(res) => match res {
@@ -284,7 +284,7 @@ impl RaizApp {
                 }
                 Err(e) => {
                     wz.done = DoneState::Idle;
-                    toast = Some((ToastKind::Error, i18n::reason(lang, &e)));
+                    toast = Some((ToastKind::Error, i18n::fail(lang, &e)));
                 }
             },
             WizMsg::WindowNotFound => toast = Some((ToastKind::Info, lang.pick("No encuentro ninguna ventana suya. Mira en la barra de tareas.", "I can't find any window of it. Look at the taskbar.").into())),
@@ -512,9 +512,9 @@ impl RaizApp {
                 put(kit::btn(lang.pick("Listo", "Done")).icon(icons::CHECK).primary().enabled(!working).show(ui), Act::Close);
                 let Some(rec) = wz.record.as_ref().filter(|r| !r.permanent && !r.id.is_empty() && matches!(wz.done, DoneState::Idle | DoneState::Working)) else { return };
                 if rec.bytes > 0 && !rec.personal {
-                    let text = lang.fill("Liberar también esos {}", "Free those {} too", &[&fmt_size(lang, rec.bytes)]);
-                    let short = lang.fill("Liberar {}", "Free {}", &[&fmt_size(lang, rec.bytes)]);
-                    put(kit::btn(&text).short(&short).enabled(!working).show(ui).on_hover_text(lang.pick("Los borra ya. Después no se pueden devolver.", "Deletes them now. They cannot be put back afterwards.")), Act::Empty);
+                    let text = lang.fill("Borrar ya esos {} para siempre", "Delete those {} for good now", &[&fmt_size(lang, rec.bytes)]);
+                    let short = lang.fill("Borrar {}", "Delete {}", &[&fmt_size(lang, rec.bytes)]);
+                    put(kit::btn(&text).short(&short).enabled(!working).show(ui).on_hover_text(lang.pick("Los restos guardados ya no se podrán devolver.", "The leftovers kept can no longer be put back.")), Act::Empty);
                 }
                 put(kit::btn(lang.pick("Devolver los restos", "Put the leftovers back")).short(lang.pick("Devolver", "Put back")).ghost().enabled(!working).show(ui), Act::Undo);
             }
@@ -564,9 +564,9 @@ impl RaizApp {
                 _ => lang.pick("Se abre su propio desinstalador. Sigue sus pasos.", "Its own uninstaller opens. Follow its steps.").into(),
             };
             let last = if self.settings.permanent_delete {
-                lang.pick("Tú eliges qué se quita. Se borra para siempre.", "You choose what gets removed. It is deleted permanently.").to_string()
+                lang.pick("Tú eliges qué restos se quitan. Se borran para siempre.", "You choose which leftovers to remove. They are deleted permanently.").to_string()
             } else {
-                lang.fill("Tú eliges qué se quita. Se guarda {} por si acaso.", "You choose what gets removed. It is kept for {} just in case.", &[&lang.count(self.settings.quarantine_days as usize, ("día", "días"), ("day", "days"))])
+                lang.fill("Tú eliges qué restos se quitan, y se guardan {} por si acaso. El programa no: para volver a usarlo hay que instalarlo.", "You choose which leftovers to remove, and they are kept for {} just in case. The program is not: to use it again you have to install it.", &[&lang.count(self.settings.quarantine_days as usize, ("día", "días"), ("day", "days"))])
             };
             for (i, text) in [first, lang.pick("Raíz busca todo lo que haya dejado por el equipo.", "Raíz looks for everything it left around the computer.").into(), last].iter().enumerate() {
                 let w = ui.available_width();
@@ -728,7 +728,7 @@ impl RaizApp {
         kit::dim(ui, lang.pick("Su desinstalador se cerró antes de terminar, o le dijiste que no. Raíz no ha tocado nada.", "Its uninstaller closed before finishing, or you told it not to. Raíz has not touched anything."));
         if let Some(WizNote::UninstallFailed(e)) = &wz.note {
             ui.add_space(8.0);
-            kit::notice(ui, icons::WARNING_CIRCLE, p.danger, &i18n::reason(lang, e));
+            kit::notice(ui, icons::WARNING_CIRCLE, p.danger, &i18n::fail(lang, e));
         }
         if !wz.prog.is_store() {
             ui.add_space(12.0);
@@ -763,9 +763,11 @@ impl RaizApp {
             };
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
-                kit::figure(ui, lang.pick("Liberado ya", "Freed now"), &fmt_size(lang, freed), lang.pick("en tu disco", "on your disk"), p.accent);
+                if freed > 0 || kept == 0 {
+                    kit::figure(ui, lang.pick("Liberado ya", "Freed now"), &fmt_size(lang, freed), lang.pick("en tu disco", "on your disk"), p.accent);
+                }
                 if kept > 0 {
-                    let when = if rec.personal { lang.pick("tiene cosas tuyas: no se vacía solo", "has things of yours: never emptied on its own").to_string() } else { lang.fill("se libera a partir del {}", "freed from {} on", &[&i18n::fmt_day(lang, rec.created, self.settings.quarantine_days)]) };
+                    let when = if rec.personal { lang.pick("tiene cosas tuyas: se queda hasta que lo vacíes tú", "has things of yours: it stays until you empty it").to_string() } else { lang.fill("se borra al abrir Raíz, desde el {}", "deleted when you open Raíz, from {} on", &[&i18n::fmt_day(lang, rec.created, self.settings.quarantine_days)]) };
                     kit::figure(ui, lang.pick("Guardado por si acaso", "Kept just in case"), &fmt_size(lang, kept), &when, p.dim);
                 }
             });

@@ -42,17 +42,16 @@ impl CleanupState {
         self.cleaning.is_some() || self.removing
     }
 
-    /// (bytes que se pueden liberar, programas que ya no están y dejaron algo).
+    /// (bytes marcados para quitar, programas que ya no están y dejaron algo).
     pub fn found(&self) -> Option<(u64, usize)> {
         let (junk, orphans) = (self.junk.as_ref()?, self.orphans.as_ref()?);
-        let sure = || orphans.items.iter().filter(|i| i.confidence != Confidence::Low);
-        let owners: HashSet<&str> = sure().filter_map(|i| i.owner.as_deref()).collect();
-        let bytes = sure().filter(|i| i.personal.is_none()).map(|i| i.size).chain(junk.iter().filter(|g| g.selected && g.busy.is_none()).map(|g| g.bytes));
+        let owners: HashSet<&str> = orphans.items.iter().filter(|i| i.confidence != Confidence::Low).filter_map(|i| i.owner.as_deref()).collect();
+        let bytes = orphans.items.iter().filter(|i| i.selected).map(|i| i.size).chain(junk.iter().filter(|g| g.selected && g.busy.is_none()).map(|g| g.bytes));
         Some((worker::sum_bytes(bytes), owners.len()))
     }
 
     pub fn badge(&self, lang: Lang) -> Option<String> {
-        self.found().filter(|(b, n)| *b >= 1 << 20 || *n > 0).map(|(b, _)| fmt_size(lang, b))
+        self.found().filter(|(b, _)| *b >= 1 << 20).map(|(b, _)| fmt_size(lang, b))
     }
 
     fn picked(&self) -> impl Iterator<Item = &JunkGroup> {
@@ -80,7 +79,7 @@ impl CleanupState {
 /// Qué es cada cosa y qué pasa al quitarla.
 fn junk_hint(lang: Lang, k: JunkKind) -> &'static str {
     match k {
-        JunkKind::UserTemp => lang.pick("Lo que tus programas dejaron a medias hace más de un día.", "What your programs left half-done more than a day ago."),
+        JunkKind::UserTemp => lang.pick("Archivos de paso que nadie toca desde hace más de una semana.", "Temporary files nobody has touched for over a week."),
         JunkKind::WindowsTemp => lang.pick("Lo que Windows y los instaladores ya no usan.", "What Windows and installers no longer use."),
         JunkKind::TempDocuments => lang.pick("Pueden ser tuyos: mira qué hay. Si los quitas, se guardan por si acaso.", "They may be yours: have a look. If you remove them, they are kept just in case."),
         JunkKind::CrashReports => lang.pick("Copias de la memoria de cuando algo se cerró de golpe.", "Memory copies from when something crashed."),
@@ -148,9 +147,9 @@ impl RaizApp {
                 match res {
                     Ok(out) => {
                         self.cleanup.cleaned = Some(out);
-                        self.toast(ctx, ToastKind::Info, lang.fill("{} libres.", "{} freed.", &[&fmt_size(lang, out.freed)]));
+                        self.toast(ctx, ToastKind::Info, lang.fill("{} liberados.", "{} freed.", &[&fmt_size(lang, out.freed)]));
                     }
-                    Err(e) => self.toast(ctx, ToastKind::Error, i18n::reason(lang, &e)),
+                    Err(e) => self.toast(ctx, ToastKind::Error, i18n::fail(lang, &e)),
                 }
             }
         }
@@ -186,7 +185,7 @@ impl RaizApp {
                             self.home.settle();
                         }
                     }
-                    Err(e) => self.toast(ctx, ToastKind::Error, i18n::reason(lang, &e)),
+                    Err(e) => self.toast(ctx, ToastKind::Error, i18n::fail(lang, &e)),
                 }
             }
         }
@@ -248,19 +247,20 @@ impl RaizApp {
         section(ui, icons::BROOM, lang.pick("Archivos temporales y cachés", "Temporary files and caches"));
         if let Some((cancel, freed)) = &self.cleanup.cleaning {
             let stopping = cancel.load(Ordering::SeqCst);
-            working(ui, &lang.fill("Limpiando… {} libres", "Cleaning… {} freed", &[&fmt_size(lang, *freed)]));
+            working(ui, &lang.fill("Limpiando… {} liberados", "Cleaning… {} freed", &[&fmt_size(lang, *freed)]));
             if kit::btn(if stopping { lang.pick("Parando…", "Stopping…") } else { lang.pick("Parar", "Stop") }).enabled(!stopping).show(ui).clicked() {
                 cancel.store(true, Ordering::SeqCst);
             }
             return;
         }
         if let Some(out) = self.cleanup.cleaned {
-            let mut text = lang.fill("{} libres.", "{} freed.", &[&fmt_size(lang, out.freed)]);
+            let mut text = lang.fill("{} liberados.", "{} freed.", &[&fmt_size(lang, out.freed)]);
             if out.kept > 0 {
                 text += &lang.fill(" {} de documentos guardados por si acaso, en Historial.", " {} of documents kept just in case, in History.", &[&fmt_size(lang, out.kept)]);
             }
             if out.skipped > 0 {
-                text += &lang.count(out.skipped, (" archivo está en uso y se queda.", " archivos están en uso y se quedan."), (" file is in use and stays.", " files are in use and stay.")).replacen("  ", " ", 1);
+                text.push(' ');
+                text += &lang.count(out.skipped, ("archivo está en uso y se queda.", "archivos están en uso y se quedan."), ("file is in use and stays.", "files are in use and stay."));
             }
             kit::notice(ui, icons::CHECK_CIRCLE, p.accent, &text);
             ui.add_space(4.0);
