@@ -267,10 +267,22 @@ impl Engine {
     /// el tamaño de la carpeta): llamar en segundo plano. Las carpetas de los programas y lo
     /// que arranca con Windows se calculan una vez y se reutilizan unos segundos.
     pub fn stats(&self, prog: &Program, all: &[Program], procs: &[ProcessInfo], usage: &UsageIndex) -> ProgramStats {
+        ProgramStats { size_bytes: self.size(prog, all), ..self.activity(prog, all, procs, usage) }
+    }
+
+    /// Lo que ocupa en el disco o, si no se sabe dónde está, lo que declara su instalador.
+    /// Recorre sus carpetas enteras: es la parte que tarda.
+    pub fn size(&self, prog: &Program, all: &[Program]) -> Option<u64> {
         let dirs = self.program_dirs(prog, all);
         let hosts = self.hosts(prog, all);
-        let size = dirs.iter().filter(|d| self.p.fs.exists(d)).map(|d| self.p.fs.dir_size(d)).chain(hosts.iter().map(|h| self.own_size(h))).reduce(u64::saturating_add);
-        let mut stats = ProgramStats { size_bytes: size.or(prog.estimated_size), ..Default::default() };
+        dirs.iter().filter(|d| self.p.fs.exists(d)).map(|d| self.p.fs.dir_size(d)).chain(hosts.iter().map(|h| self.own_size(h))).reduce(u64::saturating_add).or(prog.estimated_size)
+    }
+
+    /// Cuándo se usó, si está abierto y si arranca con Windows. El tamaño es el que declara su instalador.
+    pub fn activity(&self, prog: &Program, all: &[Program], procs: &[ProcessInfo], usage: &UsageIndex) -> ProgramStats {
+        let dirs = self.program_dirs(prog, all);
+        let hosts = self.hosts(prog, all);
+        let mut stats = ProgramStats { size_bytes: prog.estimated_size, ..Default::default() };
         let norms: Vec<String> = dirs.iter().map(|d| winpath::norm(d)).collect();
         let is_mine = |n: &str| norms.iter().any(|d| winpath::within_norm(n, d)) || hosts.iter().any(|h| h.owns(n));
         for proc_ in procs {

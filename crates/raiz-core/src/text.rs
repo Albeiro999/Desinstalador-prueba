@@ -248,7 +248,11 @@ pub fn evidence_text(lang: Lang, e: &Evidence) -> String {
         TaskCommand { command } => lang.fill("Ejecuta un archivo suyo: {}", "It runs one of its files: {}", &[command]),
         ExactName { name } => lang.fill("Se llama exactamente igual: «{}»", "It has exactly the same name: “{}”", &[name]),
         VendorAndProduct { vendor, product } => lang.fill("Coinciden el fabricante y el programa: {}\\{}", "The maker and the program match: {}\\{}", &[vendor, product]),
-        CreatedWithInstall { delta_secs } => lang.fill("Se creó a la vez que el programa ({} s de diferencia).", "It was created together with the program ({} s apart).", &[&delta_secs.abs()]),
+        CreatedWithInstall { delta_secs } => {
+            let s = delta_secs.abs();
+            let apart = if s < 90 { format!("{s} s") } else { format!("{} min", (s + 30) / 60) };
+            lang.fill("Se creó a la vez que el programa ({} de diferencia).", "It was created together with the program ({} apart).", &[&apart])
+        }
         PartialName { name } => lang.fill("El nombre se parece («{}»), pero no hay más pruebas.", "The name looks similar (“{}”), but there is no other proof.", &[name]),
         EmptyAfterCleanup => lang.pick("Quedará vacía al quitar lo demás. Si le queda algo, no se toca.", "It will be empty once the rest is gone. If anything is left in it, it stays.").into(),
         MsiProductCode { code } => lang.fill("Lo apuntó Windows al instalarlo ({}).", "Windows wrote it when installing it ({}).", &[code]),
@@ -257,6 +261,7 @@ pub fn evidence_text(lang: Lang, e: &Evidence) -> String {
         StoreFamily { family } => lang.fill("Son los datos de la app de la Store ({}).", "It is the Store app's data ({}).", &[family]),
         FirewallRule { rule, app } => lang.fill("Es la regla «{}», para un archivo suyo: {}", "It is the rule “{}”, for one of its files: {}", &[rule, app]),
         UsageTrace { data } => lang.fill("Windows apuntó que se usó: {}", "Windows noted it was used: {}", &[data]),
+        ExeName { exe } => lang.fill("Lleva el nombre de un archivo suyo: {}", "It carries the name of one of its files: {}", &[exe]),
         MissingTarget { path } => lang.fill("Apunta a algo que ya no existe: {}", "It points to something that is gone: {}", &[path]),
         GhostProgram { name, exe } => lang.fill("Windows recuerda «{}» en {}, y ya no está.", "Windows remembers “{}” at {}, and it is gone.", &[name, exe]),
         Untouched { days } => lang.fill("Nada ha cambiado dentro desde hace {} días.", "Nothing inside has changed for {} days.", &[days]),

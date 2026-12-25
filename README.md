@@ -13,8 +13,8 @@ Gratis y de código abierto, para Windows 10 y 11.
 [Versión sin instalar](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-portable.zip) · [Todas las versiones](https://github.com/Albeiro999/Desinstalador-prueba/releases) · [Read this in English](README.en.md)
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/demo-oscuro.webp">
-  <img src="docs/img/demo-claro.webp" width="860" alt="Raíz desinstala un programa: busca sus restos, los enseña como raíces bajo tierra y arranca la planta entera.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/es/demo-dark.webp">
+  <img src="docs/img/es/demo-light.webp" width="860" alt="Raíz desinstala un programa: busca sus restos, los enseña como raíces bajo tierra y arranca la planta entera.">
 </picture>
 
 </div>
@@ -39,8 +39,8 @@ Marca los que quieras y Raíz los va quitando uno detrás de otro. Si uno se ata
 </td>
 </tr>
 <tr>
-<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/inicio-oscuro.webp"><img src="docs/img/inicio-claro.webp" alt="Pantalla de inicio con el jardín de programas"></picture></td>
-<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/programas-oscuro.webp"><img src="docs/img/programas-claro.webp" alt="Lista de programas con lo que ocupan y cuándo se usaron"></picture></td>
+<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/es/home-dark.webp"><img src="docs/img/es/home-light.webp" alt="Pantalla de inicio con el jardín de programas"></picture></td>
+<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/es/programs-dark.webp"><img src="docs/img/es/programs-light.webp" alt="Lista de programas con lo que ocupan y cuándo se usaron"></picture></td>
 </tr>
 <tr>
 <td>
@@ -57,16 +57,16 @@ Lo que se abre con Windows, con un interruptor para cada cosa. Lo que es mejor d
 </td>
 </tr>
 <tr>
-<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/limpieza-oscuro.webp"><img src="docs/img/limpieza-claro.webp" alt="Página de limpieza"></picture></td>
-<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/arranque-oscuro.webp"><img src="docs/img/arranque-claro.webp" alt="Página de arranque"></picture></td>
+<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/es/cleanup-dark.webp"><img src="docs/img/es/cleanup-light.webp" alt="Página de limpieza"></picture></td>
+<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/es/startup-dark.webp"><img src="docs/img/es/startup-light.webp" alt="Página de arranque"></picture></td>
 </tr>
 </table>
 
 Y además:
 
 - **Clic derecho → «Desinstalar con Raíz»** sobre cualquier programa o acceso directo. También puedes arrastrarlo a la ventana o señalar un programa que esté abierto.
-- **Programas rotos.** Si su desinstalador ya no funciona, Raíz lo quita sin él.
-- **Juegos de Steam, Epic, Ubisoft, EA, Battle.net y GOG.** Se lo pide a su lanzador y espera a que termine.
+- **Programas que se desinstalan mal.** Si su desinstalador ya no funciona, Raíz los quita sin él.
+- **Juegos de Steam, Epic o Ubisoft.** Se lo pide a su lanzador y espera a que termine.
 - **Apps de la Microsoft Store.**
 - **Historial** con todo lo que quitaste y el espacio que ganaste.
 - En español y en inglés, con tema claro y oscuro, letra más grande y teclado o lector de pantalla.
@@ -74,7 +74,7 @@ Y además:
 ## Por qué puedes fiarte
 
 - **Pruebas, no parecidos.** Cada cosa que encuentra trae escrito por qué es de ese programa. Solo se marca sola la que está demostrada.
-- **Se puede deshacer.** Lo que quita se guarda 7 días (o los que elijas) y lo devuelves con un botón. Solo los archivos temporales se borran para siempre, y te avisa antes.
+- **Se puede deshacer.** Lo que quita se guarda 7 días (o los que elijas) y lo devuelves con un botón, aunque se vaya la luz a mitad de camino. Solo los archivos temporales se borran para siempre, y te avisa antes.
 - **Lo tuyo no se toca.** Partidas guardadas, marcadores, contraseñas y documentos se enseñan aparte y nunca se marcan solos.
 - **Ni Windows ni otros programas.** Lo que usa otro programa se queda, y te dice cuál es.
 - **Sin anuncios, sin cuentas y sin espiarte.** Raíz solo se conecta para preguntar a GitHub si hay una versión nueva, y lo puedes apagar.
@@ -84,7 +84,7 @@ Y además:
 
 1. Descarga **[Raiz-instalador.exe](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-instalador.exe)** y ábrelo.
 2. Si Windows dice que «protegió su PC», pulsa **Más información** y luego **Ejecutar de todas formas**.
-3. Pulsa **Instalar**.
+3. Pulsa **Siguiente** y después **Instalar**.
 
 > **¿Por qué avisa Windows?** Porque Raíz es nueva y no lleva una firma de pago. No significa que haya encontrado nada malo. Si quieres comprobar que el archivo es el original, mira [cómo verificarlo](#comprobar-la-descarga).
 
@@ -94,13 +94,15 @@ Y además:
 
 **¿Libera memoria?** Sitio en el disco, sí. Memoria RAM, solo si el programa estaba abierto o arrancaba con Windows: al quitarlo, o al apagarlo en **Arranque**, deja de gastarla.
 
-**¿Cuándo se libera el espacio?** Lo que borra el desinstalador del programa, al momento. Los restos que guarda Raíz por si acaso, a los 7 días, o en cuanto pulses **Liberar**.
+**¿Cuándo se libera el espacio?** Lo que borra el desinstalador del programa, al momento. Los restos que guarda Raíz por si acaso, cuando la abras pasados 7 días. O antes, si los vacías en **Historial**.
 
-**¿Puedo recuperar un programa que quité?** Sus restos y ajustes, sí. El programa en sí hay que instalarlo otra vez.
+**¿Puedo recuperar un programa que quité?** Sus ajustes y sus archivos, sí, desde **Historial**. El programa en sí hay que instalarlo otra vez.
 
 **¿Por qué pide permisos de administrador?** Porque muchos programas se instalan para todo el equipo, y Windows no deja quitar esas cosas sin ese permiso.
 
 **No encuentro «Desinstalar con Raíz» en el botón derecho.** En Windows 11 está dentro de **Mostrar más opciones**. Se activa y se quita en **Ajustes**.
+
+**¿Cómo quito Raíz?** Como cualquier programa, desde la **Configuración** de Windows. No deja nada: si aún guarda cosas por si acaso, te pregunta si las borra o las deja. Si usas la versión sin instalar, lo explica su `LEEME.txt`.
 
 **Algo ha fallado.** Cuéntalo en [Issues](https://github.com/Albeiro999/Desinstalador-prueba/issues) y adjunta el archivo de registro (**Ajustes → Archivo de registro**).
 

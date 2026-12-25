@@ -144,6 +144,13 @@ fn expiry(lang: Lang, r: &Record, days: u32) -> (String, bool) {
     if r.personal {
         return (lang.pick("Tiene cosas tuyas: se queda hasta que la vacíes tú.", "It has things of yours: it stays until you empty it.").into(), false);
     }
+    // Lo que se empezó a devolver y no se acabó no se vacía solo (`quarantine::older_than`).
+    if !r.restored && r.items.iter().any(|i| matches!(i.status, ItemStatus::Restored | ItemStatus::RestoreFailed(_))) {
+        return (lang.pick("No se pudo devolver del todo: no se vacía sola.", "Not everything could be put back: never emptied on its own.").into(), true);
+    }
+    if r.other_account {
+        return (lang.pick("Es de otra cuenta de este equipo: se borra al abrir Raíz desde ella.", "It belongs to another account on this PC: deleted when Raíz is opened from there.").into(), false);
+    }
     match r.expiry_notice {
         Some(t) => (lang.fill("Caducada: se borra al abrir Raíz, desde el {}.", "Expired: deleted when you open Raíz, from {} on.", &[&fmt_day(lang, t, 1)]), true),
         None => (lang.fill("Se borra al abrir Raíz, desde el {}.", "Deleted when you open Raíz, from {} on.", &[&fmt_day(lang, r.created, days)]), false),
@@ -458,8 +465,11 @@ mod tests {
             let (text, hurry) = expiry(lang, &r, 7);
             assert!(text.contains(&fmt_day(lang, r.created, 7)) && !hurry);
             assert!(expiry(lang, &Record { expiry_notice: Some(Utc::now()), ..r.clone() }, 7).1);
+            let half = raiz_core::quarantine::RecordItem { kind: raiz_core::model::LeftoverKind::File, location: String::new(), size: 0, status: ItemStatus::RestoreFailed(String::new()) };
+            assert!(!expiry(lang, &Record { items: vec![half], ..r.clone() }, 7).0.contains(&fmt_day(lang, r.created, 7)));
             assert!(!expiry(lang, &Record { personal: true, expiry_notice: Some(Utc::now()), ..r.clone() }, 7).1);
             assert!(expiry(lang, &Record { damaged: true, personal: true, ..r.clone() }, 7).1);
+            assert!(!expiry(lang, &Record { other_account: true, expiry_notice: Some(Utc::now()), ..r.clone() }, 7).1);
         }
         assert_eq!(capital("marzo de 2025"), "Marzo de 2025");
         assert_eq!(capital(""), "");

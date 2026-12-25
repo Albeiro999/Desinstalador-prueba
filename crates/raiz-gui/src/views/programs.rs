@@ -393,7 +393,7 @@ impl RaizApp {
                 (false, _) => kit::waiting(ui, lang.pick("Mirando qué hay instalado…", "Looking at what is installed…")),
                 (_, false) => kit::empty(ui, "lupa", lang.pick("Nada con ese nombre", "Nothing with that name"), lang.pick("Prueba con otra palabra, o arrastra aquí el acceso directo del programa.", "Try another word, or drag the program's shortcut here.")),
                 (_, true) if st.filter == Filter::Idle => {
-                    let text = if self.inv.measuring { lang.pick("Aún se está mirando cuándo se abrió cada uno.", "Still checking when each one was opened.") } else { lang.pick("Windows no recuerda ninguno que lleve meses sin abrirse.", "Windows does not remember any that has not been opened for months.") };
+                    let text = if !self.inv.usage_known() { lang.pick("Aún se está mirando cuándo se abrió cada uno.", "Still checking when each one was opened.") } else { lang.pick("Windows no recuerda ninguno que lleve meses sin abrirse.", "Windows does not remember any that has not been opened for months.") };
                     kit::empty(ui, "hoja", lang.pick("Nada olvidado", "Nothing forgotten"), text)
                 }
                 _ => kit::empty(ui, "vacio", lang.pick("Aquí no hay nada", "Nothing here"), lang.pick("Prueba con otro filtro.", "Try another filter.")),
@@ -586,13 +586,13 @@ impl RaizApp {
         match self.inv.size(q) {
             Some(b) => {
                 // Mientras no se mide es lo que dice su instalador: se ve más tenue.
-                let sure = self.inv.stats.contains_key(&q.id);
+                let sure = self.inv.sized.contains(&q.id);
                 painter.text(pos2(cols.size, y - 6.0), Align2::LEFT_CENTER, fmt_size(lang, b), theme::strong(13.5), if sure { p.text } else { p.faint });
                 let frac = (b as f32 / biggest as f32).sqrt();
                 kit::bar(&painter, Rect::from_min_size(pos2(cols.size, y + 9.0), vec2(84.0, 4.0)), frac, p.border.gamma_multiply(0.7), if self.inv.idle(q) { p.warn } else { p.accent });
             }
             None => {
-                painter.text(pos2(cols.size, y), Align2::LEFT_CENTER, if self.inv.stats.contains_key(&q.id) { "—" } else { "…" }, theme::body(13.5), p.faint);
+                painter.text(pos2(cols.size, y), Align2::LEFT_CENTER, if self.inv.sized.contains(&q.id) { "—" } else { "…" }, theme::body(13.5), p.faint);
             }
         }
         if let Some(cx) = cols.used {

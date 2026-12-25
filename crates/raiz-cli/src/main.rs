@@ -972,8 +972,9 @@ fn cmd_history(cx: &Ctx, json: bool) -> Result<()> {
         if e.fate == Fate::Restored {
             parts.push(text::fate_label(l, Fate::Restored).into());
         }
-        let what = if e.name.is_empty() { text::event_label(l, e.kind) } else { &e.name };
-        say!(cx, "{} {} {}  {}", pad(&text::fmt_ago(l, e.when), 16), pad(&truncate(what, 34), 34), pad(&truncate(text::event_label(l, e.kind), 36), 36), if parts.is_empty() { "-".into() } else { parts.join(", ") });
+        // Los archivos temporales no tienen nombre propio: basta con decirlo una vez.
+        let (what, how) = if e.name.is_empty() { (text::event_label(l, e.kind), "") } else { (e.name.as_str(), text::event_label(l, e.kind)) };
+        say!(cx, "{} {} {}  {}", pad(&text::fmt_ago(l, e.when), 16), pad(&truncate(what, 34), 34), pad(&truncate(how, 36), 36), if parts.is_empty() { "-".into() } else { parts.join(", ") });
     }
     let freed = events.iter().fold(0u64, |t, e| t.saturating_add(e.freed()));
     let kept = events.iter().filter(|e| e.fate == Fate::Kept).fold(0u64, |t, e| t.saturating_add(e.leftover_bytes));

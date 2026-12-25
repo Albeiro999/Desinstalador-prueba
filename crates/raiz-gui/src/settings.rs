@@ -66,6 +66,9 @@ pub struct Settings {
     /// Preguntar una vez al día si hay una versión nueva.
     pub check_updates: bool,
     pub last_update_check: Option<DateTime<Utc>>,
+    /// El archivo está pero no se entiende cuántos días hay que guardar lo que se quita.
+    #[serde(skip)]
+    pub days_unknown: bool,
 }
 
 impl Default for Settings {
@@ -82,6 +85,7 @@ impl Default for Settings {
             show_components: false,
             check_updates: true,
             last_update_check: None,
+            days_unknown: false,
         }
     }
 }
@@ -109,13 +113,32 @@ impl Settings {
     /// Lee ajustes de `path`: ausente, ilegible, corrupto o enorme → valores por defecto.
     pub fn load_from(path: Option<PathBuf>) -> Self {
         const MAX_BYTES: u64 = 1 << 20;
-        let mut s: Settings = path
-            .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() <= MAX_BYTES))
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok())
-            .unwrap_or_default();
+        let Some(path) = path.filter(|p| p.exists()) else { return Self::default() };
+        let text = std::fs::metadata(&path).is_ok_and(|m| m.len() <= MAX_BYTES).then(|| std::fs::read_to_string(&path).ok()).flatten();
+        let mut s = text.and_then(|t| Self::parse(&t)).unwrap_or(Self { days_unknown: true, ..Self::default() });
         s.quarantine_days = s.quarantine_days.clamp(1, 90);
         s
+    }
+
+    /// Cada ajuste por su cuenta: uno que no se entienda (de una versión más nueva, o cambiado a
+    /// mano) no se lleva a los demás.
+    fn parse(text: &str) -> Option<Self> {
+        let read: serde_json::Map<String, serde_json::Value> = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
+        let mut good = serde_json::Map::new();
+        let mut days_unknown = false;
+        for (name, value) in read {
+            good.insert(name.clone(), value);
+            if serde_json::from_value::<Self>(good.clone().into()).is_err() {
+                good.remove(&name);
+                days_unknown |= name == "quarantine_days";
+            }
+        }
+        serde_json::from_value(good.into()).ok().map(|s| Self { days_unknown, ..s })
+    }
+
+    /// Los días que se guarda lo que se quita antes de borrarlo solo: si no se sabe, los que más.
+    pub fn expiry_days(&self) -> u32 {
+        if self.days_unknown { 90 } else { self.quarantine_days }
     }
 
     pub fn load() -> Self {
@@ -164,12 +187,18 @@ mod tests {
         let d = tmp("corrupt");
         std::fs::create_dir_all(&d).unwrap();
         let f = d.join("settings.json");
-        for bad in [&b"{"[..], b"", b"\xff\xfe\x00garbage", b"[1,2]", b"{\"theme\":\"neon\"}", b"null"] {
+        // Sin saber cuántos días se querían, no se vacía nada antes de los que más se pueden pedir.
+        let unknown = Settings { days_unknown: true, ..Settings::default() };
+        assert!(unknown.expiry_days() == 90 && Settings::default().expiry_days() == 7);
+        for bad in [&b"{"[..], b"", b"\xff\xfe\x00garbage", b"[1,2]", b"null", b"{\"quarantine_days\":\"mucho\"}"] {
             std::fs::write(&f, bad).unwrap();
-            assert_eq!(Settings::load_from(Some(f.clone())), Settings::default());
+            assert_eq!(Settings::load_from(Some(f.clone())), unknown);
         }
         // Un directorio donde se espera el archivo tampoco debe fallar.
-        assert_eq!(Settings::load_from(Some(d.clone())), Settings::default());
+        assert_eq!(Settings::load_from(Some(d.clone())), unknown);
+        // Un ajuste que no se entiende no se lleva a los demás.
+        std::fs::write(&f, r#"{"theme":"neon","quarantine_days":30,"language":"en","de_otra_version":[1]}"#).unwrap();
+        assert_eq!(Settings::load_from(Some(f.clone())), Settings { quarantine_days: 30, language: LangPref::En, ..Settings::default() });
         std::fs::write(&f, r#"{"quarantine_days": 0}"#).unwrap();
         assert_eq!(Settings::load_from(Some(f.clone())).quarantine_days, 1);
         std::fs::write(&f, r#"{"quarantine_days": 4000000000}"#).unwrap();

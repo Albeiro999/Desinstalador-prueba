@@ -327,8 +327,9 @@ impl RaizApp {
 
     fn findings(&self, lang: Lang) -> [Finding; 3] {
         let looking = lang.pick("Mirando…", "Looking…");
-        let ready = self.inv.loaded && !self.inv.measuring;
         let idle: Vec<&Program> = self.inv.real().filter(|p| self.inv.idle(p)).collect();
+        // Con saber cuándo se abrió cada uno y lo que ocupan los olvidados, basta.
+        let ready = self.inv.usage_known() && idle.iter().all(|p| self.inv.sized.contains(&p.id));
         let unused = if !ready {
             (looking.to_string(), lang.pick("Cuándo se abrió cada programa", "When each program was opened").to_string())
         } else if idle.is_empty() {

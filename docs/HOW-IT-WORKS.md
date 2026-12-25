@@ -1,78 +1,108 @@
-# Cómo funciona Raíz
+# How Raíz works
 
-Principio: **pruebas, no parecidos**. Un resto solo se marca por defecto si hay una prueba directa o un nombre exacto y distintivo.
+[Leer en español](COMO-FUNCIONA.md)
 
-## Anclas
+Raíz removes a program and whatever it scattered around your PC. To avoid taking anything it shouldn't, it follows one rule: **proof, not resemblance**. Everything it finds comes with the reason it believes it belongs to that program, and only what is proven gets ticked on its own.
 
-Son los puntos de partida desde los que se busca:
+*Raíz* is Spanish for *root*.
 
-- La entrada del programa en «Agregar o quitar programas» (desinstalación).
-- La carpeta de instalación.
-- El registro de Windows Installer (código de producto MSI).
-- La familia de paquete en Microsoft Store.
-- El nombre del programa y el fabricante.
+## What happens when you remove a program
 
-## Tipos de evidencia
+1. **It takes notes.** Before touching anything, it writes down the program's folder, its `.exe` files, when it was installed and whether it starts with Windows. Once the program is gone there would be no way to know.
+2. **It runs the program's own uninstaller**, which knows the program best. Raíz waits for it to really finish: it follows the helpers it launches, and doesn't hang waiting for a browser or a game launcher it leaves open.
+3. **It looks for leftovers** in the places listed below.
+4. **It shows them to you.** A summary with a few groups; open one and every path has its own “Why?”.
+5. **It removes them and keeps them.** Everything moves to a folder of Raíz's, and one button puts it back.
 
-| Evidencia | Significado |
+If the uninstaller is missing or broken, **Remove without its uninstaller** does the same minus step two.
+
+## Where it looks
+
+| Place | What it finds |
 |---|---|
-| UninstallEntry | Es la entrada de desinstalación del programa |
-| IsInstallDir / InsideInstallDir | Es la carpeta de instalación, o está dentro |
-| ReferencesInstallDir | Un valor del registro o un comando apunta a la carpeta |
-| ShortcutTarget | Un acceso directo apunta al programa |
-| ServiceBinary | El ejecutable del servicio está en la carpeta del programa |
-| TaskCommand | La tarea programada ejecuta un archivo del programa |
-| ExactName | El nombre coincide exactamente |
-| VendorAndProduct | Carpeta o clave del fabricante más nombre del producto |
-| CreatedWithInstall | Creado a la vez que la carpeta del programa (ventana de 10 minutos) |
-| PartialName | El nombre se parece, sin más pruebas |
-| EmptyAfterCleanup | Quedará vacía al quitar el resto |
-| MsiProductCode | Registro de Windows Installer del producto |
-| ProgIdOfProgram / ClsidOfProgram | Tipo de archivo (ProgID) o componente COM (CLSID) del programa |
-| StoreFamily | Datos de la app de Microsoft Store |
-| UsageTrace | Rastro de uso de Windows (MuiCache, compatibilidad) que nombra al programa |
+| Program Files, AppData, ProgramData, Documents and `.something` folders | Folders of the program or its maker |
+| Start menu and desktop | Shortcuts that open it |
+| Registry | Its settings, its entry in the list of programs, `App Paths` and what Windows Installer stored about it |
+| File types and right-click menu | Associated extensions, menu items and COM components |
+| Startup | Startup entries, services and scheduled tasks |
+| Network | Firewall rules for its files |
+| PATH variable | Its folders |
+| Browsers | Connectors it installed for Chrome, Edge or Firefox |
+| What Windows notes down elsewhere | Tray icons, camera and microphone permissions, graphics preferences, game bar, crash reports, Event Viewer sources, “Open with” and usage traces |
 
-## Reglas de confianza
+## What counts as proof
 
-- **Alta:** hay una prueba directa (dentro de la carpeta, referencia a ella, acceso directo, servicio o tarea que ejecutan archivos del programa...) o un nombre exacto y distintivo. Se marca por defecto.
-- **Media:** indicios que no bastan solos: carpeta creada a la vez que la instalación (±10 minutos), nombre exacto pero corto o que es solo la primera palabra (`vlc` de «VLC media player»), carpeta de un fabricante cuyo nombre es la marca (`Zoom`), acceso directo roto con el nombre del programa, o lo que arranca desde una carpeta de confianza media (hereda su confianza). No se marca por defecto; la CLI la incluye con `--medium`.
-- **Baja:** solo un parecido parcial de nombre (el nombre contiene o está contenido en el del programa). No se marca por defecto.
-- **Documentos** nunca pasa de media: ahí viven archivos del usuario.
-- **Carpeta de instalación fuera de lo normal** (por ejemplo `D:\Cosas\Programa`, fuera de Program Files, AppData o ProgramData) y sin el nombre del programa: media, no alta.
+| On screen | When | Ticked on its own? |
+|---|---|---|
+| **Belongs to it** | It is in the program's folder, points to it, runs one of its files, Windows wrote it during setup, or it has exactly the program's name | Yes |
+| **Looks like it** | The name is short or common, only the first word matches, or it was created together with the program | No |
+| **Not sure** | The name is similar and there is nothing else | No |
 
-## Lo que nunca se toca
+The same name isn't always enough. `Google\Chrome` doesn't belong to “Chrome Remote Desktop”, the Blender 3.6 folder isn't Blender 4.1's, and “Foo Beta”'s isn't “Foo”'s.
 
-- Windows, Program Files y las demás carpetas del sistema, enteras o por dentro cuando son de Windows.
-- Rutas con trucos: `..`, puntos o espacios al final (`C:\Windows.`) y nombres cortos (`PROGRA~1`) se traducen antes de comprobarlas; si un nombre corto no se puede traducir, la ruta se trata como protegida.
-- Los perfiles de usuario y todo lo que cuelga directamente de ellos (Documentos, Escritorio, Descargas, OneDrive, proyectos), de cualquier usuario. Una carpeta de instalación dentro de un perfil solo vale en `AppData` o en una carpeta `.algo`.
-- Una carpeta que contiene la de otro programa instalado, o una subcarpeta con el nombre exacto de otro programa instalado.
-- Al mover a la cuarentena: si la carpeta no se puede renombrar y dentro hay enlaces o archivos de la nube, no se mueve (no habría copia completa). Si la copia del registro no se puede leer entera, la clave no se borra.
-- Al restaurar: nunca se pisan valores, servicios o tareas que se hayan vuelto a crear después.
+## What it never touches
 
-## Qué se busca
+- **Windows**, its folders and its keys.
+- **What another installed program uses.** It stays, and Raíz tells you which program needs it.
+- **Shared folders**, such as audio plug-in folders, or a maker's folder with more programs inside.
+- **Your user folder** and what hangs from it: Documents, Downloads, OneDrive or your projects.
+- **What is yours.** Saved games, bookmarks, passwords, mail, messages, wallets and documents get their own section, unticked. If you choose to remove them, they are kept until you delete them yourself.
+- **What it can't read.** A denied permission, a missing drive or an odd path mean “unknown”, and the unknown is never offered.
 
-Archivos y carpetas, accesos directos (menú Inicio, escritorio), registro, asociaciones de archivos, COM y extensiones de menú contextual, servicios, tareas programadas, entradas del PATH y programas de inicio.
+The rules are checked while searching and again right before removing.
 
-## Motivos de exclusión
+## How undo works
 
-Lo excluido no se toca y se muestra con su motivo:
-
-- **Protegido:** carpeta o clave de Windows o del sistema (raíces, Windows, carpetas de sistema en Program Files, carpetas `Microsoft` de datos, claves de nivel alto del registro, paquetes de Microsoft Store, la propia cuarentena y los ajustes de Raíz).
-- **Compartido con otro programa:** otro programa instalado lo usa.
-- **DLL compartida:** archivo registrado en SharedDLLs por varios programas.
-
-Las reglas se aplican al buscar y otra vez justo antes de quitar.
-
-## Cuarentena
-
-Cada operación crea una carpeta propia:
+Whatever is removed goes to `C:\ProgramData\Raiz\quarantine\<code>`:
 
 ```text
-ProgramData\Raiz\quarantine\<id>\
-    manifest.json   registro de lo quitado y su estado
-    files\          archivos y carpetas movidos
-    reg\            claves y valores del registro exportados
-    tasks\          definiciones de tareas programadas
+manifest.json   what was removed, from where, and its state
+files\          files and folders
+reg\            registry keys and services
+tasks\          scheduled tasks
 ```
 
-`manifest.json` guarda el programa, la fecha, los elementos, su tamaño y estado, lo que permite restaurar. Se puede restaurar (`quarantine restore`), borrar (`delete`) o vaciar (`purge`); se vacía sola a los 7 días por defecto. El espacio en disco solo se libera al vaciar.
+Only Windows and the PC's administrators can open that folder.
+
+- Every step is written down **before** it is taken. If the power goes out halfway, what is missing can still be put back.
+- Putting things back never overwrites anything newer. If you reinstalled the program and it has new settings, those stay, and the old ones remain kept.
+- After 7 days, or as many as you choose, Raíz tells you and deletes it the next time you open it, with a day's grace. What another account on the PC kept waits until Raíz is opened from that account.
+- Space is freed when what was kept is deleted. Until then Raíz counts it separately.
+
+Two things can't be undone: temporary files from **Clean-up**, and anything you remove with permanent deletion turned on in **Settings**. Both warn you first.
+
+## The other pages
+
+**Leftovers from programs that are gone.** Shortcuts, startup entries, tasks, services and entries in the list of programs that point to something that no longer exists. Also folders of programs Windows remembers opening and that are gone; those are never ticked on their own.
+
+**Temporary files.** A closed list of places. In temporary folders, only what hasn't changed in 7 days, isn't in use and isn't named by anything that still has to run. If a document turns up, it is set apart and left unticked.
+
+**Startup.** It uses the same switches as Task Manager, so turning something off here shows there too, and you can turn it back on.
+
+**Last used.** It comes from what Windows notes when you open a program. If Windows doesn't know, Raíz says “No data” and doesn't count it as forgotten.
+
+## Permissions
+
+Raíz asks for administrator rights because many programs are installed for the whole PC. In return, it guards against being tricked by another program: before moving or deleting, it checks that a folder is what it claims to be and holds it so nobody can swap it, and it doesn't trust links that weren't created by an administrator. Uninstallers that belong to a single user run with that user's rights.
+
+It goes online for one thing only: asking GitHub whether there is a new version, once a day. It sends nothing about your PC, and you can turn it off in **Settings**.
+
+## What Raíz leaves on your PC
+
+| Where | What |
+|---|---|
+| `%APPDATA%\Raiz` | Your settings |
+| `%LOCALAPPDATA%\Raiz` | The log file, to find out what happened if something fails |
+| `C:\ProgramData\Raiz` | What is kept just in case, and the history |
+
+Its uninstaller takes it all away. If something is still kept just in case, it asks first.
+
+## What it doesn't do
+
+It doesn't remove drivers or Windows components, doesn't “clean the registry” in general, and doesn't promise to speed up your PC. Those things break more than they fix.
+
+## How it is tested
+
+The engine works against a description of Windows (registry, files and services) that is swapped for a simulated Windows in tests. That covers the hard cases: programs sharing a folder, power cuts at every step, full disks, or files held open by another program.
+
+On top of that, with every change GitHub opens Raíz on a real Windows, installs well-known programs, removes them, and checks what is left and that whatever is put back is identical. The full rules are in the [1.0 design document](dev/diseno-1.0.md) (in Spanish).
