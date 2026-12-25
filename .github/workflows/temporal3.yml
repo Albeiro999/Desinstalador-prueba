@@ -1,0 +1,35 @@
+name: Raíz usada con el ratón (temporal)
+on:
+  push:
+    paths: ['.github/ejecucion.txt', '.github/scripts/ventana_usar.py', '.github/workflows/temporal3.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  usar:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - shell: pwsh
+        run: |
+          foreach ($p in "notepadplusplus.install --version 8.7.1", "winscp.install --version 6.3.5", "putty.install --version 0.81.0", "7zip.install --version 24.8.0") {
+            foreach ($i in 1..3) { Invoke-Expression "choco install $p -y --no-progress --force" | Select-Object -Last 3; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep 10 }
+          }
+          exit 0
+      - shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download (Get-Content .github/ejecucion.txt).Trim() -R $env:GITHUB_REPOSITORY -n raiz-windows-x64 -D nueva
+          python -m pip install -q uiautomation pywin32 pillow
+          $env:PYTHONUTF8 = 1
+          python -u .github/scripts/ventana_usar.py (Resolve-Path nueva\raiz.exe) capturas
+      - if: always()
+        shell: pwsh
+        run: Get-Content "$env:LOCALAPPDATA\Raiz\raiz.log" -ErrorAction SilentlyContinue | Select-Object -Last 60
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: ventana-usar
+          path: capturas/

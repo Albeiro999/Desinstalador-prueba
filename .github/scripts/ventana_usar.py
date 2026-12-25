@@ -1,0 +1,242 @@
+"""Raíz usada como la usaría una persona, en un Windows de verdad: busca, desinstala uno con la ventana de su
+desinstalador, otro sin preguntas, dos a la vez, y devuelve lo guardado."""
+import json, os, subprocess, sys, threading, time, winreg
+
+import uiautomation as auto
+import win32api, win32con, win32gui, win32process
+from PIL import ImageGrab
+
+EXE, OUT = sys.argv[1], sys.argv[2]
+os.makedirs(OUT, exist_ok=True)
+MAL = []
+T0 = time.time()
+
+
+def di(*a):
+    print(f"[{time.time() - T0:5.0f} s]", *a, flush=True)
+
+
+def comprueba(que, bien):
+    di("OK   " if bien else "::error::", que)
+    if not bien:
+        MAL.append(que)
+
+
+modes, i = set(), 0
+while True:
+    try:
+        m = win32api.EnumDisplaySettings(None, i)
+    except Exception:
+        break
+    modes.add((m.PelsWidth, m.PelsHeight))
+    i += 1
+best = max((m for m in modes if m[0] <= 1920 and m[1] <= 1200), default=None)
+if best:
+    m = win32api.EnumDisplaySettings(None, win32con.ENUM_CURRENT_SETTINGS)
+    m.PelsWidth, m.PelsHeight = best
+    m.Fields = win32con.DM_PELSWIDTH | win32con.DM_PELSHEIGHT
+    win32api.ChangeDisplaySettings(m, 0)
+W, H = win32api.GetSystemMetrics(0), win32api.GetSystemMetrics(1)
+di("pantalla", W, H)
+
+
+def abrir(tema, idioma):
+    d = os.environ["APPDATA"] + r"\Raiz"
+    os.makedirs(d, exist_ok=True)
+    json.dump({"theme": tema, "language": idioma, "check_updates": False}, open(d + r"\settings.json", "w"))
+    p = subprocess.Popen([EXE])
+    for _ in range(80):
+        found = []
+        win32gui.EnumWindows(lambda h, _: found.append(h) if win32gui.IsWindowVisible(h) and win32process.GetWindowThreadProcessId(h)[1] == p.pid and win32gui.GetWindowText(h) == "Raíz" else None, None)
+        if found:
+            break
+        time.sleep(0.25)
+    else:
+        raise SystemExit("no se abre la ventana")
+    win32gui.MoveWindow(found[0], 8, 8, min(1240, W - 16), min(840, H - 60), True)
+    return p, found[0]
+
+
+def foto(nombre):
+    ImageGrab.grab((0, 0, W, H)).save(f"{OUT}/{nombre}.png")
+
+
+def nodos():
+    out = []
+    for c, _ in auto.WalkControl(auto.ControlFromHandle(h), includeTop=True, maxDepth=20):
+        try:
+            out.append((c.Name or "", c.ControlTypeName, c.BoundingRectangle, c.IsEnabled))
+        except Exception:
+            pass
+        if len(out) > 500:
+            break
+    return out
+
+
+def busca(*que, tipo=None, exacto=False):
+    for nombre, t, r, on in nodos():
+        if (tipo is None or t == tipo) and r.width() > 0 and on and any(nombre == q if exacto else nombre.startswith(q) for q in que):
+            return nombre, r
+    return None
+
+
+def espera(*que, seg=60, tipo=None, exacto=False):
+    fin = time.time() + seg
+    while time.time() < fin:
+        x = busca(*que, tipo=tipo, exacto=exacto)
+        if x:
+            return x
+        time.sleep(0.7)
+    di("no aparece", que, "| se ve:", [n for n, *_ in nodos() if n][:40])
+    foto("falta-" + "".join(c for c in que[0] if c.isalnum())[:20])
+    return None
+
+
+def pulsa(*que, seg=30, tipo=None, exacto=False):
+    x = espera(*que, seg=seg, tipo=tipo, exacto=exacto)
+    if not x:
+        comprueba(f"está «{que[0]}»", False)
+        return False
+    r = x[1]
+    auto.Click((r.left + r.right) // 2, (r.top + r.bottom) // 2, waitTime=0.3)
+    di("pulsado", x[0][:70])
+    return True
+
+
+def escribe(texto):
+    pulsa("Buscar", tipo="EditControl")
+    auto.SendKeys("{Ctrl}a{Delete}", waitTime=0.1)
+    auto.SendKeys(texto, interval=0.03, waitTime=0.6)
+
+
+def en_lista(patron):
+    for raiz, vista in ((winreg.HKEY_LOCAL_MACHINE, winreg.KEY_WOW64_64KEY), (winreg.HKEY_LOCAL_MACHINE, winreg.KEY_WOW64_32KEY)):
+        with winreg.OpenKey(raiz, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", 0, winreg.KEY_READ | vista) as k:
+            for i in range(winreg.QueryInfoKey(k)[0]):
+                try:
+                    with winreg.OpenKey(k, winreg.EnumKey(k, i)) as s:
+                        n = winreg.QueryValueEx(s, "DisplayName")[0]
+                        if n.startswith(patron):
+                            return n
+                except OSError:
+                    pass
+    return None
+
+
+def contesta(palabra, para):
+    """Contesta que sí a las ventanas del desinstalador del programa, como haría quien está delante."""
+    vistas = set()
+    while not para.is_set():
+        def una(v, _):
+            if win32gui.IsWindowVisible(v) and win32gui.GetClassName(v) == "#32770" and palabra.lower() in win32gui.GetWindowText(v).lower():
+                for boton in (6, 1):  # Sí, Aceptar
+                    b = win32gui.GetDlgItem(v, boton) if boton else 0
+                    if b and win32gui.IsWindowVisible(b):
+                        if v not in vistas:
+                            vistas.add(v)
+                            di("ventana del desinstalador:", win32gui.GetWindowText(v))
+                            foto(f"ventana-{palabra}-{len(vistas)}")
+                        win32gui.PostMessage(v, win32con.WM_COMMAND, boton, b)
+                        return
+        try:
+            win32gui.EnumWindows(una, None)
+        except Exception:
+            pass
+        time.sleep(1.5)
+
+
+PF, PF86 = os.environ["ProgramFiles"], os.environ["ProgramFiles(x86)"]
+for n in ("Notepad++", "WinSCP", "PuTTY", "7-Zip"):
+    di("instalado:", en_lista(n))
+    d = os.environ["LOCALAPPDATA"] + "\\" + n
+    os.makedirs(d + r"\cache", exist_ok=True)
+    open(d + r"\cache\datos.bin", "w").write("x" * 3_000_000)
+
+p, h = abrir("light", "es")
+time.sleep(8)
+foto("01-inicio")
+pulsa("Programas", exacto=True) or pulsa("Programas")
+
+di("=== Notepad++, sin preguntas")
+escribe("Notepad")
+time.sleep(1)
+foto("02-buscar")
+pulsa("Desinstalar Notepad++", tipo="ButtonControl") if busca("Desinstalar Notepad++", tipo="ButtonControl") else (pulsa("Notepad++"), pulsa("Desinstalar Notepad++", tipo="ButtonControl"))
+espera("Sin preguntas", seg=60)
+foto("03-asistente")
+pulsa("Sin preguntas")
+pulsa("Desinstalar", exacto=True)
+time.sleep(1.5)
+foto("04-desinstalando")
+x = espera("Quitar ", "Terminar sin quitar nada", "Volver a intentarlo", seg=240, tipo="ButtonControl")
+foto("05-restos")
+di("restos:", x and x[0])
+comprueba("Notepad++ ya no está en la lista de Windows ni su carpeta", not en_lista("Notepad++") and not os.path.exists(PF + r"\Notepad++\notepad++.exe"))
+pulsa("Quitar ", tipo="ButtonControl")
+espera("Listo", seg=120, exacto=True)
+time.sleep(2)
+foto("06-hecho")
+di("final:", [n for n, *_ in nodos() if n][:30])
+comprueba("Notepad++ no deja sus datos", not os.path.exists(os.environ["LOCALAPPDATA"] + r"\Notepad++"))
+pulsa("Listo", exacto=True)
+
+di("=== WinSCP, con la ventana de su desinstalador")
+para = threading.Event()
+escribe("WinSCP")
+time.sleep(1)
+pulsa("Desinstalar WinSCP", tipo="ButtonControl") if busca("Desinstalar WinSCP", tipo="ButtonControl") else (pulsa("WinSCP"), pulsa("Desinstalar WinSCP", tipo="ButtonControl"))
+espera("Sin preguntas", seg=60)
+pulsa("Desinstalar", exacto=True)
+time.sleep(5)
+foto("07-su-ventana")
+threading.Thread(target=contesta, args=("WinSCP", para), daemon=True).start()
+x = espera("Quitar ", "Terminar sin quitar nada", "Volver a intentarlo", seg=240, tipo="ButtonControl")
+para.set()
+foto("08-restos-winscp")
+di("restos:", x and x[0])
+comprueba("WinSCP ya no está en la lista de Windows", not en_lista("WinSCP"))
+pulsa("Quitar ", tipo="ButtonControl")
+espera("Listo", seg=120, exacto=True)
+time.sleep(1.5)
+foto("09-hecho-winscp")
+pulsa("Listo", exacto=True)
+
+di("=== 7-Zip y PuTTY, de una vez")
+for n in ("7-Zip", "PuTTY"):
+    escribe(n)
+    pulsa("Marcar " + n, tipo="CheckBoxControl")
+time.sleep(0.5)
+foto("10-marcados")
+pulsa("Desinstalar 2", tipo="ButtonControl")
+time.sleep(1)
+foto("11-seguro")
+pulsa("Desinstalar", exacto=True, tipo="ButtonControl")
+time.sleep(4)
+foto("12-tanda")
+para = threading.Event()
+for n in ("7-Zip", "PuTTY", "Windows Installer"):
+    threading.Thread(target=contesta, args=(n, para), daemon=True).start()
+espera("Volver a la lista", seg=420, exacto=True)
+para.set()
+time.sleep(1)
+foto("13-tanda-hecha")
+di("final:", [n for n, *_ in nodos() if n][:40])
+comprueba("7-Zip y PuTTY ya no están", not en_lista("7-Zip") and not en_lista("PuTTY"))
+pulsa("Volver a la lista", exacto=True)
+
+di("=== Devolver")
+pulsa("Historial")
+time.sleep(3)
+foto("14-historial")
+pulsa("Devolver WinSCP", tipo="ButtonControl")
+time.sleep(6)
+foto("15-devuelto")
+di("final:", [n for n, *_ in nodos() if n][:40])
+comprueba("los datos de WinSCP han vuelto", os.path.exists(os.environ["LOCALAPPDATA"] + r"\WinSCP\cache\datos.bin"))
+comprueba("Raíz sigue abierta", p.poll() is None)
+pulsa("Inicio")
+time.sleep(3)
+foto("16-inicio")
+p.kill()
+di("RESUMEN:", len(MAL), "mal", MAL)
+sys.exit(1 if MAL else 0)
