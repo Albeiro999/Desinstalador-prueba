@@ -15,8 +15,9 @@ use crate::winpath;
 const CU: Hive = Hive::CurrentUser;
 const LM: Hive = Hive::LocalMachine;
 
-/// (rama, clave Run, clave de StartupApproved).
-const RUN_KEYS: [(Hive, &str, &str); 3] = [
+/// (rama, clave Run, clave de StartupApproved). Cada una tiene la suya: dos entradas con el mismo
+/// nombre en ramas distintas son dos cosas distintas.
+pub(crate) const RUN_KEYS: [(Hive, &str, &str); 3] = [
     (CU, r"Software\Microsoft\Windows\CurrentVersion\Run", r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"),
     (LM, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"),
     (LM, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32"),
@@ -218,11 +219,11 @@ fn not_saved() -> io::Error {
     io::Error::other("Windows no ha guardado el cambio")
 }
 
-fn folder_hive(common: bool) -> Hive {
+pub(crate) fn folder_hive(common: bool) -> Hive {
     if common { LM } else { CU }
 }
 
-fn folder_approved(common: bool) -> &'static str {
+pub(crate) fn folder_approved(common: bool) -> &'static str {
     if common { FOLDER_APPROVED_LM } else { FOLDER_APPROVED_CU }
 }
 
@@ -297,7 +298,7 @@ fn exe_of(p: &Platform, command: &str) -> Option<String> {
 }
 
 /// Orden y ejecutable de un archivo de la carpeta Inicio: el destino de un `.lnk`, o el propio archivo.
-fn shortcut(p: &Platform, e: &FsEntry) -> (String, Option<String>) {
+pub(crate) fn shortcut(p: &Platform, e: &FsEntry) -> (String, Option<String>) {
     let own = winpath::clean(&e.path);
     if winpath::extension(&own).as_deref() != Some("lnk") {
         return (own.clone(), Some(own));

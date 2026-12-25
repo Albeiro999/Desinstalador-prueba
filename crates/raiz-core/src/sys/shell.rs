@@ -65,3 +65,8 @@ pub(super) fn computer_name() -> Option<String> {
 pub(super) fn create_restore_point(_description: &str) -> io::Result<()> {
     Err(todo())
 }
+
+/// Unidad (`C:`) de un volumen (`\Device\HarddiskVolume3`).
+pub(super) fn device_drive(_device: &str) -> Option<String> {
+    None
+}

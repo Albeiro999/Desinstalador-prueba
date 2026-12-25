@@ -1085,6 +1085,21 @@ impl System for WinSystem {
         parse_store_apps(&pkgs, &start)
     }
 
+    fn all_store_apps(&self) -> io::Result<Vec<StoreApp>> {
+        let pkgs = ps_json(
+            "$ErrorActionPreference='Stop'; ConvertTo-Json -Compress @(Get-AppxPackage -AllUsers | Select-Object Name,PackageFullName,PackageFamilyName,Publisher,Version,InstallLocation,IsFramework,NonRemovable,SignatureKind)",
+            "",
+        );
+        match pkgs {
+            Some(serde_json::Value::Null) | None => Err(io::Error::other("no se pudieron leer las apps de la Store")),
+            Some(v) => Ok(parse_store_apps(&v, &serde_json::Value::Null)),
+        }
+    }
+
+    fn device_drive(&self, device: &str) -> Option<String> {
+        shell::device_drive(device)
+    }
+
     fn remove_store_app(&self, full_name: &str) -> io::Result<()> {
         let script = match session::foreign() {
             // El SID solo lleva letras, cifras y guiones: lo da Windows.

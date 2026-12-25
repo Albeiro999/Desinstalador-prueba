@@ -377,6 +377,14 @@ pub trait System: Send + Sync {
     fn show_uninstaller_window(&self) -> bool {
         false
     }
+    /// Apps de la Store de todos los usuarios del equipo. Error si no se pudieron leer.
+    fn all_store_apps(&self) -> io::Result<Vec<StoreApp>> {
+        Ok(self.store_apps())
+    }
+    /// Unidad (`C:`) de un volumen (`\Device\HarddiskVolume3`). `None` si no se sabe.
+    fn device_drive(&self, _device: &str) -> Option<String> {
+        None
+    }
     /// ¿Algún programa tiene abierto alguno de estos archivos? `None` si no se pudo mirar.
     fn files_in_use(&self, _files: &[String]) -> Option<bool> {
         Some(false)

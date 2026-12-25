@@ -1452,6 +1452,10 @@ impl System for DemoSystem {
         self.fs.copy_file(xml_path, &dest)
     }
 
+    fn device_drive(&self, device: &str) -> Option<String> {
+        device.eq_ignore_ascii_case(r"\Device\HarddiskVolume3").then(|| self.dirs.system_drive.clone())
+    }
+
     fn set_task_enabled(&self, name: &str, enabled: bool) -> io::Result<()> {
         let dir = format!(r"{}\Tasks", self.dirs.system32);
         let path = winpath::join(&dir, name);

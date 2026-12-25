@@ -13,29 +13,24 @@ use chrono::{DateTime, Utc};
 use crate::model::*;
 use crate::names::{self, NameKeys, NameMatch};
 use crate::platform::{FsEntry, Platform};
-use crate::{cmdline, lnk, personal, safety, tasks, winpath};
+use crate::{cmdline, lnk, personal, safety, startup, tasks, winpath};
 
 use Hive::{CurrentUser as HKCU, LocalMachine as HKLM};
 
 /// Diferencia máxima (segundos) para considerar que algo se creó «a la vez» que el programa.
 const TIME_WINDOW_SECS: i64 = 600;
 
-const RUN_KEYS: &[(Hive, &str)] = &[
-    (HKCU, r"Software\Microsoft\Windows\CurrentVersion\Run"),
+/// Órdenes de un solo uso. Las de siempre están en [`startup::RUN_KEYS`], con su interruptor.
+const RUN_ONCE: &[(Hive, &str)] = &[
     (HKCU, r"Software\Microsoft\Windows\CurrentVersion\RunOnce"),
-    (HKLM, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run"),
     (HKLM, r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce"),
-    (HKLM, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"),
     (HKLM, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce"),
 ];
 
-const STARTUP_APPROVED: &[(Hive, &str)] = &[
-    (HKCU, r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"),
-    (HKCU, r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32"),
-    (HKCU, r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder"),
-    (HKLM, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"),
-    (HKLM, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run32"),
-];
+/// Todas las claves de arranque: rama, clave y dónde guarda Windows si está activado.
+fn run_keys() -> impl Iterator<Item = (Hive, &'static str, Option<&'static str>)> {
+    startup::RUN_KEYS.into_iter().map(|(h, k, a)| (h, k, Some(a))).chain(RUN_ONCE.iter().map(|(h, k)| (*h, *k, None)))
+}
 
 const APP_PATHS: &[(Hive, &str)] = &[
     (HKLM, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"),
@@ -218,15 +213,41 @@ pub fn prepare(p: &Platform, prog: &Program) -> Anchors {
         None => (None, None),
     };
     Anchors {
-        dirs,
-        aliases,
         dir_created,
         dir_created_for,
         msi_product_code: prog.msi_product_code.clone(),
         uninstall_key: prog.registry_key.clone(),
         store_family: prog.store.as_ref().map(|s| s.family_name.clone()),
         size_before: 0,
+        startup: startup_states(p, &dirs),
+        dirs,
+        aliases,
     }
+}
+
+/// Dónde guarda Windows si está activado lo que arranca desde estas carpetas.
+fn startup_states(p: &Platform, dirs: &[String]) -> Vec<(Hive, String, String)> {
+    let dirs: Vec<String> = dirs.iter().map(|d| winpath::norm(d)).collect();
+    let ours = |text: &str| {
+        let t = winpath::norm_text(&p.expand(text));
+        dirs.iter().any(|d| winpath::text_references(&t, d))
+    };
+    let mut out = Vec::new();
+    for (hive, key, approved) in startup::RUN_KEYS {
+        for v in p.reg.values(hive, key) {
+            if v.as_string().is_some_and(|s| ours(&s)) {
+                out.push((hive, approved.to_string(), v.name));
+            }
+        }
+    }
+    for (common, menu) in [(false, &p.dirs.start_menu), (true, &p.dirs.common_start_menu)] {
+        for e in p.fs.list_dir(&winpath::join(menu, "Startup")) {
+            if startup::shortcut(p, &e).1.is_some_and(|exe| ours(&exe)) {
+                out.push((startup::folder_hive(common), startup::folder_approved(common).to_string(), e.name));
+            }
+        }
+    }
+    out
 }
 
 // ================================================================== Arranque automático
@@ -235,8 +256,8 @@ pub fn prepare(p: &Platform, prog: &Program) -> Anchors {
 /// tareas al iniciar sesión o al arrancar.
 pub fn autostart_texts(p: &Platform) -> Vec<String> {
     let mut out = Vec::new();
-    for (hive, path) in RUN_KEYS {
-        for v in p.reg.values(*hive, path) {
+    for (hive, path, _) in run_keys() {
+        for v in p.reg.values(hive, path) {
             if let Some(s) = v.as_string() {
                 out.push(winpath::norm_text(&p.expand(&s)));
             }
@@ -776,29 +797,38 @@ impl<'a> Ctx<'a> {
             }
         }
         // Arranque automático.
-        let mut run_names: HashSet<String> = HashSet::new();
-        for (hive, path) in RUN_KEYS {
-            for v in self.p.reg.values(*hive, path) {
+        let mut states = self.anchors.startup.clone();
+        let mut ours: HashSet<(Hive, String, String)> = HashSet::new();
+        for (hive, path, approved) in run_keys() {
+            for v in self.p.reg.values(hive, path) {
                 let Some(s) = v.as_string() else { continue };
                 if self.refs(&s) {
-                    run_names.insert(v.name.to_lowercase());
-                    let t = Target::RegValue { hive: *hive, path: path.to_string(), name: v.name.clone() };
+                    if let Some(a) = approved {
+                        ours.insert((hive, a.to_string(), v.name.to_lowercase()));
+                        states.push((hive, a.to_string(), v.name.clone()));
+                    }
+                    let t = Target::RegValue { hive, path: path.to_string(), name: v.name.clone() };
                     self.add(LeftoverKind::Startup, t, Confidence::High, Evidence::ReferencesInstallDir { data: s });
                 }
             }
         }
-        for (hive, path) in STARTUP_APPROVED {
-            for v in self.p.reg.values(*hive, path) {
-                if run_names.contains(&v.name.to_lowercase()) {
-                    let t = Target::RegValue { hive: *hive, path: path.to_string(), name: v.name.clone() };
-                    self.add(LeftoverKind::Startup, t, Confidence::High, Evidence::ReferencesInstallDir { data: v.name.clone() });
-                }
-            }
+        for (hive, key, name) in states {
+            // El programa ya no arranca con ese nombre, pero otro puede haberlo cogido.
+            let taken = startup::RUN_KEYS.iter().any(|(h, run, a)| *h == hive && *a == key && self.p.reg.value(hive, run, &name).is_some());
+            let real = self.p.reg.values(hive, &key).into_iter().find(|v| v.name.eq_ignore_ascii_case(&name));
+            let Some(v) = real.filter(|_| !taken || ours.contains(&(hive, key.clone(), name.to_lowercase()))) else { continue };
+            let t = Target::RegValue { hive, path: key, name: v.name.clone() };
+            self.add(LeftoverKind::Startup, t, Confidence::High, Evidence::ReferencesInstallDir { data: v.name });
         }
-        // App Paths.
+        // App Paths. Windows enseña la misma clave en las dos vistas (32 y 64 bits): una vez basta.
+        let mut seen: HashSet<(Hive, String)> = HashSet::new();
         for (hive, base) in APP_PATHS {
             for exe in self.p.reg.subkeys(*hive, base) {
                 let kp = format!(r"{base}\{exe}");
+                let value = self.p.reg.string(*hive, &kp, "").unwrap_or_default();
+                if !seen.insert((*hive, format!("{exe}|{value}").to_lowercase())) {
+                    continue;
+                }
                 if let Some(s) = self.p.reg.values(*hive, &kp).iter().filter_map(|v| v.as_string()).find(|s| self.refs(s)) {
                     self.add(LeftoverKind::RegistryKey, Target::RegKey { hive: *hive, path: kp }, Confidence::High, Evidence::ReferencesInstallDir { data: s });
                 }
@@ -1034,17 +1064,15 @@ impl<'a> Ctx<'a> {
             folders.iter().filter(|(d, _)| winpath::text_references(&t, d)).map(|(_, c)| *c).max()
         };
         let mut found: Vec<(LeftoverKind, Target, Confidence, Evidence)> = Vec::new();
-        for (hive, path) in RUN_KEYS {
-            for v in self.p.reg.values(*hive, path) {
+        for (hive, path, approved) in run_keys() {
+            for v in self.p.reg.values(hive, path) {
                 let Some(s) = v.as_string() else { continue };
                 if let Some(c) = hit(&s) {
-                    let t = Target::RegValue { hive: *hive, path: path.to_string(), name: v.name.clone() };
+                    let t = Target::RegValue { hive, path: path.to_string(), name: v.name.clone() };
                     found.push((LeftoverKind::Startup, t, c, Evidence::ReferencesInstallDir { data: s }));
-                    for (ah, ap) in STARTUP_APPROVED {
-                        if self.p.reg.value(*ah, ap, &v.name).is_some() {
-                            let t = Target::RegValue { hive: *ah, path: ap.to_string(), name: v.name.clone() };
-                            found.push((LeftoverKind::Startup, t, c, Evidence::ReferencesInstallDir { data: v.name.clone() }));
-                        }
+                    if let Some(a) = approved.filter(|a| self.p.reg.value(hive, a, &v.name).is_some()) {
+                        let t = Target::RegValue { hive, path: a.to_string(), name: v.name.clone() };
+                        found.push((LeftoverKind::Startup, t, c, Evidence::ReferencesInstallDir { data: v.name.clone() }));
                     }
                 }
             }

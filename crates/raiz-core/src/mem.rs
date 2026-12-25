@@ -536,6 +536,9 @@ impl System for NullSystem {
     fn user_sid(&self) -> Option<String> {
         self.sid.lock().unwrap().clone()
     }
+    fn device_drive(&self, device: &str) -> Option<String> {
+        device.eq_ignore_ascii_case(r"\Device\HarddiskVolume3").then(|| "C:".into())
+    }
 }
 
 #[cfg(test)]

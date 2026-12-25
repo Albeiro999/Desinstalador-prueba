@@ -13,6 +13,9 @@ pub enum JunkKind {
     UserTemp,
     /// `Windows\Temp`.
     WindowsTemp,
+    /// Documentos y cosas del usuario que han acabado en `%TEMP%`: sin marcar, y si se eligen
+    /// se guardan por si acaso en vez de borrarse.
+    TempDocuments,
     /// Volcados de memoria e informes de errores.
     CrashReports,
     /// Carpetas `C:\NVIDIA`, `C:\AMD`... con instaladores de controladores ya usados.
@@ -56,6 +59,8 @@ pub struct CleanOutcome {
     pub removed: usize,
     /// En uso o sin permiso: se quedan donde estaban.
     pub skipped: usize,
+    /// Bytes guardados por si acaso (lo que podía ser del usuario).
+    pub kept: u64,
 }
 
 /// Busca qué se puede limpiar. `progress` recibe cada tipo al empezarlo.
@@ -63,7 +68,8 @@ pub fn find(_p: &Platform, _progress: &dyn Fn(JunkKind)) -> Vec<JunkGroup> {
     Vec::new()
 }
 
-/// Borra los grupos marcados. `progress` recibe los bytes liberados hasta el momento.
+/// Borra los grupos marcados, salvo [`JunkKind::TempDocuments`] (los guarda el motor).
+/// `progress` recibe los bytes liberados hasta el momento.
 pub fn clean(_p: &Platform, _groups: &[JunkGroup], _cancel: &AtomicBool, _progress: &dyn Fn(u64)) -> CleanOutcome {
     CleanOutcome::default()
 }

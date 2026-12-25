@@ -422,3 +422,41 @@ mod hostile {
         );
     }
 }
+
+const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+/// ¿Está entre los restos el estado de arranque `name` de esta rama?
+fn state_item(r: &ScanReport, hive: Hive, name: &str) -> bool {
+    item(r, |t| matches!(t, Target::RegValue { hive: h, path, name: n } if *h == hive && path.eq_ignore_ascii_case(APPROVED) && n == name)).is_some()
+}
+
+#[test]
+fn el_interruptor_de_arranque_es_solo_el_suyo() {
+    use crate::platform::RegValue;
+    let e = engine();
+    let on = RegValue::binary("Spotify", &[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    e.p.reg.set_value(Hive::CurrentUser, APPROVED, &on).unwrap();
+    // Otra cosa que se llama igual y arranca para todo el equipo.
+    e.p.reg.set_value(Hive::LocalMachine, RUN, &RegValue::sz("Spotify", r"C:\Otra\cosa.exe")).unwrap();
+    e.p.reg.set_value(Hive::LocalMachine, APPROVED, &on).unwrap();
+    let r = forced_scan(&e, "Spotify");
+    assert!(state_item(&r, Hive::CurrentUser, "Spotify"), "{}", dump(&r));
+    assert!(!state_item(&r, Hive::LocalMachine, "Spotify"), "{}", dump(&r));
+}
+
+#[test]
+fn el_desinstalador_olvida_el_interruptor_de_arranque() {
+    use crate::platform::RegValue;
+    let e = engine();
+    e.p.reg.set_value(Hive::CurrentUser, APPROVED, &RegValue::binary("Spotify", &[3; 12])).unwrap();
+    let prog = find(&e, "Spotify");
+    let anchors = e.prepare(&prog);
+    e.p.reg.delete_value(Hive::CurrentUser, RUN, "Spotify").unwrap();
+    let r = e.scan(&prog, &anchors, ScanMode::Forced, &|_| {});
+    assert!(state_item(&r, Hive::CurrentUser, "Spotify"), "{}", dump(&r));
+    // Si otro programa ya usa ese nombre, el interruptor es suyo.
+    e.p.reg.set_value(Hive::CurrentUser, RUN, &RegValue::sz("Spotify", r"C:\Otra\cosa.exe")).unwrap();
+    let r = e.scan(&prog, &anchors, ScanMode::Forced, &|_| {});
+    assert!(!state_item(&r, Hive::CurrentUser, "Spotify"), "{}", dump(&r));
+}

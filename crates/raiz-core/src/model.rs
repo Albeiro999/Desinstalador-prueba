@@ -371,6 +371,10 @@ pub struct Anchors {
     /// Bytes que ocupaban `dirs` antes de empezar.
     #[serde(default)]
     pub size_before: u64,
+    /// Lo que arrancaba con Windows: rama, clave donde se guarda si está activado, y nombre.
+    /// Los desinstaladores quitan la orden y se dejan esto.
+    #[serde(default)]
+    pub startup: Vec<(Hive, String, String)>,
 }
 
 /// Un proceso en ejecución.

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow};
 use chrono::Utc;
 
-use crate::cleanup::{self, CleanOutcome, JunkGroup, JunkKind};
+use crate::cleanup::{self, CleanOutcome, JunkGroup, JunkItem, JunkKind};
 use crate::history::{self, EventKind, Fate, HistoryEvent};
 use crate::model::*;
 use crate::platform::Platform;
@@ -373,10 +373,13 @@ impl Engine {
         cleanup::find(&self.p, progress)
     }
 
-    /// Borra los temporales marcados (para siempre) y lo apunta en el historial.
+    /// Borra los temporales marcados (para siempre) y lo apunta en el historial. Lo que podía
+    /// ser del usuario no se borra: se guarda por si acaso.
     pub fn clean_junk(&self, groups: &[JunkGroup], cancel: &AtomicBool, progress: &dyn Fn(u64)) -> Result<CleanOutcome> {
-        let _lock = self.lock()?;
-        let out = cleanup::clean(&self.p, groups, cancel, progress);
+        let mut out = {
+            let _lock = self.lock()?;
+            cleanup::clean(&self.p, groups, cancel, progress)
+        };
         if out.removed > 0 {
             let when = Utc::now();
             let _ = history::add(&self.p, HistoryEvent {
@@ -391,6 +394,25 @@ impl Engine {
                 record: None,
                 fate: Fate::Freed,
             });
+        }
+        let mine: Vec<&JunkItem> = groups.iter().filter(|g| g.selected && g.kind == JunkKind::TempDocuments).flat_map(|g| &g.items).collect();
+        if !mine.is_empty() && !cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            let items = mine.iter().zip(0..).map(|(i, id)| Leftover {
+                id,
+                kind: if i.is_dir { LeftoverKind::Folder } else { LeftoverKind::File },
+                target: Target::Path { path: i.path.clone(), is_dir: i.is_dir },
+                confidence: Confidence::Medium,
+                evidence: Vec::new(),
+                size: i.size,
+                user_data: true,
+                personal: Some(crate::personal::inspect(&self.p, &i.path).unwrap_or(Personal::Documents)),
+                owner: None,
+                selected: true,
+            });
+            let report = ScanReport { items: items.collect(), ..Default::default() };
+            let record = self.remove(EventKind::Junk, "Temp", None, &report, &self.programs(), false)?;
+            out.kept = record.bytes;
+            out.skipped += record.items.iter().filter(|i| matches!(i.status, quarantine::ItemStatus::Failed(_))).count();
         }
         Ok(out)
     }

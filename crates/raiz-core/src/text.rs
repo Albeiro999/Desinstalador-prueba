@@ -279,6 +279,7 @@ pub fn junk_label(lang: Lang, k: JunkKind) -> &'static str {
     let (es, en) = match k {
         JunkKind::UserTemp => ("Temporales del usuario", "Your temporary files"),
         JunkKind::WindowsTemp => ("Temporales de Windows", "Windows temporary files"),
+        JunkKind::TempDocuments => ("Documentos olvidados entre los temporales", "Documents left among temporary files"),
         JunkKind::CrashReports => ("Volcados e informes de errores", "Crash dumps and error reports"),
         JunkKind::DriverSetups => ("Instaladores de controladores ya usados", "Used driver installers"),
         JunkKind::BrowserCache => ("Caché de navegadores", "Browser cache"),
@@ -398,7 +399,7 @@ mod tests {
     #[test]
     fn palabras_del_diseno_en_los_nombres_nuevos() {
         use crate::cleanup::JunkKind::*;
-        for k in [UserTemp, WindowsTemp, CrashReports, DriverSetups, BrowserCache, AppCache, GpuCache, RecycleBin] {
+        for k in [UserTemp, WindowsTemp, TempDocuments, CrashReports, DriverSetups, BrowserCache, AppCache, GpuCache, RecycleBin] {
             assert_ne!(junk_label(Lang::Es, k), junk_label(Lang::En, k));
         }
         for f in [Fate::Kept, Fate::Freed, Fate::Restored] {
