@@ -6,8 +6,8 @@ mod resolve;
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, Write};
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -18,7 +18,6 @@ use raiz_core::model::*;
 use raiz_core::quarantine::{ItemStatus, Record};
 use raiz_core::startup::{StartupEntry, StartupSource};
 use raiz_core::text::{self, Lang};
-use raiz_core::usage::UsageIndex;
 use serde_json::json;
 
 use fmt::{pad, truncate};
@@ -468,8 +467,7 @@ fn cmd_list(cx: &Ctx, json: bool, all: bool) -> Result<()> {
     let usage = e.usage_index();
     let mut visible: Vec<&Program> = progs.iter().filter(|p| all || !p.is_runtime).collect();
     visible.sort_by_key(|p| p.name.to_lowercase());
-    let stats = measure(e, &visible, &progs, &procs, &usage);
-    let rows: Vec<(&Program, ProgramStats)> = visible.into_iter().zip(stats).collect();
+    let rows: Vec<(&Program, ProgramStats)> = visible.into_iter().map(|p| (p, e.stats(p, &progs, &procs, &usage))).collect();
 
     if json {
         let v: Vec<_> = rows.iter().map(|(p, s)| json!({ "program": p, "stats": s })).collect();
@@ -505,25 +503,6 @@ fn cmd_list(cx: &Ctx, json: bool, all: bool) -> Result<()> {
     }
     say!(cx, "\n{}.", cx.lang.count(rows.len(), ("programa", "programas"), ("program", "programs")));
     Ok(())
-}
-
-/// Lo de cada programa, en el orden de `list` y en cuatro hilos como la ventana: medir una carpeta
-/// enorme con el disco en frío no hace esperar a todas las demás.
-fn measure(e: &Engine, list: &[&Program], all: &[Program], procs: &[ProcessInfo], usage: &UsageIndex) -> Vec<ProgramStats> {
-    let next = AtomicUsize::new(0);
-    let done: Vec<OnceLock<ProgramStats>> = list.iter().map(|_| OnceLock::new()).collect();
-    std::thread::scope(|s| {
-        for _ in 0..4 {
-            s.spawn(|| {
-                loop {
-                    let i = next.fetch_add(1, Ordering::Relaxed);
-                    let (Some(p), Some(slot)) = (list.get(i), done.get(i)) else { break };
-                    slot.get_or_init(|| e.stats(p, all, procs, usage));
-                }
-            });
-        }
-    });
-    done.into_iter().map(|c| c.into_inner().unwrap_or_default()).collect()
 }
 
 // ---------------------------------------------------------------- scan
@@ -1061,19 +1040,6 @@ mod tests {
         e.p.fs.remove_file(r"C:\ProgramData\Raiz\history.json").unwrap();
         assert!(e.history().is_empty());
         e
-    }
-
-    #[test]
-    fn medir_en_varios_hilos_da_lo_mismo_y_en_orden() {
-        let e = demo();
-        let all = e.programs();
-        let (procs, usage) = (e.processes(), e.usage_index());
-        let list: Vec<&Program> = all.iter().collect();
-        // La fecha de lo que está abierto es «ahora»: cambia de una medida a otra.
-        let key = |s: &ProgramStats| (s.size_bytes, s.running_processes, s.ram_bytes, s.autostart);
-        let one_by_one: Vec<_> = list.iter().map(|p| key(&e.stats(p, &all, &procs, &usage))).collect();
-        assert!(list.len() > 8);
-        assert_eq!(measure(&e, &list, &all, &procs, &usage).iter().map(key).collect::<Vec<_>>(), one_by_one);
     }
 
     fn profile(e: &Engine) -> String {
