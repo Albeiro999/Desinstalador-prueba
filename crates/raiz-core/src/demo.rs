@@ -20,9 +20,13 @@ use std::time::{Duration, SystemTime};
 use chrono::{DateTime, TimeZone, Utc};
 
 use crate::mem::{MemFs, MemRegistry};
-use crate::model::{Hive, IconImage, ProcessInfo, StoreApp};
+use crate::model::{DiskSpace, FileInfo, Hive, IconImage, ProcessInfo, RecycleBin, StoreApp};
 use crate::platform::{FileSystem, KnownDirs, Platform, REG_NONE, RegValue, Registry, System};
 use crate::winpath;
+
+mod junk;
+mod orphans;
+mod startup;
 
 const KB: u64 = 1024;
 const MB: u64 = 1024 * KB;
@@ -1356,6 +1360,9 @@ pub struct DemoSystem {
     procs: Mutex<Vec<ProcessInfo>>,
     store: Mutex<Vec<StoreApp>>,
     officials: Vec<Official>,
+    bin: Mutex<RecycleBin>,
+    /// Lo que ocupaba todo al empezar: lo que falte después es espacio que se ha liberado.
+    used: u64,
 }
 
 impl DemoSystem {
@@ -1488,6 +1495,36 @@ impl System for DemoSystem {
     fn user_language(&self) -> String {
         "es-ES".into()
     }
+
+    fn file_info(&self, path: &str) -> Option<FileInfo> {
+        startup::file_info(path)
+    }
+
+    fn disk_space(&self, _path: &str) -> Option<DiskSpace> {
+        let freed = self.used.saturating_sub(self.fs.dir_size(&self.dirs.system_drive));
+        Some(DiskSpace { total: 476 * GB, free: 61 * GB + 400 * MB + freed })
+    }
+
+    fn open_web(&self, _url: &str) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn show_in_explorer(&self, _path: &str) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn recycle_bin(&self) -> Option<RecycleBin> {
+        Some(*self.bin.lock().unwrap())
+    }
+
+    fn empty_recycle_bin(&self) -> io::Result<()> {
+        *self.bin.lock().unwrap() = RecycleBin::default();
+        Ok(())
+    }
+
+    fn show_uninstaller_window(&self) -> bool {
+        true
+    }
 }
 
 // ---------------------------------------------------------------- Plataforma
@@ -1518,6 +1555,9 @@ pub fn demo_platform() -> Platform {
     nodejs(&c, &mut officials);
     free_pdf(&c, &mut officials);
     winrar(&c, &mut officials);
+    startup::add(&c);
+    junk::add(&c);
+    orphans::add(&c);
 
     let d = &dirs;
     user_assist(
@@ -1547,6 +1587,8 @@ pub fn demo_platform() -> Platform {
         procs: Mutex::new(procs),
         store: Mutex::new(store),
         officials,
+        bin: Mutex::new(RecycleBin { items: 23, bytes: 1_640 * MB }),
+        used: fs.dir_size(&dirs.system_drive),
     };
 
     Platform {

@@ -11,7 +11,7 @@
 //!
 //! Además: [`orphans`] busca lo que dejaron programas que ya no están, [`cleanup`] vacía
 //! archivos temporales, [`startup`] enseña lo que arranca con Windows y [`history`] recuerda
-//! lo que se quitó.
+//! lo que se quitó. [`text`] tiene los textos que comparten la interfaz y la CLI.
 //!
 //! Todo el acceso al sistema pasa por [`platform::Platform`], así el motor se prueba
 //! en cualquier sistema con datos en memoria ([`mem`], [`demo`]).
@@ -35,6 +35,7 @@ pub mod scan;
 pub mod startup;
 pub mod sys;
 pub mod tasks;
+pub mod text;
 pub mod update;
 pub mod usage;
 pub mod wait;

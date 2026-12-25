@@ -1,0 +1,323 @@
+//! Textos que comparten la interfaz y la CLI, en español e inglés: tamaños, fechas, nombres
+//! de las cosas y pruebas. Cada texto se escribe una sola vez, con sus dos idiomas juntos.
+
+use std::fmt::Display;
+
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
+
+use crate::model::*;
+use crate::quarantine::ItemStatus;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lang {
+    Es,
+    En,
+}
+
+impl Lang {
+    /// A partir de la etiqueta de Windows (`es-AR`, `en-US`...): lo que no es español, inglés.
+    pub fn from_tag(tag: &str) -> Lang {
+        if tag.trim().to_ascii_lowercase().starts_with("es") { Lang::Es } else { Lang::En }
+    }
+
+    pub fn pick<T>(self, es: T, en: T) -> T {
+        if self == Lang::Es { es } else { en }
+    }
+
+    /// Como [`Lang::pick`], y cambia cada `{}` por el siguiente argumento.
+    pub fn fill(self, es: &str, en: &str, args: &[&dyn Display]) -> String {
+        let mut out = String::new();
+        let mut it = args.iter();
+        let mut rest = self.pick(es, en);
+        while let Some(i) = rest.find("{}") {
+            out.push_str(&rest[..i]);
+            if let Some(a) = it.next() {
+                out.push_str(&a.to_string());
+            }
+            rest = &rest[i + 2..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// «1 programa», «12 programas»: cada idioma da su singular y su plural.
+    pub fn count(self, n: usize, es: (&str, &str), en: (&str, &str)) -> String {
+        let (one, many) = self.pick(es, en);
+        format!("{} {}", self.number(n as u64), if n == 1 { one } else { many })
+    }
+
+    /// Número con separador de miles.
+    pub fn number(self, n: u64) -> String {
+        let digits = n.to_string();
+        // En español, los números de cuatro cifras van seguidos.
+        if digits.len() < 4 || (self == Lang::Es && digits.len() == 4) {
+            return digits;
+        }
+        let sep = self.pick('.', ',');
+        let mut out = String::new();
+        for (i, c) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i) % 3 == 0 {
+                out.push(sep);
+            }
+            out.push(c);
+        }
+        out
+    }
+}
+
+// ---------------------------------------------------------------- formatos
+
+/// «1,2 GB» en español, «1.2 GB» en inglés.
+pub fn fmt_size(lang: Lang, bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = bytes as f64;
+    let mut u = 0;
+    while v >= 1024.0 && u < UNITS.len() - 1 {
+        v /= 1024.0;
+        u += 1;
+    }
+    let s = if u == 0 || v >= 100.0 { format!("{v:.0}") } else { format!("{v:.1}") };
+    let s = if lang == Lang::Es { s.replace('.', ",") } else { s };
+    format!("{s} {}", UNITS[u])
+}
+
+pub fn days_since(when: DateTime<Utc>) -> i64 {
+    (Utc::now() - when).num_days().max(0)
+}
+
+/// «hace 3 días» / «3 days ago».
+pub fn fmt_ago(lang: Lang, when: DateTime<Utc>) -> String {
+    let days = days_since(when);
+    let (es, en) = match days {
+        0 => ("hoy".to_string(), "today".to_string()),
+        1 => ("ayer".to_string(), "yesterday".to_string()),
+        2..=29 => (format!("hace {days} días"), format!("{days} days ago")),
+        30..=364 => {
+            let m = (days / 30).max(1);
+            if m == 1 {
+                ("hace 1 mes".to_string(), "1 month ago".to_string())
+            } else {
+                (format!("hace {m} meses"), format!("{m} months ago"))
+            }
+        }
+        _ => {
+            let y = days / 365;
+            if y == 1 {
+                ("hace 1 año".to_string(), "1 year ago".to_string())
+            } else {
+                (format!("hace {y} años"), format!("{y} years ago"))
+            }
+        }
+    };
+    lang.pick(es, en)
+}
+
+pub fn fmt_date(lang: Lang, d: NaiveDate) -> String {
+    d.format(lang.pick("%d/%m/%Y", "%Y-%m-%d")).to_string()
+}
+
+pub fn fmt_datetime(lang: Lang, d: DateTime<Utc>) -> String {
+    let pat = lang.pick("%d/%m/%Y %H:%M", "%Y-%m-%d %H:%M");
+    // La conversión a hora local falla (o entra en pánico) con fechas fuera de lo que
+    // admite el sistema: solo se convierte en un rango seguro.
+    if (1971..=2999).contains(&d.year()) { d.with_timezone(&chrono::Local).format(pat).to_string() } else { d.format(pat).to_string() }
+}
+
+/// «marzo de 2025» / «March 2025».
+pub fn fmt_month(lang: Lang, d: DateTime<Utc>) -> String {
+    const ES: [&str; 12] = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+    const EN: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let m = d.month0() as usize;
+    lang.pick(format!("{} de {}", ES[m], d.year()), format!("{} {}", EN[m], d.year()))
+}
+
+// ---------------------------------------------------------------- nombres de las cosas
+
+pub fn installer_label(lang: Lang, p: &Program) -> &'static str {
+    if p.is_store() {
+        return "Microsoft Store";
+    }
+    match p.installer {
+        InstallerKind::Msi => "Windows Installer (MSI)",
+        InstallerKind::Inno => "Inno Setup",
+        InstallerKind::Nsis => "NSIS",
+        InstallerKind::Squirrel => "Squirrel",
+        InstallerKind::InstallShield => "InstallShield",
+        InstallerKind::Unknown => lang.pick("Propio del programa", "The program's own"),
+    }
+}
+
+/// Qué tan seguro es que algo sea del programa, dicho para cualquiera.
+pub fn confidence_label(lang: Lang, c: Confidence) -> &'static str {
+    match c {
+        Confidence::High => lang.pick("Es suyo", "Belongs to it"),
+        Confidence::Medium => lang.pick("Parece suyo", "Looks like it"),
+        Confidence::Low => lang.pick("No es seguro", "Not sure"),
+    }
+}
+
+pub fn stage_label(lang: Lang, s: ScanStage) -> &'static str {
+    match s {
+        ScanStage::Files => lang.pick("Carpetas y archivos", "Folders and files"),
+        ScanStage::Shortcuts => lang.pick("Accesos directos", "Shortcuts"),
+        ScanStage::Registry => lang.pick("Registro de Windows", "Windows registry"),
+        ScanStage::Classes => lang.pick("Tipos de archivo y menús", "File types and menus"),
+        ScanStage::Services => lang.pick("Servicios", "Services"),
+        ScanStage::Tasks => lang.pick("Tareas programadas", "Scheduled tasks"),
+        ScanStage::Finishing => lang.pick("Comprobando que nada sea de otro programa", "Checking nothing belongs to another program"),
+    }
+}
+
+/// Nombre de un tipo de resto.
+pub fn kind_label(lang: Lang, k: LeftoverKind) -> &'static str {
+    use LeftoverKind::*;
+    let (es, en) = match k {
+        Folder => ("Carpeta", "Folder"),
+        File => ("Archivo", "File"),
+        Shortcut => ("Acceso directo", "Shortcut"),
+        RegistryKey => ("Ajustes en el registro", "Registry settings"),
+        RegistryValue => ("Dato en el registro", "Registry value"),
+        UninstallEntry => ("Entrada en la lista de programas", "Entry in the list of programs"),
+        InstallerData => ("Datos de su instalador", "Installer data"),
+        Startup => ("Arranca con Windows", "Starts with Windows"),
+        Service => ("Servicio", "Service"),
+        ScheduledTask => ("Tarea programada", "Scheduled task"),
+        PathEntry => ("Entrada de la variable PATH", "PATH entry"),
+        FileAssociation => ("Tipo de archivo", "File type"),
+        ComObject => ("Componente para otros programas", "Component for other programs"),
+        ShellExtension => ("Opción del menú del botón derecho", "Right-click menu item"),
+        Trace => ("Rastro de uso", "Usage trace"),
+    };
+    lang.pick(es, en)
+}
+
+/// Lo que hay del usuario en un resto.
+pub fn personal_label(lang: Lang, k: Personal) -> &'static str {
+    match k {
+        Personal::Documents => lang.pick("Documentos tuyos", "Your documents"),
+        Personal::SavedGames => lang.pick("Partidas guardadas", "Saved games"),
+        Personal::BrowserProfile => lang.pick("Marcadores y contraseñas", "Bookmarks and passwords"),
+        Personal::Mail => lang.pick("Correo", "Email"),
+        Personal::Messages => lang.pick("Mensajes", "Messages"),
+        Personal::Passwords => lang.pick("Contraseñas", "Passwords"),
+        Personal::Wallet => lang.pick("Cartera de criptomonedas", "Crypto wallet"),
+    }
+}
+
+pub fn exclude_reason(lang: Lang, r: &ExcludeReason) -> String {
+    match r {
+        ExcludeReason::Protected => lang.pick("Es de Windows: nunca se toca", "Part of Windows: never touched").into(),
+        ExcludeReason::SharedWith { program } => lang.fill("También lo usa «{}»", "“{}” uses it too", &[program]),
+        ExcludeReason::SharedDll => lang.pick("Lo comparten varios programas", "Shared by several programs").into(),
+    }
+}
+
+/// Dónde está un resto, con los textos en el idioma de la interfaz.
+pub fn location(lang: Lang, t: &Target) -> String {
+    match t {
+        Target::RegValue { hive, path, name } if name.is_empty() => format!("{}\\{path} → {}", hive.short(), lang.pick("(Predeterminado)", "(Default)")),
+        Target::Service { name } => lang.fill("Servicio {}", "Service {}", &[name]),
+        Target::Task { name } => lang.fill("Tarea {}", "Task {}", &[name]),
+        _ => t.location(),
+    }
+}
+
+pub fn evidence_text(lang: Lang, e: &Evidence) -> String {
+    use Evidence::*;
+    match e {
+        UninstallEntry => lang.pick("Es su entrada en la lista de programas de Windows.", "It is its entry in the Windows list of programs.").into(),
+        IsInstallDir => lang.pick("Es la carpeta donde se instaló.", "It is the folder where it was installed.").into(),
+        InsideInstallDir { dir } => lang.fill("Está dentro de su carpeta: {}", "It is inside its folder: {}", &[dir]),
+        ReferencesInstallDir { data } => lang.fill("Apunta a su carpeta: {}", "It points to its folder: {}", &[data]),
+        ShortcutTarget { target } => lang.fill("Abre {}", "It opens {}", &[target]),
+        ServiceBinary { image } => lang.fill("Ejecuta un archivo suyo: {}", "It runs one of its files: {}", &[image]),
+        TaskCommand { command } => lang.fill("Ejecuta un archivo suyo: {}", "It runs one of its files: {}", &[command]),
+        ExactName { name } => lang.fill("Se llama exactamente igual: «{}»", "It has exactly the same name: “{}”", &[name]),
+        VendorAndProduct { vendor, product } => lang.fill("Coinciden el fabricante y el programa: {}\\{}", "The maker and the program match: {}\\{}", &[vendor, product]),
+        CreatedWithInstall { delta_secs } => lang.fill("Se creó a la vez que el programa ({} s de diferencia).", "It was created together with the program ({} s apart).", &[&delta_secs.abs()]),
+        PartialName { name } => lang.fill("El nombre se parece («{}»), pero no hay más pruebas.", "The name looks similar (“{}”), but there is no other proof.", &[name]),
+        EmptyAfterCleanup => lang.pick("Quedará vacía al quitar lo demás. Si le queda algo, no se toca.", "It will be empty once the rest is gone. If anything is left in it, it stays.").into(),
+        MsiProductCode { code } => lang.fill("Lo apuntó Windows al instalarlo ({}).", "Windows wrote it when installing it ({}).", &[code]),
+        ProgIdOfProgram { progid } => lang.fill("Es un tipo de archivo suyo ({}).", "It is one of its file types ({}).", &[progid]),
+        ClsidOfProgram { clsid } => lang.fill("Es un componente suyo ({}).", "It is one of its components ({}).", &[clsid]),
+        StoreFamily { family } => lang.fill("Son los datos de la app de la Store ({}).", "It is the Store app's data ({}).", &[family]),
+        UsageTrace { data } => lang.fill("Windows apuntó que se usó: {}", "Windows noted it was used: {}", &[data]),
+        MissingTarget { path } => lang.fill("Apunta a algo que ya no existe: {}", "It points to something that is gone: {}", &[path]),
+        GhostProgram { name, exe } => lang.fill("Windows recuerda «{}» en {}, y ya no está.", "Windows remembers “{}” at {}, and it is gone.", &[name, exe]),
+        Untouched { days } => lang.fill("Nada ha cambiado dentro desde hace {} días.", "Nothing inside has changed for {} days.", &[days]),
+    }
+}
+
+pub fn item_status(lang: Lang, s: &ItemStatus) -> String {
+    match s {
+        ItemStatus::Done => lang.pick("Quitado", "Removed").into(),
+        ItemStatus::PendingReboot => lang.pick("Se quitará al reiniciar", "Will be removed on restart").into(),
+        ItemStatus::Failed(e) => lang.fill("No se pudo: {}", "Couldn't: {}", &[e]),
+        ItemStatus::Restored => lang.pick("Devuelto a su sitio", "Put back").into(),
+        ItemStatus::RestoreFailed(e) => lang.fill("No se pudo devolver: {}", "Couldn't put it back: {}", &[e]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration;
+
+    #[test]
+    fn sizes_extremes() {
+        assert_eq!(fmt_size(Lang::En, 0), "0 B");
+        assert_eq!(fmt_size(Lang::Es, 1536), "1,5 KB");
+        assert_eq!(fmt_size(Lang::En, 1023), "1023 B");
+        assert_eq!(fmt_size(Lang::Es, 640 * 1024 * 1024), "640 MB");
+        for lang in [Lang::Es, Lang::En] {
+            let s = fmt_size(lang, u64::MAX);
+            assert!(s.ends_with(" TB") && !s.contains("inf") && !s.contains("NaN"), "{s}");
+        }
+        assert_eq!(fmt_size(Lang::En, 3 * 1024u64.pow(4)), "3.0 TB");
+    }
+
+    #[test]
+    fn dates_extremes() {
+        let now = Utc::now();
+        for d in [DateTime::<Utc>::MIN_UTC, DateTime::<Utc>::MAX_UTC, now + Duration::days(100_000), now - Duration::days(200_000), DateTime::UNIX_EPOCH] {
+            for lang in [Lang::Es, Lang::En] {
+                assert!(!fmt_datetime(lang, d).is_empty());
+                assert!(!fmt_ago(lang, d).is_empty());
+                assert!(!fmt_month(lang, d).is_empty());
+            }
+        }
+        assert_eq!(fmt_ago(Lang::En, now + Duration::days(5)), "today");
+        assert!(!fmt_date(Lang::Es, NaiveDate::MIN).is_empty());
+        assert!(!fmt_date(Lang::En, NaiveDate::MAX).is_empty());
+        assert_eq!(fmt_date(Lang::Es, NaiveDate::from_ymd_opt(2024, 3, 9).unwrap()), "09/03/2024");
+    }
+
+    #[test]
+    fn numeros_y_plurales() {
+        assert_eq!(Lang::Es.number(0), "0");
+        assert_eq!(Lang::Es.number(4210), "4210");
+        assert_eq!(Lang::Es.number(12_345_678), "12.345.678");
+        assert_eq!(Lang::En.number(4210), "4,210");
+        assert_eq!(Lang::Es.count(1, ("programa", "programas"), ("program", "programs")), "1 programa");
+        assert_eq!(Lang::En.count(0, ("programa", "programas"), ("program", "programs")), "0 programs");
+    }
+
+    #[test]
+    fn idioma_del_sistema() {
+        assert_eq!(Lang::from_tag("es-AR"), Lang::Es);
+        assert_eq!(Lang::from_tag(" ES "), Lang::Es);
+        assert_eq!(Lang::from_tag("pt-BR"), Lang::En);
+        assert_eq!(Lang::from_tag(""), Lang::En);
+    }
+
+    #[test]
+    fn huecos_con_cualquier_texto() {
+        let name = "Configuración 测试程序 🎮 {} {}";
+        for lang in [Lang::Es, Lang::En] {
+            assert!(lang.fill("Quitar {}", "Remove {}", &[&name]).contains("测试程序"));
+            // Menos o más argumentos que huecos no debe fallar.
+            assert_eq!(lang.fill("{} y {}", "{} y {}", &[]), " y ");
+            assert_eq!(lang.fill("solo", "solo", &[&1, &2]), "solo");
+        }
+    }
+}
