@@ -59,6 +59,7 @@ pub enum Look {
 #[must_use]
 pub struct Btn<'a> {
     text: &'a str,
+    short: Option<&'a str>,
     icon: Option<&'static str>,
     look: Look,
     enabled: bool,
@@ -68,10 +69,10 @@ pub struct Btn<'a> {
 }
 
 pub fn btn(text: &str) -> Btn<'_> {
-    Btn { text, icon: None, look: Look::Secondary, enabled: true, min_w: 0.0, height: 38.0, size: 14.5 }
+    Btn { text, short: None, icon: None, look: Look::Secondary, enabled: true, min_w: 0.0, height: 38.0, size: 14.5 }
 }
 
-impl Btn<'_> {
+impl<'a> Btn<'a> {
     pub fn icon(mut self, icon: &'static str) -> Self {
         self.icon = Some(icon);
         self
@@ -91,6 +92,11 @@ impl Btn<'_> {
     }
     pub fn enabled(mut self, on: bool) -> Self {
         self.enabled = on;
+        self
+    }
+    /// Lo que dice cuando el texto entero no cabe.
+    pub fn short(mut self, text: &'a str) -> Self {
+        self.short = Some(text);
         self
     }
     pub fn width(mut self, w: f32) -> Self {
@@ -118,11 +124,15 @@ impl Btn<'_> {
         let (fill, hover, text, stroke) = self.colors(&p);
         let fade = if self.enabled { 1.0 } else { 0.42 };
         let color = text.gamma_multiply(fade);
-        let g = galley(ui.painter(), self.text, theme::strong(self.size), color);
         let ig = self.icon.map(|i| galley(ui.painter(), i, theme::icon(self.size + 3.5), color));
         let gap = if ig.is_some() && !self.text.is_empty() { 8.0 } else { 0.0 };
-        let content = g.size().x + gap + ig.as_ref().map_or(0.0, |i| i.size().x);
         let pad = if self.height < 34.0 { 12.0 } else { 17.0 };
+        let mut g = galley(ui.painter(), self.text, theme::strong(self.size), color);
+        let extra = gap + ig.as_ref().map_or(0.0, |i| i.size().x);
+        if let Some(short) = self.short.filter(|_| g.size().x + extra + pad * 2.0 > ui.available_width()) {
+            g = galley(ui.painter(), short, theme::strong(self.size), color);
+        }
+        let content = g.size().x + extra;
         let size = vec2((content + pad * 2.0).max(self.min_w), self.height);
         let (rect, resp) = ui.allocate_exact_size(size, if self.enabled { Sense::click() } else { Sense::hover() });
         resp.widget_info(|| WidgetInfo::labeled(Role::Button, self.enabled, self.text));
@@ -414,7 +424,7 @@ pub fn figure(ui: &mut Ui, name: &str, value: &str, note: &str, color: Color32) 
     let p = Palette::of(ui);
     Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(14).inner_margin(Margin::symmetric(18, 14)).show(ui, |ui| {
         ui.vertical(|ui| {
-            ui.set_width(192.0);
+            ui.set_width(ui.available_width().min(192.0));
             ui.spacing_mut().item_spacing.y = 1.0;
             ui.label(RichText::new(name).font(theme::strong(13.5)).color(p.dim));
             ui.label(RichText::new(value).font(theme::display(29.0)).color(color));

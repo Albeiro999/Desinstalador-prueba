@@ -197,12 +197,13 @@ pub fn on_frame(summary: impl FnOnce() -> String) -> bool {
     let n = FRAMES.fetch_add(1, Ordering::Relaxed) + 1;
     if n == 3 && !RENDERED.swap(true, Ordering::SeqCst) {
         let gfx = config().map(|c| c.gfx.name()).unwrap_or("?");
-        log(&format!("Interfaz dibujada con {gfx}."));
+        log(&format!("Interfaz dibujada con {gfx} en {:.2} s.", STARTED.get().map(|s| s.elapsed()).unwrap_or_default().as_secs_f32()));
     }
     let Some(limit) = smoke_test() else { return false };
     let elapsed = STARTED.get().map(|s| s.elapsed()).unwrap_or_default();
     if elapsed >= limit && !SMOKE_DONE.swap(true, Ordering::SeqCst) {
-        log(&format!("Prueba automática superada: {n} fotogramas en {:.1} s. {}", elapsed.as_secs_f32(), summary()));
+        let mb = crate::sys::memory().map_or(0, |b| b >> 20);
+        log(&format!("Prueba automática superada: {n} fotogramas en {:.1} s, {mb} MB de memoria. {}", elapsed.as_secs_f32(), summary()));
         return true;
     }
     false

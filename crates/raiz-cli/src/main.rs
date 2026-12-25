@@ -273,6 +273,7 @@ fn system_lang() -> Lang {
 }
 
 fn main() -> ExitCode {
+    raiz_core::sys::harden();
     let double_click = opened_by_double_click();
     if double_click && std::env::args().len() <= 1 {
         let l = system_lang();

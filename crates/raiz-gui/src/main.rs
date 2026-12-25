@@ -29,11 +29,20 @@ fn window_icon() -> egui::IconData {
     }
 }
 
-/// DirectX 12 por software (WARP): siempre está en Windows 10/11.
+/// DirectX 12 y nada más: no se cargan otros controladores, ni DLL que Windows no traiga, ni lo que
+/// digan las variables de entorno. `software` usa WARP, que siempre está en Windows 10/11.
 #[cfg(windows)]
-fn use_software_adapter(setup: &mut eframe::egui_wgpu::WgpuSetup) {
-    if let eframe::egui_wgpu::WgpuSetup::CreateNew(c) = setup {
-        c.instance_descriptor.backends = wgpu::Backends::DX12;
+fn use_directx(setup: &mut eframe::egui_wgpu::WgpuSetup, software: bool) {
+    let eframe::egui_wgpu::WgpuSetup::CreateNew(c) = setup else { return };
+    c.instance_descriptor.backends = wgpu::Backends::DX12;
+    c.instance_descriptor.flags = wgpu::InstanceFlags::from_build_config();
+    c.instance_descriptor.backend_options = wgpu::BackendOptions {
+        dx12: wgpu::Dx12BackendOptions { shader_compiler: wgpu::Dx12Compiler::Fxc, ..Default::default() },
+        ..Default::default()
+    };
+    // La tarjeta en la que está la pantalla: despertar otra más potente solo gasta.
+    c.power_preference = wgpu::PowerPreference::None;
+    if software {
         c.native_adapter_selector = Some(std::sync::Arc::new(|adapters: &[wgpu::Adapter], _surface: Option<&wgpu::Surface<'_>>| {
             adapters
                 .iter()
@@ -45,6 +54,7 @@ fn use_software_adapter(setup: &mut eframe::egui_wgpu::WgpuSetup) {
 }
 
 fn main() -> std::process::ExitCode {
+    raiz_core::sys::harden();
     let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let args: Vec<String> = raw.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     let gfx = crash::init(&args);
@@ -92,9 +102,7 @@ fn main() -> std::process::ExitCode {
             crash::Gfx::Wgpu | crash::Gfx::Software => eframe::Renderer::Wgpu,
             crash::Gfx::Glow => eframe::Renderer::Glow,
         };
-        if gfx == crash::Gfx::Software {
-            use_software_adapter(&mut options.wgpu_options.wgpu_setup);
-        }
+        use_directx(&mut options.wgpu_options.wgpu_setup, gfx == crash::Gfx::Software);
     }
 
     let result = eframe::run_native("raiz", options, Box::new(move |cc| Ok(Box::new(app::RaizApp::new(cc, engine, target)))));

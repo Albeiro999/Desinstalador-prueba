@@ -651,13 +651,19 @@ impl RaizApp {
         let cancel = lang.pick("Cancelar", "Cancel");
         let (title, body, ok, no, danger) = match &confirm {
             Confirm::BatchStart => {
-                let n = self.list.checked.len();
+                const SHOWN: usize = 6;
+                let names: Vec<String> = self.inv.programs.iter().filter(|p| self.list.checked.contains(&p.id)).map(|p| kit::truncate_chars(&p.name, 48)).collect();
+                let n = names.len();
+                let mut who = names.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
+                if n > SHOWN {
+                    who += &lang.fill(" y {} más", " and {} more", &[&(n - SHOWN)]);
+                }
                 (
                     lang.fill("¿Desinstalar {}?", "Uninstall {}?", &[&lang.count(n, ("programa", "programas"), ("program", "programs"))]),
                     if self.settings.permanent_delete {
-                        lang.pick("Van uno detrás de otro. Tienes activado borrar para siempre: lo que quede de ellos no se podrá devolver.", "They go one after another. Permanent delete is on: what they leave behind cannot be put back.").to_string()
+                        lang.fill("{}.\n\nVan uno detrás de otro. Tienes activado borrar para siempre: lo que quede de ellos no se podrá devolver.", "{}.\n\nThey go one after another. Permanent delete is on: what they leave behind cannot be put back.", &[&who])
                     } else {
-                        lang.fill("Van uno detrás de otro. Lo que quede de ellos se guarda {} días por si acaso, y lo que sea tuyo no se toca.", "They go one after another. What they leave behind is kept for {} days just in case, and what is yours is not touched.", &[&days])
+                        lang.fill("{}.\n\nVan uno detrás de otro. Lo que quede de ellos se guarda {} días por si acaso, y lo que sea tuyo no se toca.", "{}.\n\nThey go one after another. What they leave behind is kept for {} days just in case, and what is yours is not touched.", &[&who, &days])
                     },
                     lang.pick("Desinstalar", "Uninstall"),
                     cancel,
@@ -720,9 +726,10 @@ impl RaizApp {
         };
         let p = Palette::of_ctx(ctx);
         let mut answer: Option<bool> = None;
-        let modal = egui::Modal::new(egui::Id::unique("confirm")).show(ctx, |ui| {
-            ui.set_width(440.0);
-            kit::title(ui, &title, 21.0);
+        let frame = Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(18).shadow(kit::shadow(&p)).inner_margin(26);
+        let modal = egui::Modal::new(egui::Id::unique("confirm")).frame(frame).show(ctx, |ui| {
+            ui.set_width(430.0);
+            kit::title(ui, &title, 22.0);
             ui.add_space(4.0);
             ui.add(egui::Label::new(RichText::new(&body).font(theme::body(14.5)).color(p.dim)).wrap());
             ui.add_space(16.0);

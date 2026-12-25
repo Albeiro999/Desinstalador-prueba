@@ -408,7 +408,7 @@ impl RaizApp {
             act = Some(Act::Close);
         }
         // Las capturas de la demo recorren el asistente solas.
-        if let Some(shot) = &self.shot {
+        if let Some(shot) = self.shot.as_ref().filter(|s| wz.step != Step::Done && (s.starts_with("wizard-run") || s.ends_with("done"))) {
             ui.ctx().request_repaint_after(Duration::from_millis(100));
             if shot.starts_with("wizard-run") && wz.step == Step::Prepare && wz.anchors.is_some() && wz.blockers.is_empty() {
                 act = Some(Act::Run);
@@ -471,7 +471,7 @@ impl RaizApp {
                 put(kit::btn(lang.pick("Cancelar", "Cancel")).ghost().show(ui), Act::Close);
                 if !wz.prog.is_store() {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let r = kit::btn(lang.pick("Quitar sin su desinstalador", "Remove without its uninstaller")).ghost().small().enabled(ready).show(ui);
+                        let r = kit::btn(lang.pick("Quitar sin su desinstalador", "Remove without its uninstaller")).short(lang.pick("Quitar sin él", "Remove without it")).ghost().small().enabled(ready).show(ui);
                         put(r.on_hover_text(lang.pick("Para cuando su desinstalador falla: Raíz busca todo lo suyo y lo quita", "For when its uninstaller fails: Raíz finds everything that belongs to it and removes it")), Act::Force);
                     });
                 }
@@ -504,7 +504,7 @@ impl RaizApp {
             Step::StillThere => {
                 put(kit::btn(lang.pick("Volver a intentarlo", "Try again")).icon(icons::ARROWS_CLOCKWISE).primary().show(ui), Act::Run);
                 if !wz.prog.is_store() {
-                    put(kit::btn(lang.pick("Quitar sin su desinstalador", "Remove without its uninstaller")).icon(icons::SHOVEL).show(ui), Act::Force);
+                    put(kit::btn(lang.pick("Quitar sin su desinstalador", "Remove without its uninstaller")).short(lang.pick("Quitar sin él", "Remove without it")).icon(icons::SHOVEL).show(ui), Act::Force);
                 }
                 put(kit::btn(lang.pick("Dejarlo", "Leave it")).ghost().show(ui), Act::Close);
             }
@@ -514,9 +514,10 @@ impl RaizApp {
                 let Some(rec) = wz.record.as_ref().filter(|r| !r.permanent && !r.id.is_empty() && matches!(wz.done, DoneState::Idle | DoneState::Working)) else { return };
                 if rec.bytes > 0 && !rec.personal {
                     let text = lang.fill("Liberar también esos {}", "Free those {} too", &[&fmt_size(lang, rec.bytes)]);
-                    put(kit::btn(&text).enabled(!working).show(ui).on_hover_text(lang.pick("Los borra ya. Después no se pueden devolver.", "Deletes them now. They cannot be put back afterwards.")), Act::Empty);
+                    let short = lang.fill("Liberar {}", "Free {}", &[&fmt_size(lang, rec.bytes)]);
+                    put(kit::btn(&text).short(&short).enabled(!working).show(ui).on_hover_text(lang.pick("Los borra ya. Después no se pueden devolver.", "Deletes them now. They cannot be put back afterwards.")), Act::Empty);
                 }
-                put(kit::btn(lang.pick("Devolver los restos", "Put the leftovers back")).ghost().enabled(!working).show(ui), Act::Undo);
+                put(kit::btn(lang.pick("Devolver los restos", "Put the leftovers back")).short(lang.pick("Devolver", "Put back")).ghost().enabled(!working).show(ui), Act::Undo);
             }
             _ => {}
         });
@@ -963,6 +964,11 @@ fn caption(painter: &egui::Painter, at: Pos2, r: Rect, n: &str, label: &str, s: 
     let h = a.size().y + b.size().y;
     let top = pos2(at.x.clamp(r.left() + 48.0, r.right() - 48.0), at.y.min(r.bottom() - h - 4.0));
     let dy = a.size().y - 1.0;
+    // Un poco de tierra detrás: ni raíces ni líneas cruzan las letras.
+    let mut back = Mesh::default();
+    let c = s.layers[1].lerp_to_gamma(s.layers[3], ((top.y - r.top()) / r.height()).clamp(0.0, 1.0)).gamma_multiply(0.86);
+    disc(&mut back, top + vec2(0.0, h / 2.0), vec2(a.size().x.max(b.size().x) / 2.0 + 14.0, h / 2.0 + 10.0), 0.0, c, c.gamma_multiply(0.0), 1.0);
+    painter.add(Shape::mesh(back));
     painter.galley(top, a, s.text);
     painter.galley(top + vec2(0.0, dy), b, s.dim);
 }

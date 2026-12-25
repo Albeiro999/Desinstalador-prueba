@@ -1,4 +1,6 @@
-# El .exe no depende de VCRUNTIME140.dll: funciona aunque falte el «Visual C++
-# Redistributable» en el equipo.
+# - El .exe no depende de VCRUNTIME140.dll: funciona aunque falte el «Visual C++
+#   Redistributable» en el equipo.
+# - Las DLL de Windows que necesita se cargan solo de System32, aunque haya otra con el mismo
+#   nombre junto a Raíz (0x800 = LOAD_LIBRARY_SEARCH_SYSTEM32).
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/DEPENDENTLOADFLAG:0x800"]

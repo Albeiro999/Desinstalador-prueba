@@ -41,6 +41,27 @@ pub fn animations_enabled() -> bool {
     }
 }
 
+/// Memoria que usa Raíz (solo suya), en bytes.
+pub fn memory() -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        // SAFETY: estructura POD local con su tamaño; el seudo-handle no se cierra.
+        unsafe {
+            let mut c: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+            c.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+            (K32GetProcessMemoryInfo(GetCurrentProcess(), &raw mut c, c.cb) != 0).then_some(c.PagefileUsage as u64)
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let line = status.lines().find_map(|l| l.strip_prefix("RssAnon:"))?;
+        line.trim().trim_end_matches("kB").trim().parse::<u64>().ok().map(|kb| kb * 1024)
+    }
+}
+
 /// La ventana de Raíz: se apunta cuál es y se pinta su barra de título con los colores de Raíz
 /// (Windows 11; en Windows 10 no hace nada).
 pub fn title_bar(frame: &eframe::Frame, back: egui::Color32, text: egui::Color32, dark: bool) {
