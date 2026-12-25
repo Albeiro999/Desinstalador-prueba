@@ -42,6 +42,9 @@ fn use_directx(setup: &mut eframe::egui_wgpu::WgpuSetup, software: bool) {
     };
     // La tarjeta en la que está la pantalla: despertar otra más potente solo gasta.
     c.power_preference = wgpu::PowerPreference::None;
+    // Reservar memoria a medida que hace falta: de serie se apartan casi 200 MB para una ventana.
+    let base = c.device_descriptor.clone();
+    c.device_descriptor = std::sync::Arc::new(move |a| wgpu::DeviceDescriptor { memory_hints: wgpu::MemoryHints::MemoryUsage, ..base(a) });
     if software {
         c.native_adapter_selector = Some(std::sync::Arc::new(|adapters: &[wgpu::Adapter], _surface: Option<&wgpu::Surface<'_>>| {
             adapters
