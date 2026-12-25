@@ -114,13 +114,12 @@ impl NameKeys {
         // Núcleo: quita el fabricante (completo o su primera palabra) del principio del nombre.
         let mut core = String::new();
         for prefix in [vk.as_str(), vendor_first.as_str()] {
-            if !prefix.is_empty() {
-                if let Some(rest) = pk.strip_prefix(prefix) {
-                    let rest = rest.trim();
-                    if !rest.is_empty() {
-                        core = compact(rest);
-                        break;
-                    }
+            if !prefix.is_empty()
+                && let Some(rest) = pk.strip_prefix(prefix) {
+                let rest = rest.trim();
+                if !rest.is_empty() {
+                    core = compact(rest);
+                    break;
                 }
             }
         }

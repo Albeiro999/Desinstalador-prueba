@@ -45,10 +45,9 @@ pub fn is_protected_path(p: &Platform, path: &str) -> bool {
 /// Segmentos de `n` (normalizada) por debajo de la carpeta de perfiles o del perfil.
 /// `Some(["ana", "documents", ...])` si está dentro de `C:\Users`.
 fn profile_segments(d: &KnownDirs, n: &str) -> Option<Vec<String>> {
-    if !d.users.is_empty() {
-        if let Some(rest) = n.strip_prefix(&format!("{}\\", norm(&d.users))) {
-            return Some(rest.split('\\').map(str::to_string).collect());
-        }
+    if !d.users.is_empty()
+        && let Some(rest) = n.strip_prefix(&format!("{}\\", norm(&d.users))) {
+        return Some(rest.split('\\').map(str::to_string).collect());
     }
     // Perfil fuera de C:\Users (poco común): se le da la misma forma.
     if !d.user_profile.is_empty() {
@@ -75,10 +74,9 @@ pub fn is_protected_path_dirs(d: &KnownDirs, path: &str) -> bool {
     }
     // Perfiles: C:\Users\Quien y lo que cuelga directamente de él (Documentos, OneDrive,
     // proyectos...) nunca se tocan enteros. Las carpetas «.algo» sí: son configuración.
-    if let Some(segs) = profile_segments(d, &n) {
-        if segs.len() <= 1 || (segs.len() == 2 && !segs[1].starts_with('.')) {
-            return true;
-        }
+    if let Some(segs) = profile_segments(d, &n)
+        && (segs.len() <= 1 || (segs.len() == 2 && !segs[1].starts_with('.'))) {
+        return true;
     }
     // Raíces conocidas y cualquier antepasado suyo (C:\Users, C:\Users\Ana\AppData...).
     for r in root_dirs(d) {

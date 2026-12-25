@@ -94,12 +94,10 @@ impl UninstallWait {
                 self.all_since.get_or_insert(now);
             }
         }
-        if self.kind == WaitKind::Process {
-            if let Some(r) = running {
-                if !r.main && r.helpers == 0 {
-                    return Some(Why::Finished);
-                }
-            }
+        if self.kind == WaitKind::Process
+            && let Some(r) = running
+            && !r.main && r.helpers == 0 {
+            return Some(Why::Finished);
         }
         let held = |since: Option<Instant>, d: Duration| since.is_some_and(|s| now.saturating_duration_since(s) >= d);
         if held(self.all_since, SETTLE) {

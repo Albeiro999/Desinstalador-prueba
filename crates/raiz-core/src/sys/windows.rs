@@ -692,10 +692,9 @@ impl Drop for DcGuard {
 
 fn split_icon_spec(spec: &str) -> (String, i32) {
     let spec = spec.trim();
-    if let Some(i) = spec.rfind(',') {
-        if let Ok(idx) = spec[i + 1..].trim().parse::<i32>() {
-            return (spec[..i].trim().trim_matches('"').to_string(), idx);
-        }
+    if let Some(i) = spec.rfind(',')
+        && let Ok(idx) = spec[i + 1..].trim().parse::<i32>() {
+        return (spec[..i].trim().trim_matches('"').to_string(), idx);
     }
     (spec.trim_matches('"').to_string(), 0)
 }
@@ -757,15 +756,15 @@ fn icon_to_rgba(icon: &IconGuard) -> Option<IconImage> {
         return None;
     }
     let mut px = dib_pixels(&dc, &color, w, h)?;
-    if px.chunks_exact(4).all(|p| p[3] == 0) {
+    if px.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
         // Sin canal alfa: la opacidad la da la máscara (píxel negro = opaco).
         let m = if mask.0.is_null() { None } else { dib_pixels(&dc, &mask, w, h) };
-        for (i, p) in px.chunks_exact_mut(4).enumerate() {
+        for (i, p) in px.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let opaque = m.as_ref().map(|m| m[i * 4] == 0 && m[i * 4 + 1] == 0 && m[i * 4 + 2] == 0).unwrap_or(true);
             p[3] = if opaque { 255 } else { 0 };
         }
     }
-    for p in px.chunks_exact_mut(4) {
+    for p in px.as_chunks_mut::<4>().0 {
         p.swap(0, 2); // BGRA -> RGBA
     }
     Some(IconImage { width: w as u32, height: h as u32, rgba: px })
@@ -1142,12 +1141,10 @@ impl System for WinSystem {
             if cancel.load(Ordering::Relaxed) || Instant::now() >= deadline {
                 return None;
             }
-            if lbutton_down() {
-                if let Some(pid) = pid_under_cursor() {
-                    if pid != me {
-                        return self.processes().into_iter().find(|p| p.pid == pid);
-                    }
-                }
+            if lbutton_down()
+                && let Some(pid) = pid_under_cursor()
+                && pid != me {
+                return self.processes().into_iter().find(|p| p.pid == pid);
             }
             std::thread::sleep(Duration::from_millis(30));
         }

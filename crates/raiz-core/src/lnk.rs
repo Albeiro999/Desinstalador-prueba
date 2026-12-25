@@ -57,7 +57,7 @@ fn bytes_z(b: &[u8], off: usize) -> &[u8] {
 fn utf16_z(b: &[u8], off: usize) -> Option<String> {
     let s = b.get(off..)?;
     let mut units = Vec::new();
-    for c in s.chunks_exact(2) {
+    for c in s.as_chunks::<2>().0 {
         let u = u16::from_le_bytes([c[0], c[1]]);
         if u == 0 {
             break;
@@ -78,7 +78,7 @@ fn string_data(b: &[u8], off: usize, unicode: bool) -> Option<(String, usize)> {
     if unicode {
         let end = start.checked_add(n.checked_mul(2)?)?;
         let s = b.get(start..end)?;
-        let units: Vec<u16> = s.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = s.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         Some((String::from_utf16_lossy(&units), end))
     } else {
         let end = start.checked_add(n)?;
@@ -174,15 +174,14 @@ pub fn parse(bytes: &[u8]) -> Option<ShellLink> {
             }
             let size = size as usize;
             let Some(sig) = u32_at(bytes, off + 4) else { break };
-            if sig == 0xA000_0001 && size >= 0x314 {
-                if let Some(s) = bytes.get(off + 268..off + 268 + 520) {
-                    let units: Vec<u16> = s
-                        .chunks_exact(2)
-                        .map(|c| u16::from_le_bytes([c[0], c[1]]))
-                        .take_while(|&u| u != 0)
-                        .collect();
-                    link.env_target = non_empty(String::from_utf16_lossy(&units));
-                }
+            if sig == 0xA000_0001 && size >= 0x314
+                && let Some(s) = bytes.get(off + 268..off + 268 + 520) {
+                let units: Vec<u16> = s
+                    .as_chunks::<2>().0.iter()
+                    .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                    .take_while(|&u| u != 0)
+                    .collect();
+                link.env_target = non_empty(String::from_utf16_lossy(&units));
             }
             if sig == 0xA000_0003 && size >= 0x60 {
                 let name = bytes_z(bytes.get(off + 16..off + 32).unwrap_or_default(), 0);

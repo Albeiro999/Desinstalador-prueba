@@ -128,13 +128,11 @@ fn known_folder(p: &Platform, guid: &str) -> Option<String> {
 
 /// Sustituye `{GUID}\resto` por la carpeta conocida.
 fn resolve_known_folder(p: &Platform, name: &str) -> String {
-    if name.starts_with('{') {
-        if let Some(end) = name.find('}') {
-            if let Some(dir) = known_folder(p, &name[..=end]) {
-                let rest = name[end + 1..].trim_start_matches('\\');
-                return if rest.is_empty() { dir } else { winpath::join(&dir, rest) };
-            }
-        }
+    if name.starts_with('{')
+        && let Some(end) = name.find('}')
+        && let Some(dir) = known_folder(p, &name[..=end]) {
+        let rest = name[end + 1..].trim_start_matches('\\');
+        return if rest.is_empty() { dir } else { winpath::join(&dir, rest) };
     }
     name.to_string()
 }
@@ -173,10 +171,9 @@ fn scan_userassist(p: &Platform, idx: &mut UsageIndex, now: DateTime<Utc>) -> Op
                 idx.store.push((family.to_lowercase(), when));
                 continue;
             }
-            if name.to_ascii_lowercase().ends_with(".lnk") {
-                if let Some(target) = lnk_target(p, &name) {
-                    idx.entries.push((winpath::norm(&target), when));
-                }
+            if name.to_ascii_lowercase().ends_with(".lnk")
+                && let Some(target) = lnk_target(p, &name) {
+                idx.entries.push((winpath::norm(&target), when));
             }
             idx.entries.push((winpath::norm(&name), when));
         }

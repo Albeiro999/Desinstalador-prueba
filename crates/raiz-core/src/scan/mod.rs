@@ -135,25 +135,20 @@ pub fn raw_anchor_dirs(p: &Platform, prog: &Program) -> Vec<String> {
     if let Some(cmd) = cmd {
         let expanded = p.expand(cmd);
         // Juegos desinstalados por su lanzador (steam://...): el ejecutable es del lanzador.
-        if !expanded.contains("://") {
-            if let Some((exe, _)) = cmdline::split_command(&expanded, &|s| p.fs.exists(s)) {
-                if !is_system_path(p, &exe) {
-                    if let Some(dir) = winpath::parent(&exe) {
-                        push(&mut dirs, dir);
-                    }
-                }
-            }
+        if !expanded.contains("://")
+            && let Some((exe, _)) = cmdline::split_command(&expanded, &|s| p.fs.exists(s))
+            && !is_system_path(p, &exe)
+            && let Some(dir) = winpath::parent(&exe) {
+            push(&mut dirs, dir);
         }
     }
-    if prog.install_location.as_deref().is_none_or(|s| s.trim().is_empty()) {
-        if let Some(icon) = &prog.display_icon {
-            let path = strip_icon_index(&p.expand(icon));
-            let ext = winpath::extension(&path).unwrap_or_default();
-            if ["exe", "dll", "ico"].contains(&ext.as_str()) && !is_system_path(p, &path) {
-                if let Some(dir) = winpath::parent(&path) {
-                    push(&mut dirs, dir);
-                }
-            }
+    if prog.install_location.as_deref().is_none_or(|s| s.trim().is_empty())
+        && let Some(icon) = &prog.display_icon {
+        let path = strip_icon_index(&p.expand(icon));
+        let ext = winpath::extension(&path).unwrap_or_default();
+        if ["exe", "dll", "ico"].contains(&ext.as_str()) && !is_system_path(p, &path)
+            && let Some(dir) = winpath::parent(&path) {
+            push(&mut dirs, dir);
         }
     }
     // Nombres cortos (`C:\PROGRA~1\Foo`): a la forma larga, o fuera si no se puede saber.
@@ -227,12 +222,10 @@ pub fn prepare(p: &Platform, prog: &Program) -> Anchors {
     let dirs = raw_anchor_dirs(p, prog);
     let mut aliases = Vec::new();
     for d in &dirs {
-        if p.fs.exists(d) {
-            if let Some(short) = p.sys.short_path(d) {
-                if !winpath::eq(&short, d) {
-                    aliases.push((d.clone(), winpath::clean(&short)));
-                }
-            }
+        if p.fs.exists(d)
+            && let Some(short) = p.sys.short_path(d)
+            && !winpath::eq(&short, d) {
+            aliases.push((d.clone(), winpath::clean(&short)));
         }
     }
     let created = dirs.iter().find_map(|d| p.fs.stat(d).and_then(|e| e.created).map(|c| (d.clone(), DateTime::<Utc>::from(c))));
@@ -296,10 +289,9 @@ pub fn autostart_texts(p: &Platform) -> Vec<String> {
     for name in p.reg.subkeys(HKLM, base) {
         let kp = format!(r"{base}\{name}");
         let start = p.reg.value(HKLM, &kp, "Start").and_then(|v| v.as_u32()).unwrap_or(4);
-        if start <= 2 {
-            if let Some(img) = p.reg.string(HKLM, &kp, "ImagePath") {
-                out.push(winpath::norm_text(&service_image(p, &img)));
-            }
+        if start <= 2
+            && let Some(img) = p.reg.string(HKLM, &kp, "ImagePath") {
+            out.push(winpath::norm_text(&service_image(p, &img)));
         }
     }
     for t in tasks::list_tasks(p) {
@@ -472,13 +464,12 @@ impl<'a> Ctx<'a> {
         // 1. Las carpetas del programa, si siguen existiendo. Fuera de las ubicaciones normales
         //    (D:\Cosas) y sin el nombre del programa, solo confianza media: puede haber de todo.
         for d in self.dirs.clone() {
-            if let Some(e) = self.p.fs.stat(&d) {
-                if e.is_dir {
-                    let name = winpath::file_name(&d);
-                    let named = self.keys.product_match(&name) >= NameMatch::ExactShort || self.keys.vendor_match(&name);
-                    let conf = if in_install_root(self.p, &d) || named { Confidence::High } else { Confidence::Medium };
-                    self.add(LeftoverKind::Folder, Target::Path { path: e.path, is_dir: true }, conf, Evidence::IsInstallDir);
-                }
+            if let Some(e) = self.p.fs.stat(&d)
+                && e.is_dir {
+                let name = winpath::file_name(&d);
+                let named = self.keys.product_match(&name) >= NameMatch::ExactShort || self.keys.vendor_match(&name);
+                let conf = if in_install_root(self.p, &d) || named { Confidence::High } else { Confidence::Medium };
+                self.add(LeftoverKind::Folder, Target::Path { path: e.path, is_dir: true }, conf, Evidence::IsInstallDir);
             }
         }
         // 2. Por nombre en las ubicaciones típicas.
@@ -518,12 +509,11 @@ impl<'a> Ctx<'a> {
             }
         }
         // 3. Microsoft Store: datos del paquete.
-        if let Some(fam) = &self.anchors.store_family {
-            if !d.local_app_data.is_empty() {
-                let path = winpath::join(&winpath::join(&d.local_app_data, "Packages"), fam);
-                if self.p.fs.exists(&path) {
-                    self.add(LeftoverKind::Folder, Target::Path { path, is_dir: true }, Confidence::High, Evidence::StoreFamily { family: fam.clone() });
-                }
+        if let Some(fam) = &self.anchors.store_family
+            && !d.local_app_data.is_empty() {
+            let path = winpath::join(&winpath::join(&d.local_app_data, "Packages"), fam);
+            if self.p.fs.exists(&path) {
+                self.add(LeftoverKind::Folder, Target::Path { path, is_dir: true }, Confidence::High, Evidence::StoreFamily { family: fam.clone() });
             }
         }
     }
@@ -701,22 +691,20 @@ impl<'a> Ctx<'a> {
             }
         }
         // Accesos de Windows Installer («anunciados»): el icono vive en C:\Windows\Installer\{código}.
-        if let (Some(code), Some(icon)) = (msi, link.icon_location.as_ref()) {
-            if icon.to_lowercase().contains(code) {
-                self.add(LeftoverKind::Shortcut, target, Confidence::High, Evidence::MsiProductCode { code: code.to_uppercase() });
-                return;
-            }
+        if let (Some(code), Some(icon)) = (msi, link.icon_location.as_ref())
+            && icon.to_lowercase().contains(code) {
+            self.add(LeftoverKind::Shortcut, target, Confidence::High, Evidence::MsiProductCode { code: code.to_uppercase() });
+            return;
         }
         // Acceso roto con el nombre del programa.
         let stem = winpath::file_name(&e.name);
         let stem = stem.strip_suffix(".lnk").or_else(|| stem.strip_suffix(".LNK")).unwrap_or(&stem).to_string();
         let m = self.keys.product_match(&stem);
-        if m >= NameMatch::ExactShort && self.name_owner(&stem, m).is_none() {
-            if let Some(t) = link.target.as_ref().or(link.env_target.as_ref()) {
-                let t = self.p.expand_path(t);
-                if !self.p.fs.exists(&t) {
-                    self.add(LeftoverKind::Shortcut, target, Confidence::Medium, Evidence::ShortcutTarget { target: t });
-                }
+        if m >= NameMatch::ExactShort && self.name_owner(&stem, m).is_none()
+            && let Some(t) = link.target.as_ref().or(link.env_target.as_ref()) {
+            let t = self.p.expand_path(t);
+            if !self.p.fs.exists(&t) {
+                self.add(LeftoverKind::Shortcut, target, Confidence::Medium, Evidence::ShortcutTarget { target: t });
             }
         }
     }
@@ -800,28 +788,26 @@ impl<'a> Ctx<'a> {
 
     fn scan_registry_refs(&mut self) {
         // Entrada de «Agregar o quitar programas».
-        if let Some(k) = &self.anchors.uninstall_key {
-            if self.p.reg.key_exists(k.hive, &k.path) {
-                self.add(LeftoverKind::UninstallEntry, Target::RegKey { hive: k.hive, path: k.path.clone() }, Confidence::High, Evidence::UninstallEntry);
-            }
+        if let Some(k) = &self.anchors.uninstall_key
+            && self.p.reg.key_exists(k.hive, &k.path) {
+            self.add(LeftoverKind::UninstallEntry, Target::RegKey { hive: k.hive, path: k.path.clone() }, Confidence::High, Evidence::UninstallEntry);
         }
         // Windows Installer.
-        if let Some(code) = &self.anchors.msi_product_code {
-            if let Some(packed) = cmdline::pack_guid(code) {
-                let mut keys = vec![
-                    (HKLM, format!(r"SOFTWARE\Classes\Installer\Products\{packed}")),
-                    (HKLM, format!(r"SOFTWARE\Classes\Installer\Features\{packed}")),
-                    (HKCU, format!(r"Software\Microsoft\Installer\Products\{packed}")),
-                    (HKCU, format!(r"Software\Microsoft\Installer\Features\{packed}")),
-                ];
-                let ud = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData";
-                for sid in self.p.reg.subkeys(HKLM, ud) {
-                    keys.push((HKLM, format!(r"{ud}\{sid}\Products\{packed}")));
-                }
-                for (hive, path) in keys {
-                    if self.p.reg.key_exists(hive, &path) {
-                        self.add(LeftoverKind::InstallerData, Target::RegKey { hive, path }, Confidence::High, Evidence::MsiProductCode { code: code.clone() });
-                    }
+        if let Some(code) = &self.anchors.msi_product_code
+            && let Some(packed) = cmdline::pack_guid(code) {
+            let mut keys = vec![
+                (HKLM, format!(r"SOFTWARE\Classes\Installer\Products\{packed}")),
+                (HKLM, format!(r"SOFTWARE\Classes\Installer\Features\{packed}")),
+                (HKCU, format!(r"Software\Microsoft\Installer\Products\{packed}")),
+                (HKCU, format!(r"Software\Microsoft\Installer\Features\{packed}")),
+            ];
+            let ud = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData";
+            for sid in self.p.reg.subkeys(HKLM, ud) {
+                keys.push((HKLM, format!(r"{ud}\{sid}\Products\{packed}")));
+            }
+            for (hive, path) in keys {
+                if self.p.reg.key_exists(hive, &path) {
+                    self.add(LeftoverKind::InstallerData, Target::RegKey { hive, path }, Confidence::High, Evidence::MsiProductCode { code: code.clone() });
                 }
             }
         }
@@ -899,17 +885,15 @@ impl<'a> Ctx<'a> {
     // -------------------------------------------------------------- Clases (COM, tipos de archivo, menús)
 
     fn class_key_refs(&self, hive: Hive, kp: &str) -> Option<String> {
-        if let Some(s) = self.p.reg.string(hive, &format!(r"{kp}\DefaultIcon"), "") {
-            if self.refs(&s) {
-                return Some(s);
-            }
+        if let Some(s) = self.p.reg.string(hive, &format!(r"{kp}\DefaultIcon"), "")
+            && self.refs(&s) {
+            return Some(s);
         }
         let shell = format!(r"{kp}\shell");
         for verb in self.p.reg.subkeys(hive, &shell) {
-            if let Some(s) = self.p.reg.string(hive, &format!(r"{shell}\{verb}\command"), "") {
-                if self.refs(&s) {
-                    return Some(s);
-                }
+            if let Some(s) = self.p.reg.string(hive, &format!(r"{shell}\{verb}\command"), "")
+                && self.refs(&s) {
+                return Some(s);
             }
         }
         None
@@ -947,11 +931,10 @@ impl<'a> Ctx<'a> {
                 'outer: for ver in self.p.reg.subkeys(hive, &gp) {
                     for lcid in self.p.reg.subkeys(hive, &format!(r"{gp}\{ver}")) {
                         for plat in ["win32", "win64"] {
-                            if let Some(s) = self.p.reg.string(hive, &format!(r"{gp}\{ver}\{lcid}\{plat}"), "") {
-                                if self.refs(&s) {
-                                    hit = true;
-                                    break 'outer;
-                                }
+                            if let Some(s) = self.p.reg.string(hive, &format!(r"{gp}\{ver}\{lcid}\{plat}"), "")
+                                && self.refs(&s) {
+                                hit = true;
+                                break 'outer;
                             }
                         }
                     }
@@ -1022,20 +1005,18 @@ impl<'a> Ctx<'a> {
                     self.add(LeftoverKind::FileAssociation, t, Confidence::High, Evidence::ProgIdOfProgram { progid: v.name.clone() });
                 }
             }
-            if let Some(def) = self.p.reg.string(hive, &ep, "") {
-                if progids.contains(&def.to_lowercase()) {
-                    let t = Target::RegValue { hive, path: ep.clone(), name: String::new() };
-                    self.add(LeftoverKind::FileAssociation, t, Confidence::High, Evidence::ProgIdOfProgram { progid: def });
-                }
+            if let Some(def) = self.p.reg.string(hive, &ep, "")
+                && progids.contains(&def.to_lowercase()) {
+                let t = Target::RegValue { hive, path: ep.clone(), name: String::new() };
+                self.add(LeftoverKind::FileAssociation, t, Confidence::High, Evidence::ProgIdOfProgram { progid: def });
             }
         }
         let overlay = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\ShellIconOverlayIdentifiers";
         for name in self.p.reg.subkeys(HKLM, overlay) {
             let kp = format!(r"{overlay}\{name}");
-            if let Some(v) = self.p.reg.string(HKLM, &kp, "") {
-                if clsids.contains(&v.to_lowercase()) {
-                    self.add(LeftoverKind::ShellExtension, Target::RegKey { hive: HKLM, path: kp }, Confidence::High, Evidence::ClsidOfProgram { clsid: v });
-                }
+            if let Some(v) = self.p.reg.string(HKLM, &kp, "")
+                && clsids.contains(&v.to_lowercase()) {
+                self.add(LeftoverKind::ShellExtension, Target::RegKey { hive: HKLM, path: kp }, Confidence::High, Evidence::ClsidOfProgram { clsid: v });
             }
         }
         let approved = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved";
@@ -1191,19 +1172,17 @@ impl<'a> Ctx<'a> {
                 self.exclude(it.location(), ExcludeReason::Protected);
                 continue;
             }
-            if let Target::Path { path, .. } = &it.target {
-                if let Some(owner) = self.path_owner(path) {
-                    self.exclude(path.clone(), ExcludeReason::SharedWith { program: owner });
-                    continue;
-                }
+            if let Target::Path { path, .. } = &it.target
+                && let Some(owner) = self.path_owner(path) {
+                self.exclude(path.clone(), ExcludeReason::SharedWith { program: owner });
+                continue;
             }
-            if let Target::RegKey { hive, path } = &it.target {
-                if let Some(o) = self.others.iter().find(|o| {
-                    o.registry_key.as_ref().is_some_and(|k| k.hive == *hive && k.path.eq_ignore_ascii_case(path))
-                }) {
-                    self.exclude(it.location(), ExcludeReason::SharedWith { program: o.name.clone() });
-                    continue;
-                }
+            if let Target::RegKey { hive, path } = &it.target
+                && let Some(o) = self.others.iter().find(|o| {
+                o.registry_key.as_ref().is_some_and(|k| k.hive == *hive && k.path.eq_ignore_ascii_case(path))
+            }) {
+                self.exclude(it.location(), ExcludeReason::SharedWith { program: o.name.clone() });
+                continue;
             }
             kept.push(it);
         }
