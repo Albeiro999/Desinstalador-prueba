@@ -12,7 +12,7 @@ pub(super) fn add(c: &Ctx) {
         (263, EventKind::Uninstall, "WinZip", "27.0", 21, gb(0.18), gb(0.02)),
         (229, EventKind::Uninstall, "Blender", "3.6", 9, gb(0.74), gb(0.39)),
         (227, EventKind::Uninstall, "Unity Hub", "3.4", 26, gb(3.9), gb(1.6)),
-        (190, EventKind::Orphans, "3 programas que ya no están", "", 17, 0, gb(0.48)),
+        (190, EventKind::Orphans, "Origin", "", 17, 0, gb(0.48)),
         (158, EventKind::Uninstall, "iTunes", "12.13", 33, gb(0.42), gb(0.21)),
         (131, EventKind::Junk, "", "", 0, 0, gb(3.3)),
         (97, EventKind::Forced, "TeamViewer", "15.4", 19, 0, gb(0.13)),

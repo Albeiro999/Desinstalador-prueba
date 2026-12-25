@@ -369,7 +369,7 @@ pub fn event_label(lang: Lang, k: EventKind) -> &'static str {
     let (es, en) = match k {
         EventKind::Uninstall => ("Desinstalado", "Uninstalled"),
         EventKind::Forced => ("Quitado sin su desinstalador", "Removed without its uninstaller"),
-        EventKind::Orphans => ("Sobras de programas que ya no están", "Leftovers from programs that are gone"),
+        EventKind::Orphans => ("Sobras quitadas", "Leftovers removed"),
         EventKind::Junk => ("Archivos temporales", "Temporary files"),
     };
     lang.pick(es, en)
@@ -512,7 +512,7 @@ mod tests {
             assert!(!fate_label(Lang::Es, f).to_lowercase().contains("cuarentena"));
         }
         assert_eq!(fate_label(Lang::Es, Fate::Kept), "Guardado por si acaso");
-        assert_eq!(event_label(Lang::En, EventKind::Orphans), "Leftovers from programs that are gone");
+        assert_eq!(event_label(Lang::En, EventKind::Orphans), "Leftovers removed");
         assert_eq!(startup_source_label(Lang::En, &StartupSource::Task { name: "x".into() }), "Scheduled task");
     }
 }
