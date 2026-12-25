@@ -6,19 +6,6 @@ permissions:
   contents: read
   actions: read
 jobs:
-  normal:
-    runs-on: windows-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v7
-        with:
-          name: raiz-windows-x64
-          path: target/release
-          run-id: 51844093424
-          github-token: ${{ github.token }}
-      - shell: pwsh
-        run: ./.github/scripts/e2e.ps1 -Cli target\release\raiz-cli.exe
   medir:
     runs-on: windows-latest
     timeout-minutes: 45
@@ -35,11 +22,11 @@ jobs:
             Write-Host "MEDIDA vuelta $i total $([int]$t.TotalMilliseconds) ms"
             Get-Content err.txt
           }
-  mutante:
+  e2e:
     strategy:
       fail-fast: false
       matrix:
-        v: [comun, registro, hoy, tuyo, beta, cortafuegos]
+        v: [normal, comun, registro, hoy, tuyo, beta, cortafuegos]
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -48,7 +35,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: e2e
-          save-if: ${{ matrix.v == 'comun' }}
+          save-if: ${{ matrix.v == 'normal' }}
       - run: python -I .github/mutantes.py ${{ matrix.v }}
       - run: cargo build --release -p raiz-cli
       - shell: pwsh

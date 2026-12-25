@@ -80,7 +80,13 @@ function QuitaPar($n, $otro) {
   if (-not $u) { return }
   CompruebaRegistro $u.record $n
   $queda = HuellaPar $n
-  foreach ($k in $queda.Keys) { Comprueba ($queda[$k] -in "(no está)", "") "$n sin lo suyo: $k" }
+  # Las carpetas y claves con su nombre no se tocan: «Beta» no distingue dos programas, así que
+  # no se sabe de cuál de los dos son.
+  $dudoso = "pd", "ad", "ld", "hklm", "hkcu"
+  foreach ($k in $queda.Keys) {
+    if ($k -in $dudoso) { Comprueba ($queda[$k] -ceq $mio[$k]) "$n deja lo que no se sabe de quién es: $k" }
+    else { Comprueba ($queda[$k] -in "(no está)", "") "$n sin lo suyo: $k" }
+  }
   Comprueba (-not (Test-Path "$env:ProgramFiles\$n")) "$n sin su carpeta"
   CompruebaIgual $ajeno (HuellaEntera $otro) "al quitar $n, $otro sigue igual"
   CompruebaOtrasReglas $reglas $suyas "al quitar $n"

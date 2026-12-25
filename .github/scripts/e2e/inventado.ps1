@@ -149,6 +149,7 @@ function QuitaUno($vuelta) {
   Comprueba (-not $porDefecto) "Uno ($vuelta) .rpuno ya no apunta a su tipo ($porDefecto)"
   Comprueba ((Regla "Raiz Prueba Uno") -eq "(no está)") "Uno ($vuelta) sin la regla del cortafuegos en el registro"
   Comprueba (-not (VeRegla "Raiz Prueba Uno")) "Uno ($vuelta) Get-NetFirewallRule ya no ve su regla"
+  DiceReglaEnMarcha "Raiz Prueba Uno" "Uno ($vuelta) quitado"
   CompruebaOtrasReglas $reglas $suyas "Uno ($vuelta)"
   Comprueba ($u.left_untouched -contains $ldUno) "Uno ($vuelta) dice que deja tu partida: $($u.left_untouched -join ', ')"
   Comprueba ((Huella $ldUno) -ceq $antesUno.ld) "Uno ($vuelta) no toca la carpeta con tu partida"

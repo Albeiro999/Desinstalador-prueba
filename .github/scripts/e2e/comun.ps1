@@ -115,7 +115,8 @@ function Existe($loc) {
 # Después de devolver, todo lo que Raíz guardó tiene que estar otra vez. Sin copia solo puede
 # estar lo que el desinstalador aún borraba por su cuenta, dentro de su carpeta ($dir).
 function CompruebaDevuelto($record, $que, $dir) {
-  $hechos = @((Get-Content "$Quarantine\$($record.id)\manifest.json" -Raw | ConvertFrom-Json -Depth 40).entries | Where-Object { $_.status -eq "Done" })
+  # Tras devolver quedan «Restored» (o «Done» lo que no tenía copia); lo que no se pudo quitar no cuenta.
+  $hechos = @((Get-Content "$Quarantine\$($record.id)\manifest.json" -Raw | ConvertFrom-Json -Depth 40).entries | Where-Object { $_.status -in "Done", "Restored" -or $_.status.RestoreFailed })
   $mal = 0
   foreach ($i in $hechos) {
     if ($i.backup.type -eq "none") {
@@ -141,7 +142,13 @@ function Regla($nombre) {
 }
 # Lo que ve el propio Windows, que no lee el registro cada vez.
 function VeRegla($nombre) { [bool](Get-NetFirewallRule -DisplayName $nombre -ErrorAction SilentlyContinue) }
+# Informa de lo que está aplicando ahora mismo el cortafuegos, que puede no ser lo guardado.
+function DiceReglaEnMarcha($nombre, $cuando) {
+  $v = [bool](Get-NetFirewallRule -PolicyStore ActiveStore -DisplayName $nombre -ErrorAction SilentlyContinue)
+  Write-Host "INFO ${cuando}: el cortafuegos en marcha $(if ($v) { 'aplica' } else { 'no aplica' }) la regla $nombre"
+}
 function CompruebaVeRegla($nombre, $que) {
+  DiceReglaEnMarcha $nombre $que
   if (-not (VeRegla $nombre)) {
     try { Restart-Service mpssvc -Force -ErrorAction Stop } catch { Write-Host "   no se puede reiniciar el cortafuegos: $_" }
   }

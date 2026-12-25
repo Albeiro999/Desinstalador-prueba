@@ -8,7 +8,6 @@ m = "crates/raiz-cli/src/main.rs"
 sub(m, "let mut progs = e.programs();", "let mut progs = " + timed('"programs"', "e.programs()") + ";")
 sub(m, "progs.extend(e.store_programs());", "progs.extend(" + timed('"store_programs"', "e.store_programs()") + ");")
 sub(m, "let procs = e.processes();\n    let usage = e.usage_index();", "let procs = " + timed('"processes"', "e.processes()") + ";\n    let usage = " + timed('"usage_index"', "e.usage_index()") + ";")
-sub(m, "map(|p| (p, e.stats(p, &progs, &procs, &usage))).collect();\n\n    if json", "map(|p| (p, " + timed('&p.name', "e.stats(p, &progs, &procs, &usage)") + ")).collect();\n\n    if json")
 g = "crates/raiz-core/src/engine.rs"
 sub(g, "let size = dirs.iter().filter(|d| self.p.fs.exists(d)).map(|d| self.p.fs.dir_size(d)).chain(hosts.iter().map(|h| self.own_size(h))).reduce(u64::saturating_add);",
     "let size = " + timed('format!("  size {dirs:?}")', "dirs.iter().filter(|d| self.p.fs.exists(d)).map(|d| self.p.fs.dir_size(d)).chain(hosts.iter().map(|h| self.own_size(h))).reduce(u64::saturating_add)") + ";")
