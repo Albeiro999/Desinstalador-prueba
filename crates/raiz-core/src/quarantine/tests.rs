@@ -417,6 +417,37 @@ fn empty_containers_only_when_empty() {
     assert!(reg.key_exists(Hive::CurrentUser, r"Software\VendorB\Other"));
 }
 
+/// El `desktop.ini` guarda el icono o el nombre que alguien le puso a la carpeta.
+#[test]
+fn una_carpeta_vacia_vuelve_con_su_desktop_ini() {
+    let (p, _reg, fs) = mem_platform();
+    let dir = winpath::join(&p.dirs.app_data, "Vendor");
+    let ini = winpath::join(&dir, "desktop.ini");
+    let item = || [leftover(LeftoverKind::Folder, Target::DirIfEmpty { path: dir.clone() })];
+    let put = |text: &[u8]| {
+        fs.add_dir(&dir, SystemTime::now());
+        fs.add_file_bytes(&ini, text.to_vec(), SystemTime::now());
+    };
+    put(b"[.ShellClassInfo]");
+    let rec = execute(&p, "X", &item(), &[], false).unwrap();
+    assert!(!fs.exists(&dir) && rec.items[0].status == ItemStatus::Done);
+    assert!(restore(&p, &rec.id).unwrap().failed.is_empty());
+    assert_eq!(fs.read_file(&ini, 99).unwrap(), b"[.ShellClassInfo]");
+    // Si la carpeta ya está otra vez, solo se pone lo que falte: nada se pisa ni se queja.
+    for now in [None, Some(b"otro".to_vec())] {
+        let rec = execute(&p, "X", &item(), &[], false).unwrap();
+        fs.add_dir(&dir, SystemTime::now());
+        if let Some(text) = &now {
+            put(text);
+        }
+        assert_eq!(restore(&p, &rec.id).unwrap().failed, []);
+        assert_eq!(fs.read_file(&ini, 99).unwrap(), now.unwrap_or(b"[.ShellClassInfo]".to_vec()));
+    }
+    // En definitivo no se guarda nada.
+    execute(&p, "X", &item(), &[], true).unwrap();
+    assert!(!fs.exists(&dir));
+}
+
 #[test]
 fn permanent_cannot_be_restored_and_purge() {
     let (p, _reg, fs) = mem_platform();
@@ -528,7 +559,6 @@ fn lo_tuyo_quitado_a_medias_tampoco_caduca() {
 }
 
 #[test]
-#[ignore = "crítico: los días que se guarda son de cada cuenta y la cuarentena es del equipo"]
 fn una_cuenta_no_vacia_antes_de_tiempo_lo_de_otra() {
     // Ana tiene puesto 90 días; Leo, los 7 de serie. Leo abre Raíz dos días seguidos.
     let (mut p, _reg, fs) = mem_platform();
@@ -540,5 +570,12 @@ fn una_cuenta_no_vacia_antes_de_tiempo_lo_de_otra() {
     let later = Utc::now() + chrono::Duration::days(8);
     expire(&p, 7, later).unwrap();
     expire(&p, 7, later + chrono::Duration::days(2)).unwrap();
-    assert_eq!(list(&p).len(), 1, "a Ana aún le quedaban 80 días");
+    let kept = list(&p);
+    assert!(kept.len() == 1 && kept[0].other_account && kept[0].expiry_notice.is_none(), "a Ana aún le quedaban 80 días");
+    // Cuando Raíz se abre desde la cuenta de Ana, mandan sus días.
+    *sys.sid.lock().unwrap() = Some("S-1-5-21-1-1001".into());
+    assert!(!list(&p)[0].other_account);
+    let late = Utc::now() + chrono::Duration::days(91);
+    expire(&p, 90, late).unwrap();
+    assert!(expire(&p, 90, late + chrono::Duration::days(2)).unwrap() > 0 && list(&p).is_empty());
 }

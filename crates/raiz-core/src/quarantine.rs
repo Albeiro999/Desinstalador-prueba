@@ -63,6 +63,9 @@ pub struct Record {
     /// No se puede leer qué es (un corte de luz a medias, el disco): sus archivos siguen ahí.
     #[serde(default)]
     pub damaged: bool,
+    /// La guardó otra cuenta de este equipo: sus días los decide ella, desde aquí no se vacía sola.
+    #[serde(default)]
+    pub other_account: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -233,6 +236,15 @@ impl Manifest {
             personal: self.entries.iter().any(|e| e.personal && kept(e)),
             expiry_notice: self.expiry_notice,
             damaged: false,
+            other_account: false,
+        }
+    }
+
+    /// ¿Es de la cuenta que tiene Raíz abierto? Si no se sabe, sí.
+    fn is_own(&self, p: &Platform) -> bool {
+        match (&self.user, p.sys.user_sid()) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(&b),
+            _ => true,
         }
     }
 }
@@ -617,6 +629,14 @@ fn target_depth(t: &Target) -> usize {
     }
 }
 
+fn io_status(r: io::Result<bool>) -> ItemStatus {
+    match r {
+        Ok(false) => ItemStatus::Done,
+        Ok(true) => ItemStatus::PendingReboot,
+        Err(e) => ItemStatus::Failed(e.to_string()),
+    }
+}
+
 struct Run<'a> {
     p: &'a Platform,
     dir: String,
@@ -681,14 +701,38 @@ impl Run<'_> {
         self.p.fs.write_atomic(abs, data)
     }
 
+    /// Se lleva un archivo o una carpeta a lo guardado.
+    fn keep(&mut self, n: usize, it: &Leftover, path: &str, size: u64) {
+        let p = self.p;
+        let name = winpath::file_name(path);
+        let rel = format!(r"files\{n}\{}", if name.is_empty() { "item".to_string() } else { name });
+        let abs = winpath::join(&self.dir, &rel);
+        if let Err(e) = p.fs.create_dir_all(&winpath::join(&self.dir, &format!(r"files\{n}"))) {
+            return self.note(it, ItemStatus::Failed(format!("{NO_COPY}{e}")));
+        }
+        if !self.begin(it, size, Backup::Moved { stored: rel.clone(), copied: false }) {
+            return;
+        }
+        if p.fs.rename(path, &abs).is_ok() {
+            return self.finish(ItemStatus::Done);
+        }
+        // Otra unidad, o algo de dentro en uso: se copia entero y luego se quita.
+        if let Err(e) = copy_tree(p, path, &abs) {
+            let _ = p.fs.remove_dir_all(&winpath::join(&self.dir, &format!(r"files\{n}")));
+            return self.finish(ItemStatus::Failed(e.to_string()));
+        }
+        if let Some(e) = self.m.entries.last_mut() {
+            e.backup = Backup::Moved { stored: rel, copied: true };
+        }
+        if self.save() {
+            let status = io_status(Remover::new(p, &self.dir).tree(path));
+            self.finish(status);
+        }
+    }
+
     fn remove(&mut self, n: usize, it: &Leftover) {
         let p = self.p;
         let permanent = self.m.permanent;
-        let io_status = |r: io::Result<bool>| match r {
-            Ok(false) => ItemStatus::Done,
-            Ok(true) => ItemStatus::PendingReboot,
-            Err(e) => ItemStatus::Failed(e.to_string()),
-        };
         match &it.target {
             Target::Path { path, is_dir } => {
                 let Some(st) = p.fs.stat(path) else {
@@ -702,30 +746,7 @@ impl Run<'_> {
                     }
                     return;
                 }
-                let name = winpath::file_name(path);
-                let rel = format!(r"files\{n}\{}", if name.is_empty() { "item".to_string() } else { name });
-                let abs = winpath::join(&self.dir, &rel);
-                if let Err(e) = p.fs.create_dir_all(&winpath::join(&self.dir, &format!(r"files\{n}"))) {
-                    return self.note(it, ItemStatus::Failed(format!("{NO_COPY}{e}")));
-                }
-                if !self.begin(it, size, Backup::Moved { stored: rel.clone(), copied: false }) {
-                    return;
-                }
-                if p.fs.rename(path, &abs).is_ok() {
-                    return self.finish(ItemStatus::Done);
-                }
-                // Otra unidad, o algo de dentro en uso: se copia entero y luego se quita.
-                if let Err(e) = copy_tree(p, path, &abs) {
-                    let _ = p.fs.remove_dir_all(&winpath::join(&self.dir, &format!(r"files\{n}")));
-                    return self.finish(ItemStatus::Failed(e.to_string()));
-                }
-                if let Some(e) = self.m.entries.last_mut() {
-                    e.backup = Backup::Moved { stored: rel, copied: true };
-                }
-                if self.save() {
-                    let status = io_status(Remover::new(p, &self.dir).tree(path));
-                    self.finish(status);
-                }
+                self.keep(n, it, path, size);
             }
             Target::DirIfEmpty { path } => {
                 if !p.fs.exists(path) {
@@ -734,6 +755,11 @@ impl Run<'_> {
                 let children = p.fs.list_dir(path);
                 if children.iter().any(|c| !is_ignorable(&c.name)) {
                     return; // Tiene más cosas: se conserva (no es un error).
+                }
+                // Con un desktop.ini (el icono o el nombre que le puso alguien) no está vacía del
+                // todo: se guarda entera, para que vuelva igual.
+                if !permanent && !children.is_empty() {
+                    return self.keep(n, it, path, children.iter().map(|c| c.size).sum());
                 }
                 if self.begin(it, 0, Backup::Container) {
                     for c in &children {
@@ -931,7 +957,7 @@ fn restore_one(p: &Platform, guard: &Guard, dir: &str, e: &Entry, same_user: boo
         return Err(OTHER_ACCOUNT.into());
     }
     match (&e.backup, &e.target) {
-        (Backup::Moved { stored, copied }, Target::Path { path, .. }) => {
+        (Backup::Moved { stored, copied }, Target::Path { path, .. } | Target::DirIfEmpty { path }) => {
             let src = stored_abs(stored)?;
             if !p.fs.exists(&src) {
                 // Ya no hay copia que perder. Si en el sitio hay algo, es que se devolvió y no se
@@ -945,8 +971,9 @@ fn restore_one(p: &Platform, guard: &Guard, dir: &str, e: &Entry, same_user: boo
             if taken && e.status == ItemStatus::PendingReboot {
                 return Err(NEEDS_REBOOT.into());
             }
-            // Si se quedó a medias (algo estaba en uso), se completa lo que falte.
-            if taken && !e.merging {
+            // Si se quedó a medias (algo estaba en uso), se completa lo que falte. Y a una carpeta que
+            // estaba vacía le basta con su desktop.ini, aunque alguien la haya vuelto a crear.
+            if taken && !e.merging && !matches!(e.target, Target::DirIfEmpty { .. }) {
                 return Err(OCCUPIED.into());
             }
             if let Some(parent) = winpath::parent(path) {
@@ -1062,10 +1089,7 @@ pub fn restore(p: &Platform, id: &str) -> Result<RestoreReport> {
     if m.permanent {
         bail!("se borró para siempre: no hay copia");
     }
-    let same_user = match (&m.user, p.sys.user_sid()) {
-        (Some(a), Some(b)) => a.eq_ignore_ascii_case(&b),
-        _ => true,
-    };
+    let same_user = m.is_own(p);
     let guard = Guard::new(p, &[]);
     let mut rep = RestoreReport::default();
     for i in (0..m.entries.len()).rev() {
@@ -1129,7 +1153,7 @@ pub fn list(p: &Platform) -> Vec<Record> {
         .into_iter()
         .filter(|e| e.is_dir && !e.is_link && valid_id(&e.name) && p.fs.is_trusted(&e.path))
         .filter_map(|e| match load(p, &e.path) {
-            Ok(m) => Some(m.record()),
+            Ok(m) => Some(Record { other_account: !m.is_own(p), ..m.record() }),
             Err(_) => {
                 let bytes = p.fs.dir_size(&e.path);
                 let created = e.created.map(DateTime::<Utc>::from).unwrap_or_else(Utc::now);
@@ -1175,29 +1199,33 @@ pub fn purge_older_than(p: &Platform, days: u32) -> Result<u64> {
 }
 
 /// Lo mismo, solo y sin prisas: la primera vez que ve algo caducado lo avisa, para que dé
-/// tiempo a devolverlo, y lo vacía a partir de un día después. Devuelve los bytes liberados.
+/// tiempo a devolverlo, y lo vacía a partir de un día después. Lo de otra cuenta espera a que
+/// Raíz se abra desde ella: puede querer guardarlo más días. Devuelve los bytes liberados.
 pub fn expire(p: &Platform, days: u32, now: DateTime<Utc>) -> Result<u64> {
     let mut total = 0;
     let mut failed = None;
-    for r in older_than(p, days, now) {
+    for r in older_than(p, days, now).into_iter().filter(|r| !r.other_account) {
         // Un aviso dado cuando aún no había caducado (se guardaban menos días) ya no vale.
         let due = r.created + chrono::Duration::days(i64::from(days));
-        match r.expiry_notice.filter(|at| *at >= due) {
-            Some(at) if now - at >= chrono::Duration::hours(NOTICE_HOURS) => match delete(p, &r.id) {
-                Ok(bytes) => total += bytes,
-                Err(e) => failed = failed.or(Some(e)),
-            },
-            Some(at) if at <= now => {}
+        let done = match r.expiry_notice.filter(|at| *at >= due) {
+            Some(at) if now - at >= chrono::Duration::hours(NOTICE_HOURS) => delete(p, &r.id),
+            Some(at) if at <= now => Ok(0),
             // Sin avisar, o avisado con el reloj del equipo mal puesto: se avisa (otra vez).
-            _ => {
-                let dir = record_dir(p, &r.id)?;
-                let mut m = load(p, &dir)?;
-                m.expiry_notice = Some(now);
-                save(p, &dir, &m).with_context(|| format!("no se pudo escribir en {dir}"))?;
-            }
+            _ => notice(p, &r.id, now).map(|()| 0),
+        };
+        match done {
+            Ok(bytes) => total += bytes,
+            Err(e) => failed = failed.or(Some(e)),
         }
     }
     failed.map_or(Ok(total), Err)
+}
+
+fn notice(p: &Platform, id: &str, now: DateTime<Utc>) -> Result<()> {
+    let dir = record_dir(p, id)?;
+    let mut m = load(p, &dir)?;
+    m.expiry_notice = Some(now);
+    save(p, &dir, &m).with_context(|| format!("no se pudo escribir en {dir}"))
 }
 
 #[cfg(test)]

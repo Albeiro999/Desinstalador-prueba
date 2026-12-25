@@ -296,3 +296,32 @@ fn dos_arquitecturas_con_el_mismo_nombre_salen_las_dos() {
     let m = pc.marcado("Codec");
     assert!(m.contains(&r"c:\program files\codec".to_string()) != m.contains(&r"c:\program files (x86)\codec".to_string()), "{m:#?}");
 }
+
+/// Con la beta instalada al lado, lo de la normal se quita entero; y si la beta no tiene nada con su
+/// nombre, puede que sean la misma carpeta: se queda.
+#[test]
+fn con_la_beta_instalada_se_quita_lo_de_la_normal_y_nada_de_la_beta() {
+    let roaming = r"C:\Users\Ana\AppData\Roaming\Acme";
+    let pc = |con_lo_suyo: bool| {
+        let pc = Pc::new();
+        pc.programa("Navegador", &[("DisplayName", "Acme Navegador"), ("Publisher", "Acme"), ("InstallLocation", r"C:\Program Files\Acme\Navegador")])
+            .programa("NavegadorBeta", &[("DisplayName", "Acme Navegador Beta"), ("Publisher", "Acme"), ("InstallLocation", r"C:\Program Files\Acme\Navegador Beta")])
+            .valor(HKCU, r"Software\Acme\Navegador", "Tema", "oscuro")
+            .archivos(&[r"C:\Program Files\Acme\Navegador\n.exe", r"C:\Program Files\Acme\Navegador Beta\n.exe", &format!(r"{roaming}\Navegador\perfil.db")]);
+        if con_lo_suyo {
+            pc.valor(HKCU, r"Software\Acme\Navegador Beta", "Tema", "claro").archivos(&[&format!(r"{roaming}\Navegador Beta\perfil.db")]);
+        }
+        pc
+    };
+    let m = pc(true).marcado("Acme Navegador");
+    marca(&m, r"roaming\acme\navegador");
+    marca(&m, r"hkcu\software\acme\navegador");
+    no_marca(&m, "beta");
+    let m = pc(true).marcado("Acme Navegador Beta");
+    marca(&m, r"roaming\acme\navegador beta");
+    assert!(m.iter().all(|x| !x.contains(r"acme\navegador") || x.contains("beta")), "{m:#?}");
+    // Sin nada con su nombre, la beta usa la misma carpeta (o no se sabe).
+    let m = pc(false).marcado("Acme Navegador");
+    no_marca(&m, r"roaming\acme");
+    no_marca(&m, r"hkcu\software\acme");
+}

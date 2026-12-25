@@ -269,7 +269,7 @@ impl RaizApp {
         self.inv.load = self.next_id();
         self.inv.measuring = true;
         self.inv.measured.clear();
-        worker::load_inventory(self.engine.clone(), self.tx.clone(), self.inv.load, self.settings.quarantine_days);
+        worker::load_inventory(self.engine.clone(), self.tx.clone(), self.inv.load, self.settings.expiry_days());
     }
 
     pub fn check_update(&mut self, asked: bool) {

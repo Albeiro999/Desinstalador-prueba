@@ -26,7 +26,7 @@ const COMMON_WORDS: &[&str] = &[
 ];
 
 /// ¿Dice ser una beta o una versión de prueba? Es otra instalación que la normal.
-fn is_preview(name: &str) -> bool {
+pub(crate) fn is_preview(name: &str) -> bool {
     normalize(name).split(' ').any(|t| t == "beta" || t == "trial")
 }
 

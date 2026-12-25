@@ -508,14 +508,23 @@ impl<'a> Ctx<'a> {
     }
 
     /// Otro programa instalado con un nombre que encaja igual o mejor con esta carpeta/clave.
-    fn name_owner(&self, name: &str, ours: NameMatch) -> Option<String> {
+    /// `siblings` son los nombres que tiene al lado: si la beta instalada tiene ahí la suya
+    /// (`Google\Chrome Beta`), la otra (`Google\Chrome`) no es de ella.
+    fn name_owner(&self, name: &str, ours: NameMatch, siblings: &dyn Fn() -> Vec<String>) -> Option<String> {
+        let has_its_own = |k: &NameKeys| {
+            k.preview && !self.keys.preview && !names::is_preview(name) && siblings().iter().any(|s| names::is_preview(s) && k.product_match(s) >= NameMatch::ExactShort)
+        };
         self.other_keys
             .iter()
             .find(|(k, _)| {
                 let theirs = k.product_match(name);
-                theirs >= NameMatch::ExactShort && theirs >= ours
+                theirs >= NameMatch::ExactShort && theirs >= ours && !has_its_own(k)
             })
             .map(|(_, n)| n.clone())
+    }
+
+    fn names_beside(&self, path: &str) -> Vec<String> {
+        winpath::parent(path).map(|d| self.p.fs.list_dir(&d).into_iter().map(|e| e.name).collect()).unwrap_or_default()
     }
 
     /// ¿Otro programa instalado es del mismo fabricante que esta carpeta?
@@ -603,7 +612,7 @@ impl<'a> Ctx<'a> {
         }
         let m = self.keys.product_match(name);
         if m > NameMatch::None {
-            if let Some(owner) = self.name_owner(name, m) {
+            if let Some(owner) = self.name_owner(name, m, &|| self.names_beside(&e.path)) {
                 self.exclude(e.path.clone(), ExcludeReason::SharedWith { program: owner });
                 return;
             }
@@ -630,7 +639,7 @@ impl<'a> Ctx<'a> {
             }
             let cm = self.keys.product_match(&c.name);
             if cm >= NameMatch::ExactShort {
-                if let Some(owner) = self.name_owner(&c.name, cm) {
+                if let Some(owner) = self.name_owner(&c.name, cm, &|| self.names_beside(&c.path)) {
                     self.exclude(c.path.clone(), ExcludeReason::SharedWith { program: owner });
                     continue;
                 }
@@ -782,7 +791,7 @@ impl<'a> Ctx<'a> {
         let stem = winpath::file_name(&e.name);
         let stem = stem.strip_suffix(".lnk").or_else(|| stem.strip_suffix(".LNK")).unwrap_or(&stem).to_string();
         let m = self.keys.product_match(&stem);
-        if m >= NameMatch::ExactShort && self.name_owner(&stem, m).is_none()
+        if m >= NameMatch::ExactShort && self.name_owner(&stem, m, &|| self.names_beside(&e.path)).is_none()
             && let Some(t) = link.target.as_ref().or(link.env_target.as_ref()) {
             let t = self.p.expand_path(t);
             if !self.p.fs.exists(&t) {
@@ -802,7 +811,7 @@ impl<'a> Ctx<'a> {
                 let path = format!(r"{base}\{sub}");
                 let m = self.keys.product_match(&sub);
                 if m > NameMatch::None {
-                    if let Some(owner) = self.name_owner(&sub, m) {
+                    if let Some(owner) = self.name_owner(&sub, m, &|| self.p.reg.subkeys(hive, base)) {
                         self.exclude(format!(r"{}\{path}", hive.short()), ExcludeReason::SharedWith { program: owner });
                         continue;
                     }
@@ -822,7 +831,7 @@ impl<'a> Ctx<'a> {
                     let cm = self.keys.product_match(&child);
                     let cpath = format!(r"{path}\{child}");
                     if cm >= NameMatch::ExactShort {
-                        if let Some(owner) = self.name_owner(&child, cm) {
+                        if let Some(owner) = self.name_owner(&child, cm, &|| self.p.reg.subkeys(hive, &path)) {
                             self.exclude(format!(r"{}\{cpath}", hive.short()), ExcludeReason::SharedWith { program: owner });
                             continue;
                         }
