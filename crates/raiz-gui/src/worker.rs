@@ -74,6 +74,8 @@ pub enum InvMsg {
 pub enum WizNote {
     NoUninstaller,
     UninstallFailed(String),
+    /// Falló la búsqueda de restos.
+    ScanFailed(String),
 }
 
 pub enum WizMsg {
@@ -85,6 +87,8 @@ pub enum WizMsg {
     RestorePointFailed(String),
     /// Ya está en marcha el desinstalador del programa.
     Uninstalling,
+    /// El programa es de un solo usuario y su desinstalador pide permisos de administrador.
+    NeedsAdmin { exe: String },
     Note(WizNote),
     /// Empieza la búsqueda de restos.
     Scanning,
@@ -111,6 +115,8 @@ pub enum BatchStatus {
     Done { count: usize, bytes: u64, freed: u64, personal: usize },
     StillInstalled,
     NoUninstaller,
+    /// Su desinstalador pide permisos de administrador: hay que hacerlo aparte.
+    NeedsAdmin,
     Error(String),
     Skipped,
     Cancelled,
@@ -143,7 +149,7 @@ pub enum JunkMsg {
     Kind(JunkKind),
     Found(Vec<JunkGroup>),
     Freed(u64),
-    Cleaned(CleanOutcome),
+    Cleaned(Res<CleanOutcome>),
 }
 
 /// Texto legible de la carga de un `panic`.
@@ -191,7 +197,7 @@ pub fn sum_bytes(it: impl IntoIterator<Item = u64>) -> u64 {
 pub fn load_inventory(engine: Engine, tx: Tx, generation: u64, days: u32) {
     thread::spawn(move || {
         let send = |m: InvMsg| tx.send(Msg::Inventory(generation, m));
-        let _ = catch(|| engine.purge_older_than(days));
+        let _ = catch(|| engine.expire(days));
         send_records(&engine, &tx);
         send_disk(&engine, &tx);
         let progs = catch(|| engine.programs()).unwrap_or_default();
@@ -286,7 +292,7 @@ pub fn lookup_path(engine: Engine, tx: Tx, programs: Vec<Program>, path: String)
 pub fn wiz_prepare(engine: Engine, tx: Tx, wid: u64, prog: Program, then_force: bool) {
     thread::spawn(move || {
         let anchors = catch(|| engine.prepare(&prog)).unwrap_or_default();
-        let blockers = catch(|| engine.blocking_processes(&anchors)).unwrap_or_default();
+        let blockers = catch(|| engine.blocking_processes(&prog, &anchors)).unwrap_or_default();
         let can_silent = catch(|| engine.can_uninstall_silently(&prog)).unwrap_or(false);
         let launcher = catch(|| engine.launcher_of(&prog, false)).unwrap_or_default();
         tx.send(Msg::Wiz(wid, WizMsg::Prepared { anchors: anchors.clone(), blockers, can_silent, launcher }));
@@ -296,7 +302,7 @@ pub fn wiz_prepare(engine: Engine, tx: Tx, wid: u64, prog: Program, then_force: 
     });
 }
 
-pub fn wiz_kill(engine: Engine, tx: Tx, wid: u64, anchors: Anchors, pids: Vec<u32>) {
+pub fn wiz_kill(engine: Engine, tx: Tx, wid: u64, prog: Program, anchors: Anchors, pids: Vec<u32>) {
     thread::spawn(move || {
         let mut error = None;
         for pid in pids {
@@ -305,14 +311,17 @@ pub fn wiz_kill(engine: Engine, tx: Tx, wid: u64, anchors: Anchors, pids: Vec<u3
             }
         }
         thread::sleep(Duration::from_millis(300));
-        let list = catch(|| engine.blocking_processes(&anchors)).unwrap_or_default();
+        let list = catch(|| engine.blocking_processes(&prog, &anchors)).unwrap_or_default();
         tx.send(Msg::Wiz(wid, WizMsg::Blockers { list, error }));
     });
 }
 
+#[derive(Clone, Copy)]
 pub struct RunOpts {
     pub silent: bool,
     pub restore_point: bool,
+    /// El usuario aceptó darle permisos de administrador al desinstalador.
+    pub admin: bool,
 }
 
 /// Punto de restauración, desinstalador oficial y búsqueda de restos.
@@ -326,7 +335,8 @@ pub fn wiz_run(engine: Engine, tx: Tx, wid: u64, prog: Program, anchors: Anchors
             }
         }
         send(WizMsg::Uninstalling);
-        let mode = match attempt(|| engine.run_uninstaller(&prog, opts.silent, &cancel)) {
+        let mode = match attempt(|| engine.run_uninstaller(&prog, opts.silent, opts.admin, &cancel)) {
+            Ok(UninstallOutcome::NeedsAdmin { exe }) => return send(WizMsg::NeedsAdmin { exe }),
             Ok(UninstallOutcome::NoUninstaller) => {
                 send(WizMsg::Note(WizNote::NoUninstaller));
                 ScanMode::Forced
@@ -363,7 +373,7 @@ fn wiz_scan_inner(engine: &Engine, tx: &Tx, wid: u64, prog: &Program, anchors: &
         });
     };
     let report = catch(|| engine.scan(prog, anchors, mode, &progress)).unwrap_or_else(|e| {
-        send(WizMsg::Note(WizNote::UninstallFailed(e)));
+        send(WizMsg::Note(WizNote::ScanFailed(e)));
         empty_report(prog)
     });
     send(WizMsg::Report(Box::new(report)));
@@ -418,10 +428,11 @@ fn batch_one(engine: &Engine, prog: &Program, ctl: &BatchControl, permanent: boo
         None => BatchStatus::Uninstalling,
     });
     let anchors = engine.prepare(prog);
-    match engine.run_uninstaller(prog, silent, &ctl.skip) {
+    match engine.run_uninstaller(prog, silent, false, &ctl.skip) {
         Err(e) => return set(BatchStatus::Error(e.to_string())),
         Ok(UninstallOutcome::Cancelled) => return set(if ctl.stopping() { BatchStatus::Cancelled } else { BatchStatus::Skipped }),
         Ok(UninstallOutcome::NoUninstaller) => return set(BatchStatus::NoUninstaller),
+        Ok(UninstallOutcome::NeedsAdmin { .. }) => return set(BatchStatus::NeedsAdmin),
         Ok(UninstallOutcome::Finished { .. }) => {}
     }
     set(BatchStatus::Scanning);
@@ -534,7 +545,7 @@ pub fn scan_cleanup(engine: Engine, tx: Tx, id: u64) {
 pub fn clean_junk(engine: Engine, tx: Tx, id: u64, groups: Vec<JunkGroup>, cancel: Arc<AtomicBool>) {
     thread::spawn(move || {
         let progress = |b| tx.send(Msg::Junk(id, JunkMsg::Freed(b)));
-        let out = catch(|| engine.clean_junk(&groups, &cancel, &progress)).unwrap_or_default();
+        let out = attempt(|| engine.clean_junk(&groups, &cancel, &progress));
         tx.send(Msg::Junk(id, JunkMsg::Cleaned(out)));
         send_records(&engine, &tx);
         send_disk(&engine, &tx);

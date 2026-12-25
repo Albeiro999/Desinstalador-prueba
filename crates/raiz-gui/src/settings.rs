@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -17,9 +18,32 @@ pub enum LangPref {
 #[serde(rename_all = "lowercase")]
 pub enum ThemePref {
     #[default]
-    Dark,
-    Light,
     System,
+    Light,
+    Dark,
+}
+
+/// Tamaño de la letra (y de todo lo demás con ella).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum TextSize {
+    /// El que el usuario haya puesto en Windows.
+    #[default]
+    Auto,
+    Normal,
+    Large,
+    Larger,
+}
+
+/// Animaciones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Motion {
+    /// Como estén en Windows.
+    #[default]
+    Auto,
+    On,
+    Off,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -27,25 +51,37 @@ pub enum ThemePref {
 pub struct Settings {
     pub language: LangPref,
     pub theme: ThemePref,
-    /// Días que los restos permanecen en la cuarentena (1–90).
+    pub text_size: TextSize,
+    pub motion: Motion,
+    /// Días que se guarda por si acaso lo que se quita (1–90).
     pub quarantine_days: u32,
     /// Crear punto de restauración por defecto.
     pub restore_point: bool,
     /// Marcar también los restos de confianza media.
     pub select_medium: bool,
-    /// Borrar definitivamente, sin cuarentena.
+    /// Borrar definitivamente, sin guardar nada.
     pub permanent_delete: bool,
+    /// Enseñar también los componentes que usan otros programas.
+    pub show_components: bool,
+    /// Preguntar una vez al día si hay una versión nueva.
+    pub check_updates: bool,
+    pub last_update_check: Option<DateTime<Utc>>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
             language: LangPref::Auto,
-            theme: ThemePref::Dark,
+            theme: ThemePref::System,
+            text_size: TextSize::Auto,
+            motion: Motion::Auto,
             quarantine_days: 7,
             restore_point: true,
             select_medium: false,
             permanent_delete: false,
+            show_components: false,
+            check_updates: true,
+            last_update_check: None,
         }
     }
 }
@@ -65,6 +101,11 @@ pub fn settings_path() -> Option<PathBuf> {
 }
 
 impl Settings {
+    /// ¿Toca mirar si hay versión nueva? Como mucho, una vez al día.
+    pub fn update_due(&self, now: DateTime<Utc>) -> bool {
+        self.check_updates && self.last_update_check.is_none_or(|t| t > now || now - t > chrono::Duration::hours(20))
+    }
+
     /// Lee ajustes de `path`: ausente, ilegible, corrupto o enorme → valores por defecto.
     pub fn load_from(path: Option<PathBuf>) -> Self {
         const MAX_BYTES: u64 = 1 << 20;
@@ -136,6 +177,14 @@ mod tests {
         std::fs::write(&f, "\u{feff}{\"theme\":\"light\"}").unwrap();
         assert_eq!(Settings::load_from(Some(f)).theme, ThemePref::Light);
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn aviso_de_version_una_vez_al_dia() {
+        let now = Utc::now();
+        let at = |h: i64| Settings { last_update_check: Some(now - chrono::Duration::hours(h)), ..Settings::default() };
+        assert!(Settings::default().update_due(now) && at(21).update_due(now) && at(-5).update_due(now));
+        assert!(!at(3).update_due(now) && !Settings { check_updates: false, ..at(99) }.update_due(now));
     }
 
     #[test]

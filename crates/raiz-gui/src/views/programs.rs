@@ -1,576 +1,880 @@
-//! Pestaña «Programas»: búsqueda, tabla virtualizada y panel de detalles.
+//! Programas: la lista completa, con filtros, orden y la ficha del que está elegido.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::collections::HashSet;
 
-use chrono::Utc;
-use egui::{Align, Align2, Color32, Context, CursorIcon, FontId, Frame, Layout, Margin, Panel, Pos2, Rect, RichText, ScrollArea, Sense, Stroke, TextureHandle, Ui, vec2};
-use raiz_core::model::*;
+use egui::epaint::Mesh;
+use egui::{Align, Align2, CentralPanel, Color32, CursorIcon, EventFilter, Frame, Id, Key, Layout, Margin, Modifiers, Panel, Pos2, Rect, Response, RichText, Role, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
+use raiz_core::model::Program;
 
-use crate::app::{Filter, Hunter, RaizApp, Sort};
-use crate::i18n::{self, Key, Lang, fmt_ago, fmt_date, fmt_size, t, tf};
-use crate::theme::Palette;
-use crate::widgets::{self, BtnStyle};
-use crate::worker;
+use crate::app::{Confirm, Inventory, RaizApp, ToastKind, plant_seed};
+use crate::garden::{Ground, Plant, Roots};
+use crate::i18n::{Lang, fmt_ago, fmt_date, fmt_size, installer_label};
+use crate::kit::{Look, Tick};
+use crate::theme::{self, Palette, Soil};
+use crate::views::wizard::Mode;
+use crate::{icons, kit, worker};
 
-const ROW_H: f32 = 58.0;
-const UNUSED_DAYS: i64 = 180;
-/// Tope de caracteres que se maquetan de un nombre (los reales no llegan, los absurdos no cuelgan la UI).
-const MAX_NAME_CHARS: usize = 200;
-const MAX_FIELD_CHARS: usize = 400;
+const ROW: f32 = 58.0;
+const DETAILS: f32 = 332.0;
+const BIG: u64 = 1 << 30;
+const NEW_DAYS: i64 = 30;
 
-fn info_color(p: &Palette) -> Color32 {
-    if p.dark { Color32::from_rgb(0x6C, 0xAE, 0xFF) } else { Color32::from_rgb(0x2B, 0x6C, 0xC4) }
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Filter {
+    #[default]
+    All,
+    Idle,
+    Big,
+    New,
+    Store,
+    Broken,
+    Components,
 }
 
-fn store_color(p: &Palette) -> Color32 {
-    if p.dark { Color32::from_rgb(0xB1, 0x95, 0xFF) } else { Color32::from_rgb(0x6A, 0x4B, 0xCF) }
+impl Filter {
+    const ALL: [Filter; 7] = [Filter::All, Filter::Idle, Filter::Big, Filter::New, Filter::Store, Filter::Broken, Filter::Components];
+
+    fn label(self, lang: Lang) -> &'static str {
+        match self {
+            Filter::All => lang.pick("Todos", "All"),
+            Filter::Idle => lang.pick("Sin usar", "Not in use"),
+            Filter::Big => lang.pick("Más de 1 GB", "Over 1 GB"),
+            Filter::New => lang.pick("Recién instalados", "Just installed"),
+            Filter::Store => lang.pick("De la Store", "From the Store"),
+            Filter::Broken => lang.pick("Rotos", "Broken"),
+            Filter::Components => lang.pick("Componentes", "Components"),
+        }
+    }
+
+    fn matches(self, inv: &Inventory, p: &Program, components: bool) -> bool {
+        match self {
+            Filter::Components => p.is_runtime,
+            _ if p.is_runtime && !components => false,
+            Filter::All => true,
+            Filter::Idle => inv.idle(p),
+            Filter::Big => inv.size(p).is_some_and(|b| b >= BIG),
+            Filter::New => p.install_date.is_some_and(|d| (0..=NEW_DAYS).contains(&(chrono::Local::now().date_naive() - d).num_days())),
+            Filter::Store => p.is_store(),
+            Filter::Broken => p.is_broken,
+        }
+    }
 }
 
-enum RowEvent {
-    None,
-    Select,
-    Toggle,
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum Sort {
+    Name,
+    #[default]
+    Size,
+    Used,
+    Installed,
 }
 
-enum ProgAction {
-    None,
-    Uninstall(Program),
-    Force(Program),
-    Batch,
+/// De qué depende el orden de la lista.
+#[derive(Clone, PartialEq)]
+struct OrderKey {
+    query: String,
+    filter: Filter,
+    sort: Sort,
+    flip: bool,
+    components: bool,
+}
+
+#[derive(Default)]
+pub struct ListState {
+    pub query: String,
+    filter: Filter,
+    sort: Sort,
+    /// Orden contrario al natural de la columna.
+    flip: bool,
+    pub checked: HashSet<String>,
+    selected: Option<String>,
+    /// Ids en el orden en que se ven.
+    order: Vec<String>,
+    counts: [usize; 7],
+    made: Option<(OrderKey, u64, bool)>,
+    made_at: f64,
+    over: bool,
+    pub want_search: bool,
+    want_focus: bool,
+    scroll_to: bool,
+}
+
+impl ListState {
+    /// Elige un programa quitando lo que pueda esconderlo.
+    pub fn focus(&mut self, id: &str) {
+        self.query.clear();
+        self.filter = Filter::All;
+        self.selected = Some(id.to_string());
+        self.scroll_to = true;
+        self.want_focus = true;
+        self.made = None;
+    }
+
+    pub fn show(&mut self, filter: Filter) {
+        self.query.clear();
+        self.filter = filter;
+        self.selected = None;
+    }
+
+    /// Rehace el orden. Mientras llegan medidas espera a que el ratón no esté encima: las filas
+    /// no se mueven debajo del cursor.
+    fn arrange(&mut self, inv: &Inventory, components: bool, now: f64) {
+        let key = OrderKey { query: fold(&self.query), filter: self.filter, sort: self.sort, flip: self.flip, components };
+        let stale = match &self.made {
+            None => true,
+            Some((k, ..)) if *k != key => true,
+            Some((_, rev, measuring)) => *rev != inv.revision && (*measuring != inv.measuring || (now - self.made_at > 0.8 && !self.over)),
+        };
+        let gone = || self.order.iter().any(|id| inv.get(id).is_none());
+        if !stale && !(self.made.as_ref().is_some_and(|m| m.1 != inv.revision) && gone()) {
+            return;
+        }
+        for (n, f) in self.counts.iter_mut().zip(Filter::ALL) {
+            *n = inv.programs.iter().filter(|p| f.matches(inv, p, components)).count();
+        }
+        let mut v: Vec<&Program> = inv.programs.iter().filter(|p| self.filter.matches(inv, p, components) && (key.query.is_empty() || fold(&p.name).contains(&key.query) || p.publisher.as_deref().is_some_and(|x| fold(x).contains(&key.query)))).collect();
+        v.sort_by_cached_key(|p| fold(&p.name));
+        let used = |p: &Program| inv.stats.get(&p.id).and_then(|s| s.last_used);
+        match self.sort {
+            Sort::Name => {}
+            Sort::Size => v.sort_by_key(|p| std::cmp::Reverse(inv.size(p))),
+            // Los que hace más que no se usan, primero; los que no se sabe, al final.
+            Sort::Used => v.sort_by_key(|p| (used(p).is_none(), used(p))),
+            Sort::Installed => v.sort_by_key(|p| std::cmp::Reverse(p.install_date)),
+        }
+        if self.flip {
+            // Lo desconocido se queda al final en los dos sentidos.
+            let known = v.iter().filter(|p| match self.sort {
+                Sort::Name => true,
+                Sort::Size => inv.size(p).is_some(),
+                Sort::Used => used(p).is_some(),
+                Sort::Installed => p.install_date.is_some(),
+            });
+            let n = known.count();
+            v[..n].reverse();
+        }
+        self.order = v.into_iter().map(|p| p.id.clone()).collect();
+        self.made = Some((key, inv.revision, inv.measuring));
+        self.made_at = now;
+    }
+
+    fn step(&mut self, by: isize) {
+        let Some(last) = self.order.len().checked_sub(1) else { return };
+        let at = self.selected.as_ref().and_then(|s| self.order.iter().position(|x| x == s));
+        let to = match at {
+            Some(i) => i.saturating_add_signed(by).min(last),
+            None if by < 0 => last,
+            None => 0,
+        };
+        self.selected = Some(self.order[to].clone());
+        self.scroll_to = true;
+    }
+}
+
+/// Minúsculas y sin tildes: «musica» encuentra «Música».
+fn fold(s: &str) -> String {
+    s.trim()
+        .chars()
+        .flat_map(char::to_lowercase)
+        .map(|c| match c {
+            'á' | 'à' | 'ä' | 'â' | 'ã' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' | 'õ' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            'ñ' => 'n',
+            'ç' => 'c',
+            c => c,
+        })
+        .collect()
+}
+
+/// Lo que se pide desde la lista o la ficha.
+enum Act {
+    Uninstall(String),
+    Look(String),
+    Force(String),
+    Folder(String),
+    Web(String),
+    Close,
+}
+
+/// Dónde empieza cada columna, según lo que quepa.
+struct Cols {
+    size: f32,
+    used: Option<f32>,
+    installed: Option<f32>,
+    act: Option<f32>,
+    /// Hasta dónde llega el nombre.
+    name_to: f32,
+}
+
+impl Cols {
+    fn new(r: Rect) -> Self {
+        let w = r.width();
+        let mut x = r.right() - 14.0;
+        let mut take = |on: bool, w: f32| {
+            on.then(|| {
+                x -= w;
+                x
+            })
+        };
+        let act = take(w > 560.0, 122.0);
+        let installed = take(w > 850.0, 112.0);
+        let used = take(w > 470.0, 130.0);
+        let size = take(true, 128.0).unwrap_or_default();
+        Cols { size, used, installed, act, name_to: size - 14.0 }
+    }
 }
 
 impl RaizApp {
-    pub fn recompute_view(&mut self) {
-        if !self.view_dirty {
-            return;
-        }
-        self.view_dirty = false;
-        let q = self.query.trim().to_lowercase();
-        let now = Utc::now();
-        let mut idx: Vec<usize> = (0..self.programs.len())
-            .filter(|&i| {
-                let Some(p) = self.programs.get(i) else { return false };
-                let st = self.stats.get(&p.id);
-                let pass = match self.filter {
-                    Filter::All => true,
-                    Filter::Programs => !p.is_store(),
-                    Filter::Store => p.is_store(),
-                    Filter::Autostart => st.is_some_and(|s| s.autostart),
-                    Filter::Unused => st.and_then(|s| s.last_used).is_some_and(|d| (now - d).num_days() > UNUSED_DAYS),
-                    Filter::Broken => p.is_broken,
-                };
-                pass && (q.is_empty() || p.name.to_lowercase().contains(&q) || p.publisher.as_deref().is_some_and(|x| x.to_lowercase().contains(&q)))
-            })
-            .collect();
-        let progs = &self.programs;
-        let stats = &self.stats;
-        match self.sort {
-            Sort::Size => idx.sort_by(|&a, &b| {
-                let sa = stats.get(&progs[a].id).and_then(|s| s.size_bytes);
-                let sb = stats.get(&progs[b].id).and_then(|s| s.size_bytes);
-                sb.cmp(&sa).then_with(|| progs[a].name.to_lowercase().cmp(&progs[b].name.to_lowercase()))
-            }),
-            Sort::Name => idx.sort_by_cached_key(|&i| progs[i].name.to_lowercase()),
-            Sort::LastUsed => idx.sort_by(|&a, &b| {
-                let la = stats.get(&progs[a].id).and_then(|s| s.last_used);
-                let lb = stats.get(&progs[b].id).and_then(|s| s.last_used);
-                match (la, lb) {
-                    (Some(x), Some(y)) => x.cmp(&y),
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (None, None) => std::cmp::Ordering::Equal,
+    pub fn ui_programs(&mut self, ui: &mut Ui) {
+        let mut st = std::mem::take(&mut self.list);
+        let act = self.programs_page(ui, &mut st);
+        self.list = st;
+        let ctx = ui.ctx().clone();
+        let prog = |id: &str| self.inv.get(id).cloned();
+        match act {
+            Some(Act::Uninstall(id)) => {
+                if let Some(p) = prog(&id) {
+                    self.uninstall(p);
                 }
-            }),
-            Sort::Installed => idx.sort_by(|&a, &b| progs[b].install_date.cmp(&progs[a].install_date)),
+            }
+            Some(Act::Look(id)) => {
+                if let Some(p) = prog(&id) {
+                    self.start_wizard(p, Mode::Look);
+                }
+            }
+            Some(Act::Force(id)) => {
+                if let Some(p) = prog(&id) {
+                    self.start_wizard(p, Mode::Forced);
+                }
+            }
+            Some(Act::Folder(dir)) => {
+                if self.engine.p.sys.show_in_explorer(&dir).is_err() {
+                    self.toast(&ctx, ToastKind::Error, self.lang.pick("No se pudo abrir la carpeta.", "The folder could not be opened."));
+                }
+            }
+            Some(Act::Web(url)) => {
+                if self.engine.p.sys.open_web(&url).is_err() {
+                    self.toast(&ctx, ToastKind::Error, self.lang.pick("No se pudo abrir el navegador.", "The browser could not be opened."));
+                }
+            }
+            Some(Act::Close) => self.list.selected = None,
+            None => {}
         }
-        self.view = idx;
     }
 
-    pub fn ui_programs(&mut self, ui: &mut Ui) {
-        self.recompute_view();
+    fn programs_page(&mut self, ui: &mut Ui, st: &mut ListState) -> Option<Act> {
         let p = Palette::of(ui);
-        let mut action = ProgAction::None;
-
-        let side = Panel::right("details")
-            .exact_size(350.0)
-            .resizable(false)
-            .frame(Frame::new().fill(p.panel).inner_margin(Margin::same(20)))
-            .show(ui, |ui| {
-                action = self.details_panel(ui, &p);
-            });
-        let r = side.response.rect;
-        ui.painter().vline(r.left() + 0.5, r.y_range(), Stroke::new(1.0, p.border));
-
-        if !self.checked.is_empty() {
-            let lang = self.lang;
-            let bar = Panel::bottom("batchbar")
-                .frame(Frame::new().fill(p.panel).inner_margin(Margin::symmetric(22, 12)))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        if widgets::button(ui, &tf(lang, Key::BatchUninstall, &[&self.checked.len()]), BtnStyle::primary(&p), true).clicked() {
-                            action = ProgAction::Batch;
+        let lang = self.lang;
+        let mut act = None;
+        st.arrange(&self.inv, self.settings.show_components, ui.input(|i| i.time));
+        if st.selected.as_ref().is_some_and(|id| self.inv.loaded && self.inv.get(id).is_none()) {
+            st.selected = None;
+        }
+        // ---- Barra de los marcados
+        if !st.checked.is_empty() {
+            Panel::bottom("marcados").exact_size(66.0).resizable(false).show_separator_line(false).frame(Frame::new().fill(p.panel).inner_margin(Margin::symmetric(28, 0))).show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    let bytes = worker::sum_bytes(st.checked.iter().filter_map(|id| self.inv.get(id)).filter_map(|q| self.inv.size(q)));
+                    let n = lang.count(st.checked.len(), ("programa", "programas"), ("program", "programs"));
+                    ui.label(RichText::new(n).font(theme::strong(15.5)).color(p.text));
+                    ui.label(RichText::new(fmt_size(lang, bytes)).font(theme::body(15.0)).color(p.dim));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if kit::btn(&lang.fill("Desinstalar {}", "Uninstall {}", &[&st.checked.len()])).icon(icons::TRASH).primary().show(ui).clicked() {
+                            if st.checked.len() == 1 {
+                                act = st.checked.iter().next().cloned().map(Act::Uninstall);
+                            } else {
+                                self.confirm = Some(Confirm::BatchStart);
+                            }
                         }
-                        if widgets::button(ui, t(lang, Key::BatchClear), BtnStyle::secondary(&p), true).clicked() {
-                            self.checked.clear();
+                        if kit::btn(lang.pick("Desmarcar", "Clear")).ghost().show(ui).clicked() {
+                            st.checked.clear();
                         }
                     });
                 });
-            let r = bar.response.rect;
-            ui.painter().hline(r.x_range(), r.top() + 0.5, Stroke::new(1.0, p.border));
-        }
-
-        egui::CentralPanel::default()
-            .frame(Frame::new().fill(p.bg).inner_margin(Margin { left: 22, right: 22, top: 16, bottom: 6 }))
-            .show(ui, |ui| {
-                self.toolbar(ui, &p);
-                ui.add_space(4.0);
-                self.table(ui, &p);
             });
-
-        match action {
-            ProgAction::None => {}
-            ProgAction::Uninstall(prog) => self.start_wizard(prog, false),
-            ProgAction::Force(prog) => self.start_wizard(prog, true),
-            ProgAction::Batch => self.confirm = Some(crate::app::Confirm::BatchStart),
         }
+        // ---- Ficha: al lado si cabe; si no, por encima de la lista
+        let chosen = st.selected.as_ref().and_then(|id| self.inv.get(id)).cloned();
+        let beside = ui.available_width() > 960.0;
+        if let Some(prog) = chosen.as_ref().filter(|_| beside) {
+            Panel::right("ficha").exact_size(DETAILS).resizable(false).show_separator_line(false).frame(Frame::new().fill(p.panel)).show(ui, |ui| self.details(ui, prog, &mut act));
+        }
+        CentralPanel::default().frame(Frame::new().fill(p.bg)).show(ui, |ui| {
+            let full = ui.max_rect();
+            Frame::new().inner_margin(Margin { left: 28, right: 22, top: 22, bottom: 0 }).show(ui, |ui| {
+                self.programs_head(ui, st);
+                ui.add_space(12.0);
+                self.table(ui, st, &mut act);
+            });
+            if let Some(prog) = chosen.as_ref().filter(|_| !beside) {
+                let rect = Rect::from_min_max(pos2(full.right() - DETAILS, full.top()), full.max);
+                // Tapa la lista: lo de debajo no recibe el ratón.
+                ui.interact(rect, Id::unique("ficha-fondo"), Sense::click());
+                ui.painter().add(kit::shadow(&p).as_shape(rect, 0));
+                ui.painter().rect_filled(rect, 0, p.panel);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)), |ui| {
+                    ui.set_clip_rect(rect);
+                    self.details(ui, prog, &mut act);
+                });
+            }
+        });
+        let free = self.confirm.is_none() && !ui.memory(|m| m.focused().is_some_and(|f| f == search_id()));
+        if free && st.selected.is_some() && ui.input(|i| i.key_pressed(Key::Escape)) {
+            act = Some(Act::Close);
+        }
+        act
     }
 
-    fn toolbar(&mut self, ui: &mut Ui, p: &Palette) {
+    fn programs_head(&mut self, ui: &mut Ui, st: &mut ListState) {
         let lang = self.lang;
         ui.horizontal(|ui| {
-            let te = egui::TextEdit::singleline(&mut self.query)
-                .hint_text(t(lang, Key::SearchHint))
-                .desired_width(300.0)
-                .margin(Margin::symmetric(12, 8));
-            if ui.add(te).changed() {
-                self.view_dirty = true;
-            }
-            ui.add_space(8.0);
-            ui.label(widgets::dim(p, t(lang, Key::SortLabel)));
-            let sort_label = |s: Sort| {
-                t(
-                    lang,
-                    match s {
-                        Sort::Size => Key::SortSize,
-                        Sort::Name => Key::SortName,
-                        Sort::LastUsed => Key::SortLastUsed,
-                        Sort::Installed => Key::SortInstalled,
-                    },
-                )
-            };
-            egui::ComboBox::from_id_salt("sort").selected_text(sort_label(self.sort)).width(190.0).show_ui(ui, |ui| {
-                for s in [Sort::Size, Sort::Name, Sort::LastUsed, Sort::Installed] {
-                    if ui.selectable_value(&mut self.sort, s, sort_label(s)).changed() {
-                        self.view_dirty = true;
-                    }
-                }
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let hunting = self.hunter.is_some();
-                if widgets::button_full(ui, t(lang, Key::Hunter), BtnStyle::secondary(p), !hunting, 0.0, true).on_hover_text(t(lang, Key::HunterTip)).clicked() {
-                    let cancel = Arc::new(AtomicBool::new(false));
-                    self.hunter = Some(Hunter { cancel: cancel.clone(), started: Instant::now() });
-                    worker::hunt(self.engine.clone(), self.tx.clone(), self.programs.clone(), cancel);
-                }
-            });
-        });
-        ui.add_space(2.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            for (f, k) in [
-                (Filter::All, Key::FilterAll),
-                (Filter::Programs, Key::FilterPrograms),
-                (Filter::Store, Key::FilterStore),
-                (Filter::Autostart, Key::FilterAutostart),
-                (Filter::Unused, Key::FilterUnused),
-                (Filter::Broken, Key::FilterBroken),
-            ] {
-                if widgets::chip(ui, p, t(lang, k), self.filter == f).clicked() {
-                    self.filter = f;
-                    self.view_dirty = true;
-                }
-            }
-        });
-        ui.add_space(4.0);
-        let total: u64 = worker::sum_bytes(self.view.iter().filter_map(|&i| self.stats.get(&self.programs.get(i)?.id)?.size_bytes));
-        let n = self.view.len();
-        let text = if n == 1 { tf(lang, Key::SummaryOne, &[&fmt_size(lang, total)]) } else { tf(lang, Key::Summary, &[&n, &fmt_size(lang, total)]) };
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(text).color(p.dim).size(13.5));
-            if self.loading || self.store_loading {
-                ui.add(egui::Spinner::new().size(13.0).color(p.dim));
-                if !self.loading {
-                    ui.label(RichText::new(t(lang, Key::LoadingStore)).color(p.dim).size(12.5));
-                }
-            }
-        });
-    }
-
-    fn table(&mut self, ui: &mut Ui, p: &Palette) {
-        let lang = self.lang;
-        if self.loading {
-            ui.add_space(60.0);
-            ui.vertical_centered(|ui| {
-                ui.add(egui::Spinner::new().size(28.0).color(p.accent));
-                ui.add_space(8.0);
-                ui.label(widgets::dim(p, t(lang, Key::Loading)));
-            });
-            return;
-        }
-        if self.view.is_empty() {
-            ui.add_space(60.0);
-            ui.vertical_centered(|ui| ui.label(widgets::dim(p, t(lang, Key::NoResults))));
-            return;
-        }
-        let width = ui.available_width();
-        let (size_w, last_w, inst_w) = (136.0, 112.0, 96.0);
-        let cols = Cols { size_x: width - size_w - last_w - inst_w - 8.0, last_x: width - last_w - inst_w - 8.0, inst_x: width - inst_w - 8.0 };
-
-        // cabecera de la tabla
-        let (hr, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
-        let hp = ui.painter();
-        let f = FontId::proportional(12.0);
-        hp.text(Pos2::new(hr.left() + 78.0, hr.center().y), Align2::LEFT_CENTER, t(lang, Key::ColProgram), f.clone(), p.dim);
-        hp.text(Pos2::new(hr.left() + cols.size_x, hr.center().y), Align2::LEFT_CENTER, t(lang, Key::ColSize), f.clone(), p.dim);
-        hp.text(Pos2::new(hr.left() + cols.last_x, hr.center().y), Align2::LEFT_CENTER, t(lang, Key::ColLastUsed), f.clone(), p.dim);
-        hp.text(Pos2::new(hr.left() + cols.inst_x, hr.center().y), Align2::LEFT_CENTER, t(lang, Key::ColInstalled), f, p.dim);
-        hp.hline(hr.x_range(), hr.bottom(), Stroke::new(1.0, p.border));
-
-        let mut event: Option<(String, RowEvent)> = None;
-        let mut area = ScrollArea::vertical().auto_shrink([false, false]);
-        if let Some(pos) = self.scroll_to.take() {
-            area = area.vertical_scroll_offset((pos as f32 * ROW_H - 3.0 * ROW_H).max(0.0));
-        }
-        area.show_rows(ui, ROW_H, self.view.len(), |ui, range| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for row in range {
-                // La lista puede cambiar entre fotogramas: nunca se indexa a ciegas.
-                let Some(prog) = self.view.get(row).and_then(|&i| self.programs.get(i)) else {
-                    ui.allocate_exact_size(vec2(ui.available_width().max(0.0), ROW_H), Sense::hover());
-                    continue;
-                };
-                let st = self.stats.get(&prog.id);
-                let icon = self.icons.get(&prog.id);
-                let sel = self.selected.as_deref() == Some(prog.id.as_str());
-                let chk = self.checked.contains(&prog.id);
-                let ev = paint_row(ui, p, lang, prog, st, icon, self.max_size, sel, chk, &cols);
-                if !matches!(ev, RowEvent::None) {
-                    event = Some((prog.id.clone(), ev));
-                }
-            }
-        });
-        if let Some((id, ev)) = event {
-            match ev {
-                RowEvent::Select => self.selected = Some(id),
-                RowEvent::Toggle => {
-                    if !self.checked.remove(&id) {
-                        self.checked.insert(id);
-                    }
-                }
-                RowEvent::None => {}
-            }
-        }
-    }
-
-    fn details_panel(&mut self, ui: &mut Ui, p: &Palette) -> ProgAction {
-        let lang = self.lang;
-        let Some(prog) = self.selected.as_ref().and_then(|id| self.program_by_id(id)).cloned() else {
-            ui.add_space(80.0);
-            ui.vertical_centered(|ui| {
-                ui.add(egui::Image::new(&self.logo).fit_to_exact_size(vec2(72.0, 72.0)).tint(Color32::WHITE.gamma_multiply(0.55)));
-                ui.add_space(10.0);
-                ui.add(egui::Label::new(RichText::new(t(lang, Key::SelectProgram)).color(p.text)).wrap());
-                ui.add_space(4.0);
-                ui.add(egui::Label::new(RichText::new(t(lang, Key::SelectProgramHint)).color(p.dim).size(13.0)).wrap());
-            });
-            return ProgAction::None;
-        };
-        let st = self.stats.get(&prog.id).cloned();
-        let mut action = ProgAction::None;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
-            let (r, _) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::hover());
-            paint_icon(ui.painter(), r, &prog.name, self.icons.get(&prog.id), 48.0, p.dark);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
-                ui.add(egui::Label::new(RichText::new(widgets::truncate_chars(&prog.name, MAX_NAME_CHARS)).size(17.0).color(p.text).strong()).wrap());
-                if let Some(pb) = &prog.publisher {
-                    ui.label(RichText::new(widgets::truncate_chars(pb, MAX_NAME_CHARS)).color(p.dim).size(13.0));
+                kit::title(ui, lang.pick("Programas", "Programs"), 27.0);
+                let (done, all) = self.inv.progress();
+                let bytes = worker::sum_bytes(self.inv.real().filter_map(|q| self.inv.size(q)));
+                let sub = if !self.inv.loaded {
+                    lang.pick("Mirando qué hay instalado…", "Looking at what is installed…").to_string()
+                } else if self.inv.measuring && done < all {
+                    lang.fill("Midiendo… {} de {}", "Measuring… {} of {}", &[&done, &all])
+                } else {
+                    lang.fill("{} · {}", "{} · {}", &[&lang.count(self.inv.real().count(), ("programa", "programas"), ("program", "programs")), &fmt_size(lang, bytes)])
+                };
+                kit::dim(ui, sub);
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if kit::icon_btn(ui, icons::ARROWS_CLOCKWISE, lang.pick("Volver a mirar (F5)", "Look again (F5)"), !self.inv.measuring).clicked() {
+                    self.reload_inventory();
+                }
+                let tip = lang.pick("Señala una ventana y Raíz te dice de qué programa es", "Point at a window and Raíz tells you which program it belongs to");
+                if kit::icon_btn(ui, icons::CROSSHAIR, tip, self.hunter.is_none() && self.inv.loaded).clicked() {
+                    self.start_hunter();
+                }
+                let w = (ui.available_width() - 12.0).clamp(150.0, 300.0);
+                let r = kit::search(ui, search_id(), &mut st.query, lang.pick("Buscar", "Search"), lang.pick("Borrar la búsqueda", "Clear the search"), w);
+                if std::mem::take(&mut st.want_search) {
+                    r.request_focus();
+                }
+                if r.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown)) {
+                    st.want_focus = true;
+                    if st.selected.is_none() {
+                        st.step(1);
+                    }
                 }
             });
         });
-        if prog.is_broken || prog.is_runtime || prog.is_store() {
-            ui.add_space(10.0);
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-            if prog.is_broken {
-                widgets::badge(ui, t(lang, Key::BadgeBroken), p.danger);
-            }
-            if prog.is_runtime {
-                widgets::badge(ui, t(lang, Key::BadgeRuntime), p.warn);
-            }
-            if prog.is_store() {
-                widgets::badge(ui, t(lang, Key::BadgeStore), store_color(p));
-            }
-        });
-        if prog.is_runtime {
-            ui.add_space(8.0);
-            warn_box(ui, p, t(lang, Key::RuntimeWarn), p.warn);
-        }
-        if prog.is_broken {
-            ui.add_space(8.0);
-            warn_box(ui, p, t(lang, Key::BrokenHint), p.danger);
-        }
         ui.add_space(12.0);
-        let dash = || "—".to_string();
-        let calc = t(lang, Key::Calculating).to_string();
-        let mut rows: Vec<(Key, String)> = Vec::new();
-        rows.push((Key::DetVersion, prog.version.as_deref().map(|v| widgets::truncate_chars(v, MAX_FIELD_CHARS)).unwrap_or_else(dash)));
-        if let Some(loc) = &prog.install_location {
-            rows.push((Key::DetFolder, widgets::middle_truncate(loc, MAX_FIELD_CHARS)));
-        }
-        rows.push((Key::DetSize, st.as_ref().and_then(|s| s.size_bytes).map(|b| fmt_size(lang, b)).unwrap_or_else(|| if st.is_some() { dash() } else { calc.clone() })));
-        rows.push((Key::DetInstalled, prog.install_date.map(|d| fmt_date(lang, d)).unwrap_or_else(dash)));
-        rows.push((Key::DetLastUsed, match &st {
-            Some(s) => s.last_used.map(|d| fmt_ago(lang, d)).unwrap_or_else(dash),
-            None => calc.clone(),
-        }));
-        rows.push((Key::DetProcesses, match &st {
-            Some(s) if s.running_processes > 0 => tf(lang, Key::ProcessesFmt, &[&s.running_processes, &fmt_size(lang, s.ram_bytes)]),
-            Some(_) => t(lang, Key::NotRunning).to_string(),
-            None => calc.clone(),
-        }));
-        rows.push((Key::DetAutostart, match &st {
-            Some(s) => t(lang, if s.autostart { Key::Yes } else { Key::No }).to_string(),
-            None => calc,
-        }));
-        rows.push((Key::DetInstaller, i18n::installer_label(lang, &prog).to_string()));
-        egui::Grid::new("detail_grid").num_columns(2).spacing([14.0, 9.0]).show(ui, |ui| {
-            for (k, v) in rows {
-                ui.label(RichText::new(t(lang, k)).color(p.dim).size(13.0));
-                ui.add(egui::Label::new(RichText::new(v).color(p.text).size(13.5)).wrap());
-                ui.end_row();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+            for (f, n) in Filter::ALL.into_iter().zip(st.counts) {
+                // Un filtro vacío no aporta nada, salvo que sea el elegido.
+                if (n > 0 || f == Filter::All || f == st.filter) && kit::chip(ui, f.label(lang), Some(n), st.filter == f).clicked() {
+                    st.filter = f;
+                }
             }
         });
-        ui.add_space(18.0);
-        let w = ui.available_width();
-        let uninstall_style = if prog.is_broken { BtnStyle::secondary(p) } else { BtnStyle::primary(p) };
-        if widgets::button_sized(ui, t(lang, Key::Uninstall), uninstall_style, true, w).clicked() {
-            action = ProgAction::Uninstall(prog.clone());
+    }
+
+    fn table(&mut self, ui: &mut Ui, st: &mut ListState, act: &mut Option<Act>) {
+        let (p, lang) = (Palette::of(ui), self.lang);
+        let area = ui.available_rect_before_wrap();
+        let cols = Cols::new(area);
+        self.table_head(ui, st, &cols, &p);
+        if st.order.is_empty() {
+            return match (self.inv.loaded, st.query.is_empty()) {
+                (false, _) => kit::waiting(ui, lang.pick("Mirando qué hay instalado…", "Looking at what is installed…")),
+                (_, false) => kit::empty(ui, "lupa", lang.pick("Nada con ese nombre", "Nothing with that name"), lang.pick("Prueba con otra palabra, o arrastra aquí el acceso directo del programa.", "Try another word, or drag the program's shortcut here.")),
+                (_, true) if st.filter == Filter::Idle => {
+                    let text = if self.inv.measuring { lang.pick("Aún se está mirando cuándo se abrió cada uno.", "Still checking when each one was opened.") } else { lang.pick("Windows no recuerda ninguno que lleve meses sin abrirse.", "Windows does not remember any that has not been opened for months.") };
+                    kit::empty(ui, "hoja", lang.pick("Nada olvidado", "Nothing forgotten"), text)
+                }
+                _ => kit::empty(ui, "vacio", lang.pick("Aquí no hay nada", "Nothing here"), lang.pick("Prueba con otro filtro.", "Try another filter.")),
+            };
         }
-        let force_style = if prog.is_broken { BtnStyle::primary(p) } else { BtnStyle::secondary(p) };
-        if widgets::button_sized(ui, t(lang, Key::ForceRemove), force_style, true, w).on_hover_text(t(lang, Key::ForceTip)).clicked() {
-            action = ProgAction::Force(prog.clone());
+
+        // Un solo elemento con foco para toda la lista: se recorre con las flechas.
+        let id = Id::unique("lista");
+        let view = ui.available_rect_before_wrap();
+        let list = ui.interact(view, id, Sense::focusable_noninteractive());
+        let place = st.selected.as_ref().and_then(|s| st.order.iter().position(|x| x == s));
+        list.widget_info(|| {
+            let now = place.and_then(|i| Some((i, self.inv.get(st.order.get(i)?)?)));
+            let text = now.map_or_else(|| lang.pick("Programas", "Programs").to_string(), |(i, q)| format!("{}, {}, {}, {}", q.name, self.inv.size(q).map(|b| fmt_size(lang, b)).unwrap_or_default(), self.last_use(q).0, lang.fill("{} de {}", "{} of {}", &[&(i + 1), &st.order.len()])));
+            WidgetInfo::labeled(Role::List, true, text)
+        });
+        if std::mem::take(&mut st.want_focus) {
+            list.request_focus();
         }
-        if cfg!(windows) && !self.engine.is_demo() {
-            if let Some(loc) = &prog.install_location {
-                if widgets::button_sized(ui, t(lang, Key::OpenFolder), BtnStyle::ghost(p), true, w).clicked() {
-                    crate::sys::open_folder(loc);
+        if list.has_focus() {
+            ui.memory_mut(|m| m.set_focus_lock_filter(id, EventFilter { vertical_arrows: true, ..Default::default() }));
+            self.list_keys(ui, st, (view.height() / ROW) as isize, act);
+        }
+
+        let biggest = st.order.iter().filter_map(|id| self.inv.get(id)).filter_map(|q| self.inv.size(q)).max().unwrap_or(1).max(1);
+        let mut scroll = ScrollArea::vertical().id_salt("filas").auto_shrink([false, false]);
+        if std::mem::take(&mut st.scroll_to) {
+            if let Some(i) = st.selected.as_ref().and_then(|s| st.order.iter().position(|x| x == s)) {
+                let top = i as f32 * ROW;
+                let offset = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+                if top < offset {
+                    scroll = scroll.vertical_scroll_offset((top - ROW * 0.5).max(0.0));
+                } else if top + ROW > offset + view.height() {
+                    scroll = scroll.vertical_scroll_offset(top + ROW * 1.5 - view.height());
                 }
             }
         }
-        action
-    }
-
-    /// Resalta la ventana cuando se arrastran archivos y procesa los que se sueltan.
-    pub fn ui_drop_overlay(&mut self, ctx: &Context) {
-        let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
-        if hovering {
-            let dark = ctx.global_style().visuals.dark_mode;
-            let p = if dark { Palette::dark() } else { Palette::light() };
-            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop_overlay")));
-            let r = ctx.content_rect();
-            painter.rect_filled(r, 0, p.bg.gamma_multiply(0.82));
-            painter.rect_stroke(r.shrink(14.0), 16, Stroke::new(2.5, p.accent), egui::StrokeKind::Inside);
-            painter.text(r.center(), Align2::CENTER_CENTER, t(self.lang, Key::DropHere), FontId::proportional(22.0), p.accent);
-        }
-        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
-        for f in dropped {
-            let path = f.path().to_string_lossy().into_owned();
-            worker::lookup_path(self.engine.clone(), self.tx.clone(), self.programs.clone(), path);
-        }
-    }
-
-    /// Cuenta atrás del modo cazador.
-    pub fn ui_hunter(&mut self, ctx: &Context) {
-        let Some(h) = &self.hunter else { return };
-        let left = 10.0 - h.started.elapsed().as_secs_f32();
-        let dark = ctx.global_style().visuals.dark_mode;
-        let p = if dark { Palette::dark() } else { Palette::light() };
-        let lang = self.lang;
-        let mut cancel = false;
-        egui::Area::new(egui::Id::unique("hunter"))
-            .order(egui::Order::Tooltip)
-            .anchor(Align2::CENTER_TOP, vec2(0.0, 96.0))
-            .show(ctx, |ui| {
-                Frame::new()
-                    .fill(p.card)
-                    .stroke(Stroke::new(1.5, p.accent))
-                    .corner_radius(12)
-                    .inner_margin(Margin::symmetric(18, 14))
-                    .shadow(egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(110) })
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 14.0;
-                            let (r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
-                            widgets::paint_target(ui.painter(), r.center(), 11.0, p.accent);
-                            ui.label(RichText::new(t(lang, Key::HunterPrompt)).color(p.text));
-                            ui.label(RichText::new(format!("{} s", left.max(0.0).ceil() as i32)).size(20.0).color(p.accent));
-                            if widgets::button(ui, t(lang, Key::HunterCancel), BtnStyle::secondary(&p), true).clicked() {
-                                cancel = true;
-                            }
-                        });
-                    });
-            });
-        if cancel {
-            if let Some(h) = self.hunter.take() {
-                h.cancel.store(true, Ordering::SeqCst);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let order = std::mem::take(&mut st.order);
+        let out = scroll.show_rows(ui, ROW, order.len(), |ui, range| {
+            for pid in &order[range] {
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
+                if let Some(q) = self.inv.get(pid) {
+                    let cols = Cols::new(Rect::from_x_y_ranges(area.x_range(), rect.y_range()));
+                    self.row(ui, st, q, rect, &cols, biggest, list.has_focus(), act);
+                }
             }
-        } else {
-            ctx.request_repaint_after(Duration::from_millis(120));
-        }
-    }
-}
-
-struct Cols {
-    size_x: f32,
-    last_x: f32,
-    inst_x: f32,
-}
-
-fn warn_box(ui: &mut Ui, p: &Palette, text: &str, color: Color32) {
-    Frame::new()
-        .fill(color.gamma_multiply(0.12))
-        .stroke(Stroke::new(1.0, color.gamma_multiply(0.45)))
-        .corner_radius(8)
-        .inner_margin(Margin::symmetric(12, 9))
-        .show(ui, |ui| {
-            ui.add(egui::Label::new(RichText::new(text).color(p.text).size(13.0)).wrap());
         });
+        st.order = order;
+        ui.data_mut(|d| d.insert_temp(id, out.state.offset.y));
+        st.over = ui.rect_contains_pointer(view);
+        // La lista se difumina al llegar a la barra de abajo.
+        if out.state.offset.y + view.height() < out.content_size.y - 4.0 {
+            fade(ui, Rect::from_min_max(pos2(view.left() - 6.0, view.bottom() - 26.0), pos2(view.right(), view.bottom())), p.bg);
+        }
+    }
+
+    fn list_keys(&mut self, ui: &mut Ui, st: &mut ListState, page: isize, act: &mut Option<Act>) {
+        for (key, by) in [(Key::ArrowDown, 1), (Key::ArrowUp, -1), (Key::PageDown, page.max(1)), (Key::PageUp, -page.max(1)), (Key::Home, isize::MIN), (Key::End, isize::MAX)] {
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
+                st.step(by);
+            }
+        }
+        let Some(id) = st.selected.clone() else { return };
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space)) && !st.checked.remove(&id) {
+            st.checked.insert(id.clone());
+        }
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter) || i.consume_key(Modifiers::NONE, Key::Delete)) {
+            *act = Some(Act::Uninstall(id));
+        }
+    }
+
+    fn table_head(&self, ui: &mut Ui, st: &mut ListState, cols: &Cols, p: &Palette) {
+        let lang = self.lang;
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
+        // Casilla que marca todo lo que se ve.
+        let on = st.order.iter().filter(|id| st.checked.contains(*id)).count();
+        let box_rect = Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), vec2(26.0, 26.0));
+        let all = ui.interact(box_rect, Id::unique("todos"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let tip = lang.pick("Marcar todos los que se ven", "Tick all the ones shown");
+        all.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on > 0 && on == st.order.len(), tip));
+        kit::paint_tick(ui.painter(), box_rect.center(), Tick::of(on, st.order.len()), all.hovered(), p);
+        if all.has_focus() {
+            ui.painter().rect_stroke(box_rect, 8, Stroke::new(2.0, p.info), StrokeKind::Inside);
+        }
+        if all.on_hover_text(tip).clicked() {
+            if on == st.order.len() {
+                for id in &st.order {
+                    st.checked.remove(id);
+                }
+            } else {
+                st.checked.extend(st.order.iter().cloned());
+            }
+        }
+        let mut col = |x: f32, sort: Sort, text: &str| {
+            let current = st.sort == sort;
+            let color = if current { p.text } else { p.dim };
+            let g = kit::galley(ui.painter(), text, theme::strong(13.0), color);
+            let r = Rect::from_min_size(pos2(x - 6.0, rect.top()), vec2(g.size().x + 28.0, rect.height()));
+            let resp = ui.interact(r, Id::unique("orden").with(text), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            resp.widget_info(|| WidgetInfo::selected(Role::ColumnHeader, true, current, text));
+            let w = g.size().x;
+            ui.painter().galley_with_override_text_color(pos2(x, rect.center().y - g.size().y / 2.0), g, if resp.hovered() { p.text } else { color });
+            if current {
+                // La flecha dice hacia dónde crece lo que se ordena.
+                let up = matches!(sort, Sort::Name | Sort::Used) != st.flip;
+                ui.painter().text(pos2(x + w + 11.0, rect.center().y), Align2::CENTER_CENTER, if up { icons::ARROW_UP } else { icons::ARROW_DOWN }, theme::icon(13.0), p.text);
+            }
+            if resp.has_focus() {
+                ui.painter().rect_stroke(r, 8, Stroke::new(2.0, p.info), StrokeKind::Inside);
+            }
+            if resp.clicked() {
+                st.flip = current && !st.flip;
+                st.sort = sort;
+            }
+        };
+        col(rect.left() + 42.0, Sort::Name, lang.pick("Nombre", "Name"));
+        col(cols.size, Sort::Size, lang.pick("Ocupa", "Size"));
+        if let Some(x) = cols.used {
+            col(x, Sort::Used, lang.pick("Último uso", "Last used"));
+        }
+        if let Some(x) = cols.installed {
+            col(x, Sort::Installed, lang.pick("Instalado", "Installed"));
+        }
+        ui.painter().hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, p.border));
+    }
+
+    /// Texto y color del último uso.
+    fn last_use(&self, q: &Program) -> (String, bool) {
+        let lang = self.lang;
+        match self.inv.stats.get(&q.id) {
+            None => ("…".into(), true),
+            Some(s) if s.running_processes > 0 => (lang.pick("Abierto ahora", "Open now").into(), false),
+            Some(s) => s.last_used.map_or_else(|| (lang.pick("Sin datos", "No data").into(), true), |t| (fmt_ago(lang, t), false)),
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn row(&self, ui: &mut Ui, st: &mut ListState, q: &Program, rect: Rect, cols: &Cols, biggest: u64, focus: bool, act: &mut Option<Act>) {
+        let (p, lang) = (Palette::of(ui), self.lang);
+        let rect = rect.shrink2(vec2(0.0, 1.0)).with_max_x(rect.right() - 6.0);
+        let id = Id::unique("fila").with(&q.id);
+        let resp = ui.interact(rect, id, Sense::CLICK);
+        let chosen = st.selected.as_deref() == Some(q.id.as_str());
+        let ticked = st.checked.contains(&q.id);
+        let hot = ui.rect_contains_pointer(rect);
+        let painter = ui.painter().clone();
+        let fill = if chosen { p.card_hover } else if hot { p.card } else { Color32::TRANSPARENT };
+        painter.rect_filled(rect, 12, fill);
+        if chosen && focus {
+            painter.rect_stroke(rect, 12, Stroke::new(2.0, p.info), StrokeKind::Inside);
+        }
+        let y = rect.center().y;
+
+        let box_rect = Rect::from_center_size(pos2(rect.left() + 18.0, y), vec2(34.0, ROW - 6.0));
+        let tick = ui.interact(box_rect, id.with("casilla"), Sense::CLICK).on_hover_cursor(CursorIcon::PointingHand);
+        kit::paint_tick(&painter, box_rect.center(), if ticked { Tick::On } else { Tick::Off }, tick.hovered(), &p);
+        if tick.clicked() && !st.checked.remove(&q.id) {
+            st.checked.insert(q.id.clone());
+        }
+
+        let icon = Rect::from_center_size(pos2(rect.left() + 58.0, y), vec2(32.0, 32.0));
+        kit::seed(&painter, icon, &q.name, self.inv.icons.get(&q.id), p.dark);
+        let x = icon.right() + 13.0;
+        let mut width = cols.name_to - x;
+        let mark = if q.is_broken {
+            Some((lang.pick("Roto", "Broken"), p.danger))
+        } else if q.is_runtime {
+            Some((lang.pick("Componente", "Component"), p.info))
+        } else {
+            None
+        };
+        if let Some((text, _)) = mark {
+            width -= kit::tag_width(&painter, text) + 8.0;
+        }
+        let who = q.publisher.as_deref().filter(|w| !w.is_empty());
+        let name_y = if who.is_some() { y - 9.5 } else { y };
+        let name = kit::text_fit(&painter, pos2(x, name_y), Align2::LEFT_CENTER, &q.name, theme::strong(14.5), p.text, width);
+        if let Some(who) = who {
+            kit::text_fit(&painter, pos2(x, y + 10.0), Align2::LEFT_CENTER, who, theme::body(12.5), p.dim, cols.name_to - x);
+        }
+        if let Some((text, color)) = mark {
+            kit::paint_tag(&painter, pos2(name.right() + 8.0, name.center().y - 9.5), text, color, &p);
+        }
+
+        match self.inv.size(q) {
+            Some(b) => {
+                // Mientras no se mide es lo que dice su instalador: se ve más tenue.
+                let sure = self.inv.stats.contains_key(&q.id);
+                painter.text(pos2(cols.size, y - 6.0), Align2::LEFT_CENTER, fmt_size(lang, b), theme::strong(13.5), if sure { p.text } else { p.faint });
+                let frac = (b as f32 / biggest as f32).sqrt();
+                kit::bar(&painter, Rect::from_min_size(pos2(cols.size, y + 9.0), vec2(84.0, 4.0)), frac, p.border.gamma_multiply(0.7), if self.inv.idle(q) { p.warn } else { p.accent });
+            }
+            None => {
+                painter.text(pos2(cols.size, y), Align2::LEFT_CENTER, if self.inv.stats.contains_key(&q.id) { "—" } else { "…" }, theme::body(13.5), p.faint);
+            }
+        }
+        if let Some(cx) = cols.used {
+            let (text, faint) = self.last_use(q);
+            let color = if faint { p.faint } else if self.inv.idle(q) { p.warn } else { p.dim };
+            kit::text_fit(&painter, pos2(cx, y), Align2::LEFT_CENTER, &text, theme::body(13.5), color, 120.0);
+        }
+        if let Some(cx) = cols.installed {
+            let text = q.install_date.map_or_else(|| "—".to_string(), |d| fmt_date(lang, d));
+            painter.text(pos2(cx, y), Align2::LEFT_CENTER, text, theme::body(13.5), if q.install_date.is_some() { p.dim } else { p.faint });
+        }
+        let mut pressed = false;
+        if let Some(cx) = cols.act.filter(|_| hot || chosen) {
+            let b = Rect::from_min_size(pos2(cx, y - 15.0), vec2(112.0, 30.0));
+            let text = lang.pick("Desinstalar", "Uninstall");
+            let r = ui.interact(b, id.with("quitar"), Sense::CLICK).on_hover_cursor(CursorIcon::PointingHand);
+            painter.rect(b, 9, if r.hovered() { p.accent } else { p.press() }, Stroke::new(1.0, if r.hovered() { p.accent } else { p.border }), StrokeKind::Inside);
+            painter.text(b.center(), Align2::CENTER_CENTER, text, theme::strong(13.5), if r.hovered() { p.on_accent } else { p.text });
+            if r.clicked() {
+                pressed = true;
+                *act = Some(Act::Uninstall(q.id.clone()));
+            }
+        }
+        if resp.double_clicked() {
+            *act = Some(Act::Uninstall(q.id.clone()));
+        } else if resp.clicked() && !pressed {
+            st.selected = Some(q.id.clone());
+            st.want_focus = true;
+        }
+        self.row_menu(&resp, q, act);
+    }
+
+    /// Botón derecho sobre una fila.
+    fn row_menu(&self, resp: &Response, q: &Program, act: &mut Option<Act>) {
+        let lang = self.lang;
+        resp.context_menu(|ui| {
+            ui.set_min_width(210.0);
+            for (text, a) in self.actions(q) {
+                if ui.button(text).clicked() {
+                    *act = Some(a);
+                    ui.close();
+                }
+            }
+            if ui.button(lang.pick("Copiar el nombre", "Copy the name")).clicked() {
+                ui.ctx().copy_text(q.name.clone());
+                ui.close();
+            }
+        });
+    }
+
+    fn actions(&self, q: &Program) -> Vec<(&'static str, Act)> {
+        let lang = self.lang;
+        let mut v = vec![(lang.pick("Desinstalar", "Uninstall"), Act::Uninstall(q.id.clone())), (lang.pick("Ver sus raíces", "See its roots"), Act::Look(q.id.clone()))];
+        if let Some(dir) = q.install_location.clone().filter(|d| self.engine.p.fs.exists(d)) {
+            v.push((lang.pick("Abrir su carpeta", "Open its folder"), Act::Folder(dir)));
+        }
+        v.push((lang.pick("Buscar en internet", "Search the web"), Act::Web(web_search(q))));
+        if let Some(site) = &q.website {
+            v.push((lang.pick("Página del programa", "Program's website"), Act::Web(site.clone())));
+        }
+        if !q.is_store() && !q.is_broken {
+            v.push((lang.pick("Quitar sin su desinstalador", "Remove without its uninstaller"), Act::Force(q.id.clone())));
+        }
+        v
+    }
+
+    fn details(&self, ui: &mut Ui, q: &Program, act: &mut Option<Act>) {
+        let (p, lang) = (Palette::of(ui), self.lang);
+        let (top, _) = ui.allocate_exact_size(vec2(ui.available_width(), 176.0), Sense::hover());
+        self.portrait(ui, top, q);
+        let x = Rect::from_center_size(pos2(top.right() - 26.0, top.top() + 26.0), vec2(34.0, 34.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(x), |ui| {
+            if kit::icon_btn(ui, icons::X, lang.pick("Cerrar la ficha (Esc)", "Close (Esc)"), true).clicked() {
+                *act = Some(Act::Close);
+            }
+        });
+        ScrollArea::vertical().id_salt(("ficha", &q.id)).auto_shrink([false, false]).show(ui, |ui| {
+            Frame::new().inner_margin(Margin { left: 22, right: 22, top: 14, bottom: 22 }).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                kit::title(ui, &kit::truncate_chars(&q.name, 90), 21.0);
+                if let Some(who) = &q.publisher {
+                    kit::dim(ui, who);
+                }
+                ui.add_space(10.0);
+                let st = self.inv.stats.get(&q.id);
+                if q.is_broken {
+                    kit::notice(ui, icons::WARNING, p.warn, lang.pick("Su desinstalador ya no existe. Raíz puede quitarlo sin él.", "Its uninstaller is gone. Raíz can remove it without it."));
+                    ui.add_space(6.0);
+                }
+                if q.is_runtime {
+                    kit::notice(ui, icons::PUZZLE_PIECE, p.info, lang.pick("Es un componente que usan otros programas. Si lo quitas, alguno puede dejar de abrirse.", "It is a component other programs use. If you remove it, some may stop opening."));
+                    ui.add_space(6.0);
+                }
+                if self.inv.idle(q) {
+                    let ago = st.and_then(|s| s.last_used).map(|t| fmt_ago(lang, t)).unwrap_or_default();
+                    kit::notice(ui, icons::LEAF, p.warn, &lang.fill("Se abrió por última vez {}, según Windows.", "Last opened {}, according to Windows.", &[&ago]));
+                    ui.add_space(6.0);
+                }
+                let w = ui.available_width();
+                let main = if q.is_broken { lang.pick("Quitar lo que queda", "Remove what is left") } else { lang.pick("Desinstalar", "Uninstall") };
+                if kit::btn(main).icon(icons::TRASH).primary().width(w).show(ui).clicked() {
+                    *act = Some(Act::Uninstall(q.id.clone()));
+                }
+                ui.add_space(3.0);
+                let look = kit::btn(lang.pick("Ver sus raíces", "See its roots")).icon(icons::TREE_STRUCTURE).look(Look::Secondary).width(w).show(ui);
+                if look.on_hover_text(lang.pick("Enseña todo lo que tiene repartido por el equipo, sin quitar nada", "Shows everything it has around the computer, without removing anything")).clicked() {
+                    *act = Some(Act::Look(q.id.clone()));
+                }
+                ui.add_space(14.0);
+
+                let mut facts: Vec<(&str, String)> = Vec::new();
+                if let Some(b) = self.inv.size(q) {
+                    facts.push((lang.pick("Ocupa", "Size"), fmt_size(lang, b)));
+                }
+                facts.push((lang.pick("Último uso", "Last used"), self.last_use(q).0));
+                if let Some(d) = q.install_date {
+                    facts.push((lang.pick("Instalado", "Installed"), fmt_date(lang, d)));
+                }
+                if let Some(v) = &q.version {
+                    facts.push((lang.pick("Versión", "Version"), v.clone()));
+                }
+                if let Some(s) = st.filter(|s| s.running_processes > 0) {
+                    facts.push((lang.pick("Memoria", "Memory"), lang.fill("{} ahora mismo", "{} right now", &[&fmt_size(lang, s.ram_bytes)])));
+                }
+                if st.is_some_and(|s| s.autostart) {
+                    facts.push((lang.pick("Arranque", "Startup"), lang.pick("Se abre con Windows", "Opens with Windows").into()));
+                }
+                facts.push((lang.pick("Instalador", "Installer"), installer_label(lang, q).into()));
+                for (name, value) in facts {
+                    let (r, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+                    ui.painter().text(r.left_center(), Align2::LEFT_CENTER, name, theme::body(13.5), p.dim);
+                    kit::text_fit(ui.painter(), pos2(r.right(), r.center().y), Align2::RIGHT_CENTER, &value, theme::strong(13.5), p.text, w - 96.0);
+                }
+                if let Some(dir) = &q.install_location {
+                    ui.add_space(4.0);
+                    let (r, resp) = ui.allocate_exact_size(vec2(w, 26.0), Sense::click());
+                    let text = lang.pick("Copiar la ruta", "Copy the path");
+                    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{text}: {dir}")));
+                    kit::paint_path(ui.painter(), r.left_center(), Align2::LEFT_CENTER, dir, 12.0, if resp.hovered() { p.text } else { p.dim }, w);
+                    if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(format!("{dir}\n{text}")).clicked() {
+                        ui.ctx().copy_text(dir.clone());
+                    }
+                }
+                ui.add_space(12.0);
+                for (text, a) in self.actions(q).into_iter().skip(2) {
+                    let icon = match a {
+                        Act::Folder(_) => icons::FOLDER_OPEN,
+                        Act::Force(_) => icons::SHOVEL,
+                        _ if text == lang.pick("Buscar en internet", "Search the web") => icons::MAGNIFYING_GLASS,
+                        _ => icons::GLOBE,
+                    };
+                    if side_action(ui, icon, text).clicked() {
+                        *act = Some(a);
+                    }
+                }
+            });
+        });
+    }
+
+    /// Retrato: la planta del programa en su trozo de tierra.
+    fn portrait(&self, ui: &Ui, r: Rect, q: &Program) {
+        let (p, s) = (Palette::of(ui), Soil::of(ui));
+        let f = kit::feather(ui);
+        let painter = ui.painter().with_clip_rect(r);
+        painter.rect_filled(r, 0, p.bg.lerp_to_gamma(p.accent, if p.dark { 0.05 } else { 0.08 }));
+        let surface = r.top() + 96.0;
+        let x = r.center().x;
+        let g = Ground { rect: Rect::from_min_max(pos2(r.left(), surface), r.max), surface, bounds: vec![surface + 52.0], mounds: vec![x], seed: plant_seed(q) };
+        let foot: Pos2 = pos2(x, g.top(x) + 2.0);
+        let mut m = Mesh::default();
+        g.paint(&mut m, &s, f);
+        Roots::new(plant_seed(q), 60.0, 74.0).paint(&mut m, foot + vec2(0.0, 32.0), 1.0, s.root, s.tip, 1.0, f);
+        Plant { seed: plant_seed(q), vigor: self.inv.vigor(q), height: 74.0 }.paint(&mut m, foot, 0.0, 1.0, &s, f);
+        g.grass(&mut m, &s, f);
+        painter.add(Shape::mesh(m));
+        kit::seed(&painter, Rect::from_center_size(foot + vec2(0.0, 18.0), vec2(36.0, 36.0)), &q.name, self.inv.icons.get(&q.id), p.dark);
+    }
 }
 
-fn paint_icon(painter: &egui::Painter, rect: Rect, name: &str, icon: Option<&TextureHandle>, size: f32, dark: bool) {
-    match icon {
-        Some(tex) => {
-            let r = Rect::from_center_size(rect.center(), vec2(size * 0.75, size * 0.75));
-            painter.image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-        }
-        None => widgets::paint_avatar(painter, rect.center(), size * 0.40, name, dark),
-    }
+fn search_id() -> Id {
+    Id::unique("buscar")
 }
 
-#[allow(clippy::too_many_arguments)]
-fn paint_row(ui: &mut Ui, p: &Palette, lang: Lang, prog: &Program, st: Option<&ProgramStats>, icon: Option<&TextureHandle>, max_size: u64, selected: bool, checked: bool, cols: &Cols) -> RowEvent {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
-    if !ui.is_rect_visible(rect) {
-        return RowEvent::None;
-    }
-    let painter = ui.painter_at(rect);
-    let hovered = resp.hovered();
-    if selected {
-        painter.rect_filled(rect.shrink2(vec2(0.0, 2.0)), 9, p.card);
-        painter.rect_stroke(rect.shrink2(vec2(0.0, 2.0)), 9, Stroke::new(1.0, p.accent.gamma_multiply(0.55)), egui::StrokeKind::Inside);
-    } else if hovered {
-        painter.rect_filled(rect.shrink2(vec2(0.0, 2.0)), 9, p.card.gamma_multiply(0.7));
-    } else {
-        painter.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, p.border.gamma_multiply(0.55)));
-    }
-    let cy = rect.center().y;
-    // casilla
-    let check_rect = Rect::from_min_size(Pos2::new(rect.left() + 6.0, rect.top()), vec2(34.0, ROW_H));
-    let over_check = resp.hover_pos().is_some_and(|pos| check_rect.contains(pos));
-    widgets::paint_checkbox(&painter, check_rect, checked, over_check, p);
-    // icono
-    let icon_rect = Rect::from_center_size(Pos2::new(rect.left() + 58.0, cy), vec2(34.0, 34.0));
-    paint_icon(&painter, icon_rect, &prog.name, icon, 34.0, p.dark);
-    // nombre + insignias
-    let text_x = rect.left() + 82.0;
-    let name_w = (cols.size_x - 82.0 - 12.0).max(60.0);
-    let mut job = egui::text::LayoutJob::simple_singleline(widgets::truncate_chars(&prog.name, MAX_NAME_CHARS), FontId::proportional(14.5), p.text);
-    job.wrap.max_width = name_w;
-    job.wrap.max_rows = 1;
-    job.wrap.break_anywhere = true;
-    let galley = painter.layout_job(job);
-    let name_size = galley.size();
-    painter.galley(Pos2::new(text_x, cy - 19.0), galley, p.text);
-    // insignias a continuación del nombre (si caben)
-    let mut bx = text_x + name_size.x + 8.0;
-    let limit = text_x + name_w;
-    let mut badges: Vec<(String, Color32)> = Vec::new();
-    if prog.is_broken {
-        badges.push((t(lang, Key::BadgeBroken).to_string(), p.danger));
-    }
-    if prog.is_runtime {
-        badges.push((t(lang, Key::BadgeRuntime).to_string(), p.warn));
-    }
-    if let Some(s) = st {
-        if s.running_processes > 0 {
-            badges.push((tf(lang, Key::BadgeRunning, &[&fmt_size(lang, s.ram_bytes)]), p.accent));
-        }
-        if s.autostart {
-            badges.push((t(lang, Key::BadgeAutostart).to_string(), info_color(p)));
-        }
-    }
-    if prog.is_store() {
-        badges.push((t(lang, Key::BadgeStore).to_string(), store_color(p)));
-    }
-    for (text, color) in badges {
-        let w = widgets::badge_width(&painter, &text);
-        if bx + w > limit {
-            break;
-        }
-        widgets::paint_badge(&painter, Pos2::new(bx, cy - 19.0 + (name_size.y - 20.0) / 2.0), &text, color, 0.14);
-        bx += w + 6.0;
-    }
-    let mut sub = String::new();
-    if let Some(pb) = &prog.publisher {
-        sub.push_str(pb);
-    }
-    if let Some(v) = &prog.version {
-        if !sub.is_empty() {
-            sub.push_str(" · ");
-        }
-        sub.push_str(v);
-    }
-    let sub_text = widgets::middle_truncate(&sub, ((name_w / 6.6) as usize).clamp(10, MAX_FIELD_CHARS));
-    painter.text(Pos2::new(text_x, cy + 11.0), Align2::LEFT_CENTER, sub_text, FontId::proportional(12.5), p.dim);
-    // tamaño + barra
-    let size_text = match st {
-        Some(s) => s.size_bytes.map(|b| fmt_size(lang, b)).unwrap_or_else(|| "—".into()),
-        None => "…".into(),
+/// Búsqueda en internet del nombre del programa, sin la versión.
+fn web_search(q: &Program) -> String {
+    let mut out = String::from("https://duckduckgo.com/?q=");
+    let text = match &q.publisher {
+        Some(w) if !fold(&q.name).contains(&fold(w)) => format!("{} {w}", q.name),
+        _ => q.name.clone(),
     };
-    painter.text(Pos2::new(rect.left() + cols.size_x, cy - 8.0), Align2::LEFT_CENTER, size_text, FontId::proportional(14.0), p.text);
-    let bar_w = 104.0;
-    let bar = Rect::from_min_size(Pos2::new(rect.left() + cols.size_x, cy + 9.0), vec2(bar_w, 4.0));
-    painter.rect_filled(bar, 2, p.border.gamma_multiply(0.8));
-    if let Some(b) = st.and_then(|s| s.size_bytes) {
-        if max_size > 0 {
-            let frac = (b as f64 / max_size as f64).sqrt().clamp(0.02, 1.0) as f32;
-            painter.rect_filled(Rect::from_min_size(bar.min, vec2(bar_w * frac, 4.0)), 2, p.accent.gamma_multiply(0.75));
-        }
+    for b in text.bytes().take(200) {
+        if b.is_ascii_alphanumeric() { out.push(b as char) } else { out.push_str(&format!("%{b:02X}")) }
     }
-    // último uso
-    let (last_text, last_color) = match st {
-        Some(s) => match s.last_used {
-            Some(d) => (fmt_ago(lang, d), if (Utc::now() - d).num_days() > UNUSED_DAYS { p.warn } else { p.text }),
-            None => ("—".to_string(), p.dim),
-        },
-        None => ("…".to_string(), p.dim),
-    };
-    painter.text(Pos2::new(rect.left() + cols.last_x, cy), Align2::LEFT_CENTER, last_text, FontId::proportional(13.5), last_color);
-    // instalado
-    let inst = prog.install_date.map(|d| fmt_date(lang, d)).unwrap_or_else(|| "—".into());
-    painter.text(Pos2::new(rect.left() + cols.inst_x, cy), Align2::LEFT_CENTER, inst, FontId::proportional(13.5), p.dim);
+    out
+}
 
-    let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
-    if resp.clicked() {
-        if resp.interact_pointer_pos().is_some_and(|pos| check_rect.contains(pos)) {
-            return RowEvent::Toggle;
-        }
-        return RowEvent::Select;
+fn side_action(ui: &mut Ui, icon: &str, text: &str) -> Response {
+    let p = Palette::of(ui);
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
+    let hot = resp.hovered() || resp.has_focus();
+    ui.painter().rect_filled(r.expand2(vec2(8.0, 0.0)), 9, if hot { p.card_hover } else { Color32::TRANSPARENT });
+    ui.painter().text(pos2(r.left() + 9.0, r.center().y), Align2::CENTER_CENTER, icon, theme::icon(17.0), p.dim);
+    ui.painter().text(pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, text, theme::body(14.0), if hot { p.text } else { p.dim });
+    if resp.has_focus() {
+        ui.painter().rect_stroke(r.expand2(vec2(8.0, 0.0)), 9, Stroke::new(2.0, p.info), StrokeKind::Inside);
     }
-    RowEvent::None
+    resp.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Degradado hacia `color` por abajo.
+pub fn fade(ui: &Ui, r: Rect, color: Color32) {
+    let mut m = Mesh::default();
+    m.colored_vertex(r.left_top(), color.gamma_multiply(0.0));
+    m.colored_vertex(r.right_top(), color.gamma_multiply(0.0));
+    m.colored_vertex(r.left_bottom(), color);
+    m.colored_vertex(r.right_bottom(), color);
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(2, 1, 3);
+    ui.painter().add(Shape::mesh(m));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use raiz_core::model::ProgramStats;
+
+    fn inv(sizes: &[(&str, Option<u64>)]) -> Inventory {
+        let mut inv = Inventory { loaded: true, ..Default::default() };
+        for (name, size) in sizes {
+            inv.programs.push(Program { id: name.to_string(), name: name.to_string(), ..Default::default() });
+            inv.stats.insert(name.to_string(), ProgramStats { size_bytes: *size, ..Default::default() });
+        }
+        inv
+    }
+
+    #[test]
+    fn orden_y_desconocidos_al_final() {
+        let inv = inv(&[("b", Some(5)), ("a", None), ("Ñu", Some(9)), ("c", Some(5))]);
+        let mut st = ListState::default();
+        st.arrange(&inv, false, 0.0);
+        assert_eq!(st.order, ["Ñu", "b", "c", "a"]);
+        st.flip = true;
+        st.arrange(&inv, false, 0.0);
+        assert_eq!(st.order, ["c", "b", "Ñu", "a"]);
+        st.sort = Sort::Name;
+        st.flip = false;
+        st.query = "ñ".into();
+        st.arrange(&inv, false, 0.0);
+        assert_eq!(st.order, ["Ñu"]);
+    }
+
+    #[test]
+    fn las_filas_no_se_mueven_bajo_el_raton() {
+        let mut inv = inv(&[("a", Some(1)), ("b", Some(2))]);
+        inv.measuring = true;
+        let mut st = ListState::default();
+        st.arrange(&inv, false, 0.0);
+        inv.stats.get_mut("a").unwrap().size_bytes = Some(50);
+        inv.revision += 1;
+        st.over = true;
+        st.arrange(&inv, false, 10.0);
+        assert_eq!(st.order, ["b", "a"]);
+        inv.measuring = false;
+        st.arrange(&inv, false, 10.1);
+        assert_eq!(st.order, ["a", "b"]);
+        // Uno que ya no está desaparece en el acto.
+        inv.programs.remove(0);
+        inv.revision += 1;
+        st.arrange(&inv, false, 10.2);
+        assert_eq!(st.order, ["b"]);
+    }
+
+    #[test]
+    fn flechas_sin_salirse() {
+        let inv = inv(&[("a", Some(3)), ("b", Some(2)), ("c", Some(1))]);
+        let mut st = ListState::default();
+        st.step(1);
+        assert_eq!(st.selected, None);
+        st.arrange(&inv, false, 0.0);
+        for (by, want) in [(1, "a"), (1, "b"), (99, "c"), (isize::MIN, "a"), (isize::MAX, "c"), (-1, "b")] {
+            st.step(by);
+            assert_eq!(st.selected.as_deref(), Some(want));
+        }
+    }
+
+    #[test]
+    fn busqueda_en_internet_bien_escrita() {
+        let q = Program { name: "7-Zip & Más".into(), publisher: Some("Igor Pavlov".into()), ..Default::default() };
+        let u = web_search(&q);
+        assert!(u.starts_with("https://duckduckgo.com/?q=7%2DZip%20%26%20M%C3%A1s%20Igor"), "{u}");
+    }
 }

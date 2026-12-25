@@ -215,7 +215,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, label: &str, options: &[(T, &
     let w: Vec<f32> = gs.iter().map(|g| g.size().x + 28.0).collect();
     let total: f32 = w.iter().sum::<f32>() + 6.0;
     let (rect, _) = ui.allocate_exact_size(vec2(total, 36.0), Sense::hover());
-    ui.painter().rect(rect, 11, if p.dark { p.panel } else { p.panel }, Stroke::new(1.0, p.border), StrokeKind::Inside);
+    ui.painter().rect(rect, 11, p.panel, Stroke::new(1.0, p.border), StrokeKind::Inside);
     let mut x = rect.left() + 3.0;
     let mut changed = false;
     for (i, ((v, s), g)) in options.iter().zip(gs).enumerate() {
@@ -437,6 +437,23 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerRespon
     Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(14).inner_margin(Margin::same(18)).show(ui, add)
 }
 
+/// Página que se desplaza, con sus márgenes y una columna de ancho cómodo.
+pub fn page<R>(ui: &mut Ui, max_w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            Frame::new()
+                .inner_margin(Margin { left: 32, right: 32, top: 26, bottom: 32 })
+                .show(ui, |ui| {
+                    ui.set_max_width(max_w);
+                    ui.set_min_width(ui.available_width());
+                    add(ui)
+                })
+                .inner
+        })
+        .inner
+}
+
 /// Columna centrada con ancho máximo.
 pub fn centered<R>(ui: &mut Ui, max_w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     let avail = ui.available_rect_before_wrap();
@@ -545,10 +562,6 @@ pub fn paint_path(painter: &Painter, pos: Pos2, anchor: Align2, path: &str, size
     let cw = galley(painter, "0", font.clone(), color).size().x.max(1.0);
     let s = middle_truncate(path, ((width / cw) as usize).clamp(8, 400));
     painter.text(pos, anchor, s, font, color)
-}
-
-pub fn v(x: f32, y: f32) -> Vec2 {
-    vec2(x, y)
 }
 
 #[cfg(test)]

@@ -100,7 +100,7 @@ pub struct Leaf {
 }
 
 /// Hoja en dos tonos, partida por el nervio.
-fn leaf(mesh: &mut Mesh, root: Pos2, dir: Vec2, l: Leaf, feather: f32) {
+pub fn leaf(mesh: &mut Mesh, root: Pos2, dir: Vec2, l: Leaf, feather: f32) {
     if l.len < 1.0 || l.width < 0.3 {
         return;
     }

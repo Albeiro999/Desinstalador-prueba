@@ -1,4 +1,4 @@
-//! Pequeños detalles del sistema operativo (idioma, administrador, explorador).
+//! Lo que la ventana le pregunta directamente a Windows: idioma, animaciones y color del título.
 
 /// Idioma del sistema (código tipo «es-ES»), si se conoce.
 pub fn system_language() -> Option<String> {
@@ -25,31 +25,15 @@ pub fn system_language() -> Option<String> {
     }
 }
 
-/// ¿Se ejecuta con permisos de administrador?
-pub fn is_admin() -> bool {
+/// «Mostrar animaciones en Windows» (Configuración → Accesibilidad → Efectos visuales).
+pub fn animations_enabled() -> bool {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-        use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
-        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-        // SAFETY: llamadas directas a la API de Windows con punteros a variables locales.
-        unsafe {
-            let mut token: HANDLE = std::ptr::null_mut();
-            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {
-                return false;
-            }
-            let mut elev = TOKEN_ELEVATION { TokenIsElevated: 0 };
-            let mut ret = 0u32;
-            let ok = GetTokenInformation(
-                token,
-                TokenElevation,
-                (&mut elev as *mut TOKEN_ELEVATION).cast(),
-                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
-                &mut ret,
-            );
-            CloseHandle(token);
-            ok != 0 && elev.TokenIsElevated != 0
-        }
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
+        let mut on: windows_sys::core::BOOL = 1;
+        // SAFETY: Windows escribe un BOOL en la variable local.
+        let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut on).cast(), 0) };
+        ok == 0 || on != 0
     }
     #[cfg(not(windows))]
     {
@@ -57,14 +41,23 @@ pub fn is_admin() -> bool {
     }
 }
 
-/// Abre una carpeta en el Explorador de Windows.
-pub fn open_folder(path: &str) {
+/// Pinta la barra de título de la ventana con los colores de Raíz (Windows 11; en Windows 10 no
+/// hace nada).
+pub fn title_bar(frame: &eframe::Frame, back: egui::Color32, text: egui::Color32, dark: bool) {
     #[cfg(windows)]
     {
-        let _ = std::process::Command::new("explorer.exe").arg(path).spawn();
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows_sys::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+        let Ok(handle) = frame.window_handle() else { return };
+        let RawWindowHandle::Win32(h) = handle.as_raw() else { return };
+        let colorref = |c: egui::Color32| u32::from(c.r()) | u32::from(c.g()) << 8 | u32::from(c.b()) << 16;
+        for (attr, value) in [(DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(dark)), (DWMWA_CAPTION_COLOR, colorref(back)), (DWMWA_TEXT_COLOR, colorref(text))] {
+            // SAFETY: la ventana es la nuestra y sigue viva; el valor es un u32 local de 4 bytes.
+            unsafe { DwmSetWindowAttribute(h.hwnd.get() as _, attr as u32, (&raw const value).cast(), 4) };
+        }
     }
     #[cfg(not(windows))]
     {
-        let _ = path;
+        let _ = (frame, back, text, dark);
     }
 }

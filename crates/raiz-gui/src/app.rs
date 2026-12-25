@@ -1,47 +1,129 @@
-//! Estado de la aplicación, cabecera, pestañas y avisos.
+//! Estado de la aplicación, mensajes de los hilos de trabajo y armazón de la ventana: barra
+//! lateral, páginas, diálogos y avisos.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::AtomicBool;
-use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
 
-use egui::{Align, Align2, Color32, Context, Frame, Layout, Margin, Panel, RichText, Stroke, TextureHandle, TextureOptions, Ui, vec2};
+use chrono::Utc;
+use egui::epaint::Mesh;
+use egui::{Align, Align2, CentralPanel, Color32, Context, CursorIcon, Frame, Key, Layout, Margin, Modifiers, Panel, Pos2, RichText, Role, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, WidgetInfo, pos2, vec2};
+use raiz_core::Engine;
 use raiz_core::model::*;
 use raiz_core::quarantine::Record;
-use raiz_core::Engine;
+use raiz_core::update::Release;
 
-use crate::i18n::{Key, Lang, fmt_size, t, tf};
-use crate::settings::Settings;
-use crate::theme::{self, Palette};
+use crate::garden::{Plant, Vigor};
+use crate::i18n::{self, Lang, fmt_size};
+use crate::settings::{Motion, Settings, TextSize, ThemePref};
+use crate::theme::{self, Palette, Soil};
 use crate::views::batch::BatchState;
+use crate::views::cleanup::CleanupState;
+use crate::views::history::HistoryState;
+use crate::views::home::HomeState;
+use crate::views::programs::ListState;
+use crate::views::startup::StartupState;
 use crate::views::wizard::Wizard;
-use crate::widgets;
-use crate::worker::{self, Msg, QOp, Tx};
+use crate::worker::{self, InvMsg, Msg, QOp, Tx};
+use crate::{icons, kit};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Tab {
+/// Meses sin abrirse a partir de los que un programa «no se usa».
+pub const IDLE_DAYS: i64 = 180;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Page {
+    Home,
     Programs,
-    Quarantine,
+    Cleanup,
+    Startup,
+    History,
     Settings,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Filter {
-    All,
-    Programs,
-    Store,
-    Autostart,
-    Unused,
-    Broken,
+impl Page {
+    pub const ALL: [Page; 6] = [Page::Home, Page::Programs, Page::Cleanup, Page::Startup, Page::History, Page::Settings];
+
+    fn icon(self) -> &'static str {
+        match self {
+            Page::Home => icons::PLANT,
+            Page::Programs => icons::APP_WINDOW,
+            Page::Cleanup => icons::BROOM,
+            Page::Startup => icons::POWER,
+            Page::History => icons::CLOCK_COUNTER_CLOCKWISE,
+            Page::Settings => icons::GEAR_SIX,
+        }
+    }
+
+    fn label(self, lang: Lang) -> &'static str {
+        match self {
+            Page::Home => lang.pick("Inicio", "Home"),
+            Page::Programs => lang.pick("Programas", "Programs"),
+            Page::Cleanup => lang.pick("Limpieza", "Clean-up"),
+            Page::Startup => lang.pick("Arranque", "Startup"),
+            Page::History => lang.pick("Historial", "History"),
+            Page::Settings => lang.pick("Ajustes", "Settings"),
+        }
+    }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Sort {
-    Size,
-    Name,
-    LastUsed,
-    Installed,
+/// Lo que se sabe de los programas instalados. Al recargar se conserva lo anterior hasta que
+/// llega lo nuevo: la lista no parpadea.
+#[derive(Default)]
+pub struct Inventory {
+    /// Número de la carga en marcha: lo que llega de otra se ignora.
+    load: u64,
+    pub programs: Vec<Program>,
+    pub stats: HashMap<String, ProgramStats>,
+    pub icons: HashMap<String, TextureHandle>,
+    /// Programas medidos en esta carga.
+    measured: HashSet<String>,
+    /// Ya llegó la primera lista.
+    pub loaded: bool,
+    /// Aún se está midiendo.
+    pub measuring: bool,
+    /// Cambia cada vez que cambia algo que se ve.
+    pub revision: u64,
+}
+
+impl Inventory {
+    pub fn get(&self, id: &str) -> Option<&Program> {
+        self.programs.iter().find(|p| p.id == id)
+    }
+
+    /// Programas de verdad: sin los componentes que usan otros.
+    pub fn real(&self) -> impl Iterator<Item = &Program> {
+        self.programs.iter().filter(|p| !p.is_runtime)
+    }
+
+    /// Tamaño medido o, mientras se mide, el que declara su instalador.
+    pub fn size(&self, p: &Program) -> Option<u64> {
+        self.stats.get(&p.id).map_or(p.estimated_size, |s| s.size_bytes)
+    }
+
+    pub fn days(&self, p: &Program) -> Option<i64> {
+        self.stats.get(&p.id).and_then(|s| s.last_used).map(i18n::days_since)
+    }
+
+    /// Meses sin abrirse, y no es algo que trabaje solo por detrás.
+    pub fn idle(&self, p: &Program) -> bool {
+        !p.is_runtime && self.days(p).is_some_and(|d| d >= IDLE_DAYS) && self.stats.get(&p.id).is_some_and(|s| !s.autostart && s.running_processes == 0)
+    }
+
+    pub fn vigor(&self, p: &Program) -> Vigor {
+        if p.is_broken { Vigor::Stump } else { Vigor::Days(self.days(p)) }
+    }
+
+    /// (medidos, total) de la carga en marcha.
+    pub fn progress(&self) -> (usize, usize) {
+        (self.measured.len().min(self.programs.len()), self.programs.len())
+    }
+}
+
+/// Huella del dibujo de un programa: siempre la misma planta.
+pub fn plant_seed(p: &Program) -> u64 {
+    theme::hash(&p.name)
 }
 
 pub struct Hunter {
@@ -56,16 +138,26 @@ pub enum ToastKind {
 }
 
 pub struct Toast {
-    pub text: String,
-    pub kind: ToastKind,
-    pub until: f64,
+    text: String,
+    kind: ToastKind,
+    until: f64,
 }
 
+/// Preguntas antes de algo que no se puede dar por hecho.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Confirm {
     BatchStart,
-    QuarantineAll,
-    QuarantineOne { id: String, name: String },
+    EmptyAll,
+    EmptyOne { id: String, name: String },
+    CleanJunk,
+    PermanentOn,
+    /// Apagar algo que conviene dejar encendido.
+    StartupKeep { id: String, name: String },
+    /// Desinstalar la propia Raíz.
+    SelfUninstall { id: String },
+    /// Su desinstalador pide permisos de administrador y el programa es de un solo usuario.
+    NeedsAdmin { exe: String },
+    Close,
 }
 
 pub struct RaizApp {
@@ -73,368 +165,653 @@ pub struct RaizApp {
     pub tx: Tx,
     rx: Receiver<Msg>,
     pub settings: Settings,
-    saved_settings: Settings,
-    applied_theme: crate::settings::ThemePref,
+    saved: Settings,
+    applied: Option<(ThemePref, TextSize, Motion)>,
+    title_bar: Option<bool>,
     pub lang: Lang,
-    pub tab: Tab,
+    pub page: Page,
     pub is_admin: bool,
-    pub logo: TextureHandle,
-    // inventario
-    pub programs: Vec<Program>,
-    pub stats: HashMap<String, ProgramStats>,
-    pub icons: HashMap<String, TextureHandle>,
-    pub loading: bool,
-    pub store_loading: bool,
-    pub max_size: u64,
-    // lista
-    pub query: String,
-    pub filter: Filter,
-    pub sort: Sort,
-    pub view: Vec<usize>,
-    pub view_dirty: bool,
-    pub selected: Option<String>,
-    pub checked: HashSet<String>,
-    pub scroll_to: Option<usize>,
-    pub hunter: Option<Hunter>,
-    // flujos
-    pub wizard: Option<Wizard>,
-    pub wiz_counter: u64,
-    pub batch: Option<BatchState>,
-    pub confirm: Option<Confirm>,
-    // cuarentena
+    pub inv: Inventory,
+    pub disk: Option<DiskSpace>,
+    pub home: HomeState,
+    pub list: ListState,
+    pub cleanup: CleanupState,
+    pub startup: StartupState,
+    pub history: HistoryState,
     pub records: Vec<Record>,
-    pub records_loaded: bool,
-    // avisos
-    pub toasts: Vec<Toast>,
+    pub wizard: Option<Wizard>,
+    pub batch: Option<BatchState>,
+    counter: u64,
+    pub confirm: Option<Confirm>,
+    pub hunter: Option<Hunter>,
+    toasts: Vec<Toast>,
+    pub update: Option<Release>,
+    pub checking_update: bool,
+    allow_close: bool,
+    /// Vista que piden las capturas de pantalla (solo en la demo).
     pub shot: Option<String>,
 }
 
 impl RaizApp {
     pub fn new(cc: &eframe::CreationContext<'_>, engine: Engine) -> Self {
+        let ctx = &cc.egui_ctx;
         let settings = Settings::load();
-        cc.egui_ctx.set_fonts(theme::fonts());
-        theme::apply(&cc.egui_ctx, settings.theme);
-        let lang = Lang::resolve(settings.language);
+        ctx.set_fonts(theme::fonts());
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let (tx, rx) = mpsc::channel();
-        let tx = Tx::new(tx, cc.egui_ctx.clone());
-        let logo = load_logo(&cc.egui_ctx);
-        let shot = std::env::var("RAIZ_SCREENSHOT_VIEW").ok().filter(|s| !s.is_empty());
-        let app = Self {
-            engine: engine.clone(),
-            tx: tx.clone(),
+        let shot = std::env::var("RAIZ_SCREENSHOT_VIEW").ok().filter(|s| !s.is_empty() && engine.is_demo());
+        let mut app = Self {
+            tx: Tx::new(tx, ctx.clone()),
             rx,
-            saved_settings: settings.clone(),
-            applied_theme: settings.theme,
+            saved: settings.clone(),
+            applied: None,
+            title_bar: None,
+            lang: i18n::resolve(settings.language),
             settings,
-            lang,
-            tab: Tab::Programs,
-            is_admin: crate::sys::is_admin(),
-            logo,
-            programs: Vec::new(),
-            stats: HashMap::new(),
-            icons: HashMap::new(),
-            loading: true,
-            store_loading: true,
-            max_size: 0,
-            query: String::new(),
-            filter: Filter::All,
-            sort: Sort::Size,
-            view: Vec::new(),
-            view_dirty: true,
-            selected: None,
-            checked: HashSet::new(),
-            scroll_to: None,
-            hunter: None,
-            wizard: None,
-            wiz_counter: 0,
-            batch: None,
-            confirm: None,
+            page: Page::Home,
+            is_admin: engine.p.sys.is_elevated(),
+            inv: Inventory::default(),
+            disk: None,
+            home: HomeState::default(),
+            list: ListState::default(),
+            cleanup: CleanupState::default(),
+            startup: StartupState::default(),
+            history: HistoryState::default(),
             records: Vec::new(),
-            records_loaded: false,
+            wizard: None,
+            batch: None,
+            counter: 0,
+            confirm: None,
+            hunter: None,
             toasts: Vec::new(),
+            update: None,
+            checking_update: false,
+            allow_close: false,
             shot,
+            engine,
         };
-        worker::startup(engine, tx, app.settings.quarantine_days);
+        app.apply_look(ctx);
+        app.reload_inventory();
+        if app.settings.update_due(Utc::now()) && !app.engine.is_demo() {
+            app.check_update(false);
+        }
         app
+    }
+
+    /// Número nuevo para una operación: sus mensajes lo llevan y los de otra se ignoran.
+    pub fn next_id(&mut self) -> u64 {
+        self.counter += 1;
+        self.counter
     }
 
     pub fn toast(&mut self, ctx: &Context, kind: ToastKind, text: impl Into<String>) {
         let now = ctx.input(|i| i.time);
-        self.toasts.push(Toast { text: text.into(), kind, until: now + if kind == ToastKind::Error { 8.0 } else { 4.5 } });
+        self.toasts.push(Toast { text: text.into(), kind, until: now + if kind == ToastKind::Error { 9.0 } else { 5.0 } });
+        if self.toasts.len() > 4 {
+            self.toasts.remove(0);
+        }
         ctx.request_repaint();
     }
 
     pub fn reload_inventory(&mut self) {
-        self.programs.clear();
-        self.stats.clear();
-        self.icons.clear();
-        self.view.clear();
-        self.view_dirty = true;
-        self.loading = true;
-        self.store_loading = true;
-        self.max_size = 0;
-        worker::startup(self.engine.clone(), self.tx.clone(), self.settings.quarantine_days);
+        self.inv.load = self.next_id();
+        self.inv.measuring = true;
+        self.inv.measured.clear();
+        worker::load_inventory(self.engine.clone(), self.tx.clone(), self.inv.load, self.settings.quarantine_days);
     }
 
-    pub fn program_by_id(&self, id: &str) -> Option<&Program> {
-        self.programs.iter().find(|p| p.id == id)
+    pub fn check_update(&mut self, asked: bool) {
+        self.checking_update = true;
+        self.settings.last_update_check = Some(Utc::now());
+        worker::check_update(self.engine.clone(), self.tx.clone(), asked);
     }
 
-    pub fn quarantine_count(&self) -> usize {
-        self.records.iter().filter(|r| !r.restored && !r.permanent).count()
+    /// Lo que hay guardado por si acaso: cuántas entradas y cuánto ocupan.
+    pub fn kept(&self) -> (usize, u64) {
+        let kept = || self.records.iter().filter(|r| !r.restored && !r.permanent);
+        (kept().count(), worker::sum_bytes(kept().map(|r| r.bytes)))
+    }
+
+    /// ¿Hay algo a medias que no conviene cortar?
+    fn busy(&self) -> bool {
+        self.wizard.as_ref().is_some_and(Wizard::busy) || self.batch.as_ref().is_some_and(|b| !b.finished) || self.cleanup.busy()
     }
 
     // ------------------------------------------------------------ mensajes
 
     fn poll(&mut self, ctx: &Context) {
+        // Muchos iconos y tamaños a la vez se reparten en varios fotogramas.
+        let start = Instant::now();
         while let Ok(msg) = self.rx.try_recv() {
             self.handle(ctx, msg);
+            if start.elapsed() > Duration::from_millis(8) {
+                ctx.request_repaint();
+                break;
+            }
         }
     }
 
     fn handle(&mut self, ctx: &Context, msg: Msg) {
         match msg {
-            Msg::Programs(mut list) => {
-                crate::crash::log(&format!("Inventario: {} programas.", list.len()));
-                if self.shot.is_some() && list.is_empty() {
-                    let (progs, stats) = crate::sample::programs();
-                    list = progs;
-                    self.stats = stats;
-                }
-                let for_shot = self.shot.is_some().then(|| list.clone());
-                self.programs = list;
-                self.loading = false;
-                if let Some(l) = for_shot {
-                    self.apply_shot(&l);
-                }
-                self.view_dirty = true;
-                self.recompute_max();
-            }
-            Msg::StorePrograms(list) => {
-                self.store_loading = false;
-                let known: HashSet<String> = self.programs.iter().map(|p| p.id.clone()).collect();
-                self.programs.extend(list.into_iter().filter(|p| !known.contains(&p.id)));
-                self.view_dirty = true;
-            }
-            Msg::Records(r) => {
-                self.records = if self.shot.is_some() && r.is_empty() { crate::sample::records() } else { r };
-                self.records_loaded = true;
-            }
-            Msg::Stats(id, st) => {
-                self.stats.insert(id, *st);
-                self.view_dirty = true;
-                self.recompute_max();
-            }
-            Msg::Icon(id, img) => {
-                // egui exige exactamente ancho × alto × 4 bytes; un icono raro se ignora.
-                let (w, h) = (img.width as u64, img.height as u64);
-                let ok = (1..=1024).contains(&w) && (1..=1024).contains(&h) && img.rgba.len() as u64 == w * h * 4;
-                if ok {
-                    let ci = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &img.rgba);
-                    let tex = ctx.load_texture(format!("icon:{id}"), ci, TextureOptions::LINEAR);
-                    self.icons.insert(id, tex);
-                }
-            }
+            Msg::Inventory(load, m) if load == self.inv.load => self.on_inventory(ctx, m),
+            Msg::Inventory(..) => {}
+            Msg::Disk(d) => self.disk = Some(d),
+            Msg::Records(r) => self.records = r,
+            Msg::History(h) => self.history.set_events(h),
             Msg::Hunted { program, picked } => {
                 self.hunter = None;
                 match program {
                     Some(id) => self.focus_program(&id),
-                    None if picked => {
-                        let m = t(self.lang, Key::HunterNone);
-                        self.toast(ctx, ToastKind::Error, m);
-                    }
+                    None if picked => self.toast(ctx, ToastKind::Error, self.lang.pick("Esa ventana no es de ningún programa de la lista.", "That window does not belong to any program in the list.")),
                     None => {}
                 }
             }
-            Msg::Dropped(id) => match id {
-                Some(id) => self.focus_program(&id),
-                None => {
-                    let m = t(self.lang, Key::DropNotFound);
-                    self.toast(ctx, ToastKind::Error, m);
-                }
-            },
+            Msg::Dropped(Some(id)) => self.focus_program(&id),
+            Msg::Dropped(None) => self.toast(ctx, ToastKind::Error, self.lang.pick("Ese archivo no es de ningún programa de la lista.", "That file does not belong to any program in the list.")),
             Msg::Wiz(wid, m) => self.on_wiz_msg(ctx, wid, m),
             Msg::Batch(bid, m) => self.on_batch_msg(bid, m),
             Msg::Quarantine(op) => self.on_quarantine_op(ctx, op),
+            Msg::Startup(list) => self.startup.set(list),
+            Msg::StartupChanged { id, enabled, result } => self.on_startup_changed(ctx, &id, enabled, result),
+            Msg::Orphans(id, m) => self.on_orphans(ctx, id, m),
+            Msg::Junk(id, m) => self.on_junk(ctx, id, m),
+            Msg::Update { asked, result } => self.on_update(ctx, asked, result),
         }
     }
 
-    fn recompute_max(&mut self) {
-        self.max_size = self.stats.values().filter_map(|s| s.size_bytes).max().unwrap_or(0);
-    }
-
-    /// Selecciona un programa y se asegura de que se vea en la lista.
-    pub fn focus_program(&mut self, id: &str) {
-        self.tab = Tab::Programs;
-        self.filter = Filter::All;
-        self.query.clear();
-        self.selected = Some(id.to_string());
-        self.view_dirty = true;
-        self.recompute_view();
-        if let Some(pos) = self.view.iter().position(|&i| self.programs.get(i).is_some_and(|p| p.id == id)) {
-            self.scroll_to = Some(pos);
+    fn on_inventory(&mut self, ctx: &Context, msg: InvMsg) {
+        self.inv.revision += 1;
+        match msg {
+            InvMsg::Programs(list) => {
+                crate::crash::log(&format!("Inventario: {} programas.", list.len()));
+                // Las aplicaciones de la Store tardan más: se conservan las de antes hasta que lleguen.
+                let store: Vec<Program> = self.inv.programs.drain(..).filter(|p| p.is_store()).collect();
+                self.inv.programs = list;
+                self.inv.programs.extend(store);
+                self.inv.loaded = true;
+                self.home.restart();
+                if self.shot.is_some() {
+                    self.apply_shot();
+                }
+            }
+            InvMsg::Store(list) => {
+                self.inv.programs.retain(|p| !p.is_store());
+                self.inv.programs.extend(list);
+            }
+            InvMsg::Stats(id, st) => {
+                self.inv.measured.insert(id.clone());
+                self.inv.stats.insert(id, *st);
+            }
+            InvMsg::Icon(id, img) => {
+                if let Some(icon) = scaled_icon(ctx, &img) {
+                    self.inv.icons.insert(id.clone(), ctx.load_texture(format!("icon:{id}"), icon, TextureOptions::LINEAR));
+                }
+            }
+            InvMsg::Done => {
+                self.inv.measuring = false;
+                let alive: HashSet<&str> = self.inv.programs.iter().map(|p| p.id.as_str()).collect();
+                self.inv.stats.retain(|id, _| alive.contains(id.as_str()));
+                self.inv.icons.retain(|id, _| alive.contains(id.as_str()));
+                self.list.checked.retain(|id| alive.contains(id.as_str()));
+                self.home.settle();
+                // Lo que se esté limpiando no se interrumpe con otra búsqueda.
+                if self.cleanup.busy() {
+                    worker::load_startup(self.engine.clone(), self.tx.clone(), self.inv.programs.clone());
+                } else {
+                    let id = self.next_id();
+                    self.cleanup.start(id);
+                    worker::survey(self.engine.clone(), self.tx.clone(), id, self.inv.programs.clone());
+                }
+            }
         }
     }
 
     fn on_quarantine_op(&mut self, ctx: &Context, op: QOp) {
         let lang = self.lang;
         match op {
-            QOp::Restored { name, result } => match result {
-                Ok(rep) => {
-                    let msg = tf(lang, Key::QToastRestored, &[&name]);
-                    self.toast(ctx, ToastKind::Info, msg);
-                    if rep.needs_reboot {
-                        self.toast(ctx, ToastKind::Info, t(lang, Key::NeedsReboot));
-                    }
-                    if !rep.failed.is_empty() {
-                        let first = rep.failed.iter().map(|(a, b)| format!("{a}: {b}")).next().unwrap_or_default();
-                        self.toast(ctx, ToastKind::Error, first);
-                    }
-                    self.reload_inventory();
-                }
-                Err(e) => self.toast(ctx, ToastKind::Error, e),
-            },
-            QOp::Deleted { name, result } => match result {
-                Ok(b) => {
-                    let msg = tf(lang, Key::QToastEmptied, &[&name, &fmt_size(lang, b)]);
-                    self.toast(ctx, ToastKind::Info, msg);
-                }
-                Err(e) => self.toast(ctx, ToastKind::Error, e),
-            },
-            QOp::AllDeleted(result) => match result {
-                Ok(b) => {
-                    let msg = tf(lang, Key::QToastAllEmptied, &[&fmt_size(lang, b)]);
-                    self.toast(ctx, ToastKind::Info, msg);
-                }
-                Err(e) => self.toast(ctx, ToastKind::Error, e),
-            },
+            QOp::Restored { name, result: Ok(rep) } => {
+                self.toast(ctx, ToastKind::Info, lang.fill("{} vuelve a estar como estaba.", "{} is back the way it was.", &[&name]));
+                self.restore_notes(ctx, &rep);
+                self.reload_inventory();
+            }
+            QOp::Deleted { name, result: Ok(b) } => self.toast(ctx, ToastKind::Info, lang.fill("Vaciado lo de {}: {} libres.", "Emptied {}: {} freed.", &[&name, &fmt_size(lang, b)])),
+            QOp::AllDeleted(Ok(b)) => self.toast(ctx, ToastKind::Info, lang.fill("Todo vacío: {} libres.", "All emptied: {} freed.", &[&fmt_size(lang, b)])),
+            QOp::Restored { result: Err(e), .. } | QOp::Deleted { result: Err(e), .. } | QOp::AllDeleted(Err(e)) => self.toast(ctx, ToastKind::Error, i18n::reason(lang, &e)),
         }
     }
 
-    // ------------------------------------------------------------ interfaz
+    /// Lo que hay que saber después de devolver algo a su sitio.
+    pub fn restore_notes(&mut self, ctx: &Context, rep: &raiz_core::quarantine::RestoreReport) {
+        let lang = self.lang;
+        if rep.needs_reboot {
+            self.toast(ctx, ToastKind::Info, lang.pick("Reinicia Windows para terminar de devolverlo.", "Restart Windows to finish putting it back."));
+        }
+        if let Some((place, why)) = rep.failed.first() {
+            let more = rep.failed.len() - 1;
+            let mut text = format!("{place}: {}", i18n::reason(lang, why));
+            if more > 0 {
+                text += &lang.fill(" (y {} más)", " (and {} more)", &[&more]);
+            }
+            self.toast(ctx, ToastKind::Error, text);
+        }
+    }
 
-    fn header(&mut self, ui: &mut Ui) {
+    fn on_update(&mut self, ctx: &Context, asked: bool, result: Result<Option<Release>, String>) {
+        let lang = self.lang;
+        self.checking_update = false;
+        match result {
+            Ok(Some(r)) => self.update = Some(r),
+            Ok(None) if asked => self.toast(ctx, ToastKind::Info, lang.pick("Tienes la última versión.", "You have the latest version.")),
+            Err(_) if asked => self.toast(ctx, ToastKind::Error, lang.pick("No se pudo mirar si hay versión nueva. Comprueba la conexión a internet.", "Could not check for a new version. Check your internet connection.")),
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------ aspecto y ajustes
+
+    fn apply_look(&mut self, ctx: &Context) {
+        let want = (self.settings.theme, self.settings.text_size, self.settings.motion);
+        if self.applied == Some(want) {
+            return;
+        }
+        self.applied = Some(want);
+        theme::apply(ctx, self.settings.theme);
+        let zoom = match self.settings.text_size {
+            // «Tamaño del texto» de Windows, que las ventanas propias no reciben solas.
+            TextSize::Auto => self.engine.p.reg.value(Hive::CurrentUser, r"Software\Microsoft\Accessibility", "TextScaleFactor").and_then(|v| v.as_u32()).map_or(1.0, |v| v as f32 / 100.0),
+            TextSize::Normal => 1.0,
+            TextSize::Large => 1.2,
+            TextSize::Larger => 1.4,
+        };
+        ctx.set_zoom_factor(zoom.clamp(1.0, 1.5));
+        let moves = match self.settings.motion {
+            Motion::Auto => crate::sys::animations_enabled(),
+            Motion::On => true,
+            Motion::Off => false,
+        };
+        ctx.all_styles_mut(|s| s.animation_time = if moves { 0.14 } else { 0.0 });
+    }
+
+    /// Cambios en ajustes: aplicarlos y guardar (sin escribir mientras se arrastra un control).
+    fn sync_settings(&mut self, ctx: &Context) {
+        if self.settings == self.saved {
+            return;
+        }
+        self.apply_look(ctx);
+        self.lang = i18n::resolve(self.settings.language);
+        self.settings.quarantine_days = self.settings.quarantine_days.clamp(1, 90);
+        if !ctx.input(|i| i.pointer.any_down()) {
+            if self.settings.show_components != self.saved.show_components {
+                self.inv.revision += 1;
+            }
+            self.settings.save();
+            self.saved = self.settings.clone();
+        }
+    }
+
+    // ------------------------------------------------------------ ventana
+
+    /// Selecciona un programa y se asegura de que se vea en la lista.
+    pub fn focus_program(&mut self, id: &str) {
+        self.page = Page::Programs;
+        self.list.focus(id);
+        self.inv.revision += 1;
+    }
+
+    fn go(&mut self, page: Page) {
+        self.page = page;
+    }
+
+    fn shortcuts(&mut self, ctx: &Context) {
+        if self.confirm.is_some() || self.wizard.is_some() || self.batch.is_some() {
+            return;
+        }
+        let keys = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6];
+        for (key, page) in keys.into_iter().zip(Page::ALL) {
+            if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, key)) {
+                self.go(page);
+            }
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
+            self.go(Page::Programs);
+            self.list.want_search = true;
+        }
+        if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F5)) {
+            self.refresh();
+        }
+    }
+
+    /// Vuelve a mirar lo que se ve en la página.
+    pub fn refresh(&mut self) {
+        match self.page {
+            Page::Home | Page::Programs if !self.inv.measuring => self.reload_inventory(),
+            Page::Cleanup => self.rescan_cleanup(),
+            Page::Startup => worker::load_startup(self.engine.clone(), self.tx.clone(), self.inv.programs.clone()),
+            Page::History => worker::load_records(self.engine.clone(), self.tx.clone()),
+            _ => {}
+        }
+    }
+
+    fn sidebar(&mut self, ui: &mut Ui) {
         let p = Palette::of(ui);
         let lang = self.lang;
-        let panel = Panel::top("header")
-            .frame(Frame::new().fill(p.panel).inner_margin(Margin { left: 22, right: 22, top: 10, bottom: 6 }))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    ui.add(egui::Image::new(&self.logo).fit_to_exact_size(vec2(44.0, 44.0)));
-                    ui.vertical(|ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.label(RichText::new("Raíz").size(24.0).color(p.text).strong());
-                        ui.label(RichText::new(t(lang, Key::Subtitle)).size(12.5).color(p.dim));
-                    });
-                    ui.add_space(26.0);
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    let busy = self.wizard.is_some() || self.batch.is_some();
-                    let count = self.quarantine_count();
-                    for (tab, key, cnt) in [
-                        (Tab::Programs, Key::TabPrograms, None),
-                        (Tab::Quarantine, Key::TabQuarantine, Some(count)),
-                        (Tab::Settings, Key::TabSettings, None),
-                    ] {
-                        if widgets::tab(ui, &p, t(lang, key), cnt, self.tab == tab).clicked() && !busy {
-                            self.tab = tab;
-                        }
+        let narrow = ui.available_width() < 1040.0;
+        let width = if narrow { 68.0 } else { 212.0 };
+        let mut go = None;
+        Panel::left("sidebar").exact_size(width).resizable(false).show_separator_line(false).frame(Frame::new().fill(p.panel).inner_margin(Margin { left: 12, right: 12, top: 16, bottom: 14 })).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            brand(ui, narrow);
+            ui.add_space(14.0);
+            for (i, page) in Page::ALL.into_iter().enumerate() {
+                let badge = match page {
+                    Page::Cleanup => self.cleanup.badge(lang),
+                    Page::History => Some(self.kept().0).filter(|n| *n > 0).map(|n| lang.number(n as u64)),
+                    _ => None,
+                };
+                if nav_item(ui, page.icon(), page.label(lang), badge.as_deref(), i + 1, self.page == page, narrow).clicked() {
+                    go = Some(page);
+                }
+            }
+            ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                if self.engine.is_demo() {
+                    side_note(ui, icons::EYE, p.info, lang.pick("Demostración", "Demo"), lang.pick("Programas inventados: nada de lo que hagas aquí toca tu equipo.", "Made-up programs: nothing you do here touches your computer."), narrow);
+                } else if !self.is_admin {
+                    side_note(ui, icons::WARNING, p.warn, lang.pick("Sin permisos", "No permissions"), lang.pick("Raíz no tiene permisos de administrador: habrá cosas que no podrá ver ni quitar. Ciérrala y ábrela con «Ejecutar como administrador».", "Raíz has no administrator permissions: some things cannot be seen or removed. Close it and open it with “Run as administrator”."), narrow);
+                }
+                if let Some(r) = self.update.clone() {
+                    let text = lang.fill("Versión {}", "Version {}", &[&r.version]);
+                    if side_note(ui, icons::DOWNLOAD_SIMPLE, p.accent, &text, lang.pick("Hay una versión nueva de Raíz. Pulsa para ver la página de descarga.", "There is a new version of Raíz. Click to see the download page."), narrow).clicked() {
+                        let _ = self.engine.p.sys.open_web(&r.url);
                     }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.engine.is_demo() {
-                            widgets::badge(ui, t(lang, Key::DemoBadge), p.accent).on_hover_text(t(lang, Key::DemoTip));
-                        }
-                        if !self.is_admin {
-                            widgets::badge(ui, t(lang, Key::NoAdmin), p.warn).on_hover_text(t(lang, Key::NoAdminTip));
-                        }
-                    });
-                });
+                }
             });
-        let r = panel.response.rect;
-        ui.painter().hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, p.border));
+        });
+        if let Some(page) = go {
+            self.go(page);
+        }
     }
 
     fn toasts_ui(&mut self, ctx: &Context) {
         let now = ctx.input(|i| i.time);
         self.toasts.retain(|t| t.until > now);
-        if self.toasts.is_empty() {
-            return;
-        }
-        let dark = ctx.global_style().visuals.dark_mode;
-        let p = if dark { Palette::dark() } else { Palette::light() };
+        let Some(next) = self.toasts.iter().map(|t| t.until - now).reduce(f64::min) else { return };
+        let p = Palette::of_ctx(ctx);
         let mut dismiss = None;
-        egui::Area::new(egui::Id::unique("toasts"))
-            .order(egui::Order::Tooltip)
-            .anchor(Align2::RIGHT_BOTTOM, vec2(-20.0, -20.0))
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
-                for (i, toast) in self.toasts.iter().enumerate() {
-                    let color = if toast.kind == ToastKind::Error { p.danger } else { p.accent };
-                    let resp = Frame::new()
-                        .fill(p.card)
-                        .stroke(Stroke::new(1.0, color.gamma_multiply(0.6)))
-                        .corner_radius(10)
-                        .inner_margin(Margin::symmetric(14, 11))
-                        .shadow(egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(90) })
-                        .show(ui, |ui| {
-                            ui.set_max_width(380.0);
-                            ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 10.0;
-                                let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
-                                ui.painter().circle_filled(r.center(), 4.0, color);
-                                ui.add(egui::Label::new(RichText::new(&toast.text).color(p.text)).wrap());
-                            });
-                        })
-                        .response
-                        .interact(egui::Sense::click());
-                    if resp.clicked() {
-                        dismiss = Some(i);
-                    }
+        egui::Area::new(egui::Id::unique("toasts")).order(egui::Order::Tooltip).anchor(Align2::RIGHT_BOTTOM, vec2(-20.0, -20.0)).show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            for (i, toast) in self.toasts.iter().enumerate() {
+                let (icon, color) = if toast.kind == ToastKind::Error { (icons::WARNING_CIRCLE, p.danger) } else { (icons::CHECK_CIRCLE, p.accent) };
+                let frame = Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(12).inner_margin(Margin::symmetric(14, 11)).shadow(kit::shadow(&p));
+                let r = frame.show(ui, |ui| {
+                    ui.set_max_width(400.0);
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        ui.label(RichText::new(icon).font(theme::icon_fill(19.0)).color(color));
+                        ui.add(egui::Label::new(RichText::new(&toast.text).font(theme::body(14.0)).color(p.text)).wrap());
+                    });
+                });
+                if r.response.interact(Sense::click()).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    dismiss = Some(i);
                 }
-            });
+            }
+        });
         if let Some(i) = dismiss {
             self.toasts.remove(i);
         }
-        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        ctx.request_repaint_after(Duration::from_secs_f64(next.clamp(0.05, 10.0)));
     }
 
-    /// Cambios en ajustes: aplicar tema e idioma y guardar (sin escribir mientras se arrastra el control).
-    fn sync_settings(&mut self, ctx: &Context) {
-        if self.settings == self.saved_settings {
-            return;
+    /// Cuenta atrás de «elegir una ventana».
+    fn hunter_ui(&mut self, ctx: &Context) {
+        let Some(h) = &self.hunter else { return };
+        let left = 10.0 - h.started.elapsed().as_secs_f32();
+        let p = Palette::of_ctx(ctx);
+        let lang = self.lang;
+        let mut cancel = false;
+        egui::Area::new(egui::Id::unique("hunter")).order(egui::Order::Tooltip).anchor(Align2::CENTER_TOP, vec2(0.0, 40.0)).show(ctx, |ui| {
+            Frame::new().fill(p.card).stroke(Stroke::new(1.5, p.accent)).corner_radius(14).inner_margin(Margin::symmetric(18, 14)).shadow(kit::shadow(&p)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    ui.label(RichText::new(icons::CROSSHAIR).font(theme::icon(28.0)).color(p.accent));
+                    ui.label(RichText::new(lang.pick("Haz clic en la ventana del programa que buscas", "Click the window of the program you are looking for")).font(theme::strong(15.0)).color(p.text));
+                    ui.label(RichText::new(format!("{} s", left.max(0.0).ceil() as i32)).font(theme::display(20.0)).color(p.accent));
+                    cancel = kit::btn(lang.pick("Cancelar", "Cancel")).small().show(ui).clicked();
+                });
+            });
+        });
+        if cancel {
+            h.cancel.store(true, Ordering::SeqCst);
+            self.hunter = None;
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(250));
         }
-        if self.settings.theme != self.applied_theme {
-            theme::apply(ctx, self.settings.theme);
-            self.applied_theme = self.settings.theme;
+    }
+
+    pub fn start_hunter(&mut self) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.hunter = Some(Hunter { cancel: cancel.clone(), started: Instant::now() });
+        worker::hunt(self.engine.clone(), self.tx.clone(), self.inv.programs.clone(), cancel);
+    }
+
+    /// Soltar un acceso directo o un programa encima de la ventana lo busca en la lista.
+    fn drop_ui(&mut self, ctx: &Context) {
+        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+            let p = Palette::of_ctx(ctx);
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop")));
+            let r = ctx.content_rect();
+            painter.rect_filled(r, 0, p.bg.gamma_multiply(0.88));
+            painter.rect_stroke(r.shrink(14.0), 18, Stroke::new(2.5, p.accent), StrokeKind::Inside);
+            painter.text(r.center() - vec2(0.0, 34.0), Align2::CENTER_CENTER, icons::CURSOR_CLICK, theme::icon(40.0), p.accent);
+            painter.text(r.center() + vec2(0.0, 14.0), Align2::CENTER_CENTER, self.lang.pick("Suéltalo aquí y Raíz busca su programa", "Drop it here and Raíz finds its program"), theme::display(23.0), p.text);
         }
-        self.lang = Lang::resolve(self.settings.language);
-        self.settings.quarantine_days = self.settings.quarantine_days.clamp(1, 90);
-        if !ctx.input(|i| i.pointer.any_down()) {
-            self.settings.save();
-            self.saved_settings = self.settings.clone();
+        for f in ctx.input(|i| i.raw.dropped_files.clone()) {
+            worker::lookup_path(self.engine.clone(), self.tx.clone(), self.inv.programs.clone(), f.path().to_string_lossy().into_owned());
+        }
+    }
+
+    // ------------------------------------------------------------ diálogos
+
+    fn confirm_ui(&mut self, ctx: &Context) {
+        let Some(confirm) = self.confirm.clone() else { return };
+        let lang = self.lang;
+        let days = self.settings.quarantine_days;
+        let cancel = lang.pick("Cancelar", "Cancel");
+        let (title, body, ok, no, danger) = match &confirm {
+            Confirm::BatchStart => {
+                let n = self.list.checked.len();
+                (
+                    lang.fill("¿Desinstalar {}?", "Uninstall {}?", &[&lang.count(n, ("programa", "programas"), ("program", "programs"))]),
+                    if self.settings.permanent_delete {
+                        lang.pick("Van uno detrás de otro. Tienes activado borrar para siempre: lo que quede de ellos no se podrá devolver.", "They go one after another. Permanent delete is on: what they leave behind cannot be put back.").to_string()
+                    } else {
+                        lang.fill("Van uno detrás de otro. Lo que quede de ellos se guarda {} días por si acaso, y lo que sea tuyo no se toca.", "They go one after another. What they leave behind is kept for {} days just in case, and what is yours is not touched.", &[&days])
+                    },
+                    lang.pick("Desinstalar", "Uninstall"),
+                    cancel,
+                    self.settings.permanent_delete,
+                )
+            }
+            Confirm::EmptyAll => (
+                lang.pick("¿Vaciar todo lo guardado?", "Empty everything kept?").to_string(),
+                lang.fill("Se liberan {} y ya no se podrá devolver nada de lo que hay guardado.", "This frees {} and nothing kept can be put back any more.", &[&fmt_size(lang, self.kept().1)]),
+                lang.pick("Vaciar todo", "Empty all"),
+                cancel,
+                true,
+            ),
+            Confirm::EmptyOne { name, .. } => (
+                lang.fill("¿Vaciar lo de {}?", "Empty {}?", &[name]),
+                lang.pick("Ya no se podrá devolver a su sitio.", "It can no longer be put back.").to_string(),
+                lang.pick("Vaciar", "Empty"),
+                cancel,
+                true,
+            ),
+            Confirm::CleanJunk => {
+                let (title, body) = self.cleanup.confirm_text(lang);
+                (title, body, lang.pick("Limpiar", "Clean"), cancel, false)
+            }
+            Confirm::PermanentOn => (
+                lang.pick("¿Borrar para siempre desde ahora?", "Delete permanently from now on?").to_string(),
+                lang.pick("Raíz dejará de guardar una copia de lo que quita. Si algo falla después, no habrá vuelta atrás.", "Raíz will stop keeping a copy of what it removes. If something breaks later, there is no way back.").to_string(),
+                lang.pick("Borrar para siempre", "Delete permanently"),
+                lang.pick("Seguir guardando copia", "Keep a copy"),
+                true,
+            ),
+            Confirm::StartupKeep { name, .. } => (
+                lang.fill("¿Apagar {}?", "Turn off {}?", &[name]),
+                lang.pick("Es de seguridad o de un controlador, y suele hacer falta. Si algo deja de funcionar, puedes volver a encenderlo aquí.", "It belongs to security software or a driver, and it is usually needed. If something stops working, you can turn it on again here.").to_string(),
+                lang.pick("Apagar", "Turn off"),
+                lang.pick("Dejarlo encendido", "Leave it on"),
+                true,
+            ),
+            Confirm::SelfUninstall { .. } => (
+                lang.pick("¿Desinstalar Raíz?", "Uninstall Raíz?").to_string(),
+                lang.pick("Se cerrará y se abrirá su desinstalador.", "It will close and its uninstaller will open.").to_string(),
+                lang.pick("Desinstalar Raíz", "Uninstall Raíz"),
+                cancel,
+                false,
+            ),
+            Confirm::NeedsAdmin { exe } => (
+                lang.pick("Su desinstalador pide permisos de administrador", "Its uninstaller asks for administrator permissions").to_string(),
+                lang.fill("Este programa se instaló solo para ti, así que cualquier otro programa pudo cambiar su desinstalador. Dale permiso solo si te fías de él:\n\n{}", "This program was installed just for you, so any other program could have changed its uninstaller. Allow it only if you trust it:\n\n{}", &[exe]),
+                lang.pick("Darle permiso", "Allow it"),
+                lang.pick("No darle permiso", "Do not allow it"),
+                false,
+            ),
+            Confirm::Close => (
+                lang.pick("Hay algo a medias", "Something is still running").to_string(),
+                lang.pick("Si cierras ahora, la desinstalación o la limpieza se quedará sin terminar.", "If you close now, the uninstall or clean-up will be left unfinished.").to_string(),
+                lang.pick("Cerrar igualmente", "Close anyway"),
+                lang.pick("Esperar", "Wait"),
+                true,
+            ),
+        };
+        let p = Palette::of_ctx(ctx);
+        let mut answer: Option<bool> = None;
+        let modal = egui::Modal::new(egui::Id::unique("confirm")).show(ctx, |ui| {
+            ui.set_width(440.0);
+            kit::title(ui, &title, 21.0);
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(RichText::new(&body).font(theme::body(14.5)).color(p.dim)).wrap());
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                let b = kit::btn(ok);
+                if (if danger { b.danger() } else { b.primary() }).show(ui).clicked() {
+                    answer = Some(true);
+                }
+                let no = kit::btn(no).show(ui);
+                // Lo peligroso no se acepta con un Intro distraído.
+                if danger && ui.memory(|m| m.focused().is_none()) {
+                    no.request_focus();
+                }
+                if no.clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        if modal.should_close() && answer.is_none() {
+            answer = Some(false);
+        }
+        let Some(yes) = answer else { return };
+        self.confirm = None;
+        self.on_answer(ctx, confirm, yes);
+    }
+
+    fn on_answer(&mut self, ctx: &Context, confirm: Confirm, yes: bool) {
+        let (engine, tx) = (self.engine.clone(), self.tx.clone());
+        match confirm {
+            Confirm::NeedsAdmin { .. } => self.wiz_admin(yes),
+            _ if !yes => {}
+            Confirm::BatchStart => self.start_batch(),
+            Confirm::EmptyAll => {
+                let ids = self.records.iter().filter(|r| !r.restored && !r.permanent).map(|r| r.id.clone()).collect();
+                worker::q_delete_all(engine, tx, ids);
+            }
+            Confirm::EmptyOne { id, name } => worker::q_delete(engine, tx, id, name),
+            Confirm::CleanJunk => self.clean_junk(),
+            Confirm::PermanentOn => self.settings.permanent_delete = true,
+            Confirm::StartupKeep { id, .. } => self.set_startup(&id, false),
+            Confirm::SelfUninstall { id } => self.uninstall_self(ctx, &id),
+            Confirm::Close => {
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    /// Desinstalar un programa. Raíz no se desinstala a sí misma con el asistente: no podría
+    /// borrar su propio archivo.
+    pub fn uninstall(&mut self, prog: Program) {
+        if is_self(&prog) {
+            self.confirm = Some(Confirm::SelfUninstall { id: prog.id });
+        } else {
+            self.start_wizard(prog, crate::views::wizard::Mode::Normal);
+        }
+    }
+
+    fn uninstall_self(&mut self, ctx: &Context, id: &str) {
+        let cmd = self.inv.get(id).and_then(|p| self.engine.uninstall_command(p, false));
+        let Some(cmd) = cmd.filter(|c| c.url.is_none()) else { return };
+        match std::process::Command::new(&cmd.exe).spawn() {
+            Ok(_) => {
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(e) => self.toast(ctx, ToastKind::Error, e.to_string()),
+        }
+    }
+
+    // ------------------------------------------------------------ capturas
+
+    /// Abre directamente una vista (solo para las capturas de pantalla de la demo).
+    fn apply_shot(&mut self) {
+        let Some(view) = self.shot.clone() else { return };
+        let want = std::env::var("RAIZ_SCREENSHOT_PROGRAM").unwrap_or_else(|_| "Firefox".into()).to_lowercase();
+        let pick = self.inv.programs.iter().find(|p| p.name.to_lowercase().contains(&want)).cloned();
+        use crate::views::wizard::Mode;
+        match (view.as_str(), pick) {
+            ("cleanup" | "orphans", _) => self.page = Page::Cleanup,
+            ("startup", _) => self.page = Page::Startup,
+            ("history", _) => self.page = Page::History,
+            ("settings", _) => self.page = Page::Settings,
+            ("programs", _) => self.page = Page::Programs,
+            ("details", Some(p)) => self.focus_program(&p.id),
+            ("batch", _) => {
+                self.list.checked = self.inv.programs.iter().filter(|p| ["VLC", "7-Zip", "WinRAR", "Free PDF"].iter().any(|n| p.name.contains(n))).map(|p| p.id.clone()).collect();
+                self.start_batch();
+            }
+            ("wizard-prepare" | "wizard-run" | "wizard-run-done", Some(p)) => self.start_wizard(p, Mode::Normal),
+            ("wizard-look", Some(p)) => self.start_wizard(p, Mode::Look),
+            ("wizard" | "wizard-done", Some(p)) => self.start_wizard(p, Mode::Forced),
+            _ => {}
         }
     }
 }
 
 impl eframe::App for RaizApp {
-    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
         self.poll(ctx);
         self.sync_settings(ctx);
+        let dark = ctx.global_style().visuals.dark_mode;
+        if self.title_bar != Some(dark) {
+            self.title_bar = Some(dark);
+            let p = Palette::get(dark);
+            crate::sys::title_bar(frame, p.panel, p.text, dark);
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.busy() && crate::crash::smoke_test().is_none() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm = Some(Confirm::Close);
+        }
         let done = crate::crash::on_frame(|| {
-            format!(
-                "{} programas, {} con estadísticas, {} iconos, {} entradas de cuarentena.",
-                self.programs.len(),
-                self.stats.len(),
-                self.icons.len(),
-                self.records.len()
-            )
+            format!("{} programas, {} con estadísticas, {} iconos, {} entradas guardadas.", self.inv.programs.len(), self.inv.stats.len(), self.inv.icons.len(), self.records.len())
         });
         if done {
+            self.allow_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         if crate::crash::smoke_test().is_some() {
             // La prueba automática necesita fotogramas aunque no haya nada que pintar.
-            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+            ctx.request_repaint_after(Duration::from_millis(200));
         }
     }
 
@@ -445,120 +822,134 @@ impl eframe::App for RaizApp {
         if self.shot.as_deref() == Some("gallery") {
             return crate::views::gallery::ui(ui);
         }
-        self.header(ui);
-        let in_flow = self.wizard.is_some() || self.batch.is_some();
+        self.shortcuts(&ctx);
         if self.wizard.is_some() {
             self.ui_wizard(ui);
         } else if self.batch.is_some() {
             self.ui_batch(ui);
         } else {
-            match self.tab {
-                Tab::Programs => self.ui_programs(ui),
-                Tab::Quarantine => self.ui_quarantine(ui),
-                Tab::Settings => self.ui_settings(ui),
-            }
+            self.sidebar(ui);
+            CentralPanel::default().frame(Frame::new().fill(Palette::of(ui).bg)).show(ui, |ui| match self.page {
+                Page::Home => self.ui_home(ui),
+                Page::Programs => self.ui_programs(ui),
+                Page::Cleanup => self.ui_cleanup(ui),
+                Page::Startup => self.ui_startup(ui),
+                Page::History => self.ui_history(ui),
+                Page::Settings => self.ui_settings(ui),
+            });
+            self.drop_ui(&ctx);
         }
-        self.ui_confirm(&ctx);
-        if !in_flow && self.tab == Tab::Programs {
-            self.ui_drop_overlay(&ctx);
-        }
-        self.ui_hunter(&ctx);
+        self.confirm_ui(&ctx);
+        self.hunter_ui(&ctx);
         self.toasts_ui(&ctx);
     }
 
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        let p = if visuals.dark_mode { Palette::dark() } else { Palette::light() };
-        p.bg.to_normalized_gamma_f32()
+        Palette::get(visuals.dark_mode).bg.to_normalized_gamma_f32()
     }
 }
 
-fn load_logo(ctx: &Context) -> TextureHandle {
-    let img = image::load_from_memory_with_format(crate::LOGO_PNG, image::ImageFormat::Png)
-        .map(|i| i.to_rgba8())
-        .unwrap_or_else(|_| image::RgbaImage::new(1, 1));
-    let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
-    ctx.load_texture("logo", ci, TextureOptions::LINEAR)
+// ---------------------------------------------------------------- piezas
+
+/// ¿Es la propia Raíz (instalada con su instalador)?
+pub fn is_self(prog: &Program) -> bool {
+    let Some(me) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())) else { return false };
+    prog.install_location.as_deref().is_some_and(|d| raiz_core::winpath::eq(d, &me.to_string_lossy()))
 }
 
-/// Diálogos de confirmación (lote, vaciar cuarentena).
-impl RaizApp {
-    pub fn ui_confirm(&mut self, ctx: &Context) {
-        let Some(confirm) = self.confirm.clone() else { return };
-        let lang = self.lang;
-        let dark = ctx.global_style().visuals.dark_mode;
-        let p = if dark { Palette::dark() } else { Palette::light() };
-        let (title, body, ok_label, danger) = match &confirm {
-            Confirm::BatchStart => (
-                tf(lang, Key::BatchConfirmTitle, &[&self.checked.len()]),
-                t(lang, Key::BatchConfirmBody).to_string(),
-                t(lang, Key::BatchStart),
-                false,
-            ),
-            Confirm::QuarantineAll => (t(lang, Key::QConfirmAllTitle).to_string(), t(lang, Key::QConfirmAllBody).to_string(), t(lang, Key::QEmptyAll), true),
-            Confirm::QuarantineOne { name, .. } => (tf(lang, Key::QConfirmOneTitle, &[name]), t(lang, Key::QConfirmOneBody).to_string(), t(lang, Key::QDelete), true),
-        };
-        let mut result: Option<bool> = None;
-        let modal = egui::Modal::new(egui::Id::unique("confirm_modal")).show(ctx, |ui| {
-            ui.set_width(430.0);
-            ui.label(RichText::new(title).size(19.0).color(p.text).strong());
-            ui.add_space(6.0);
-            ui.add(egui::Label::new(RichText::new(body).color(p.dim)).wrap());
-            ui.add_space(14.0);
-            ui.horizontal(|ui| {
-                let style = if danger { widgets::BtnStyle::danger(&p) } else { widgets::BtnStyle::primary(&p) };
-                if widgets::button(ui, ok_label, style, true).clicked() {
-                    result = Some(true);
-                }
-                if widgets::button(ui, t(lang, Key::Cancel), widgets::BtnStyle::secondary(&p), true).clicked() {
-                    result = Some(false);
-                }
-            });
-        });
-        if modal.should_close() && result.is_none() {
-            result = Some(false);
-        }
-        match result {
-            Some(true) => {
-                self.confirm = None;
-                match confirm {
-                    Confirm::BatchStart => self.start_batch(),
-                    Confirm::QuarantineAll => {
-                        let ids = self.records.iter().map(|r| r.id.clone()).collect();
-                        worker::q_delete_all(self.engine.clone(), self.tx.clone(), ids);
-                    }
-                    Confirm::QuarantineOne { id, name } => worker::q_delete(self.engine.clone(), self.tx.clone(), id, name),
-                }
-            }
-            Some(false) => self.confirm = None,
-            None => {}
-        }
+/// El icono al tamaño en que se va a pintar. `None` si los datos no cuadran: egui exige
+/// exactamente ancho × alto × 4 bytes.
+fn scaled_icon(ctx: &Context, img: &IconImage) -> Option<egui::ColorImage> {
+    let (w, h) = (img.width, img.height);
+    if !(1..=1024).contains(&w) || !(1..=1024).contains(&h) || img.rgba.len() as u64 != u64::from(w) * u64::from(h) * 4 {
+        return None;
     }
+    let want = (32.0 * ctx.pixels_per_point()).round() as u32;
+    let buf = image::RgbaImage::from_raw(w, h, img.rgba.clone())?;
+    let buf = if w > want + want / 4 { image::imageops::resize(&buf, want, (h * want / w).max(1), image::imageops::FilterType::Lanczos3) } else { buf };
+    Some(egui::ColorImage::from_rgba_unmultiplied([buf.width() as usize, buf.height() as usize], buf.as_raw()))
+}
 
-    /// Abre directamente una vista (solo para capturas de pantalla).
-    pub fn apply_shot(&mut self, list: &[Program]) {
-        let Some(view) = self.shot.clone() else { return };
-        let want = std::env::var("RAIZ_SCREENSHOT_PROGRAM").unwrap_or_else(|_| "Firefox".into()).to_lowercase();
-        let pick = list.iter().find(|p| p.name.to_lowercase().contains(&want)).or(list.first()).cloned();
-        match view.as_str() {
-            "quarantine" => self.tab = Tab::Quarantine,
-            "settings" => self.tab = Tab::Settings,
-            "batch" => {
-                self.checked = list.iter().take(3).map(|p| p.id.clone()).collect();
-                self.start_batch();
-            }
-            "wizard-prepare" | "wizard-run" | "wizard-run-done" => {
-                if let Some(p) = pick {
-                    self.start_wizard(p, false);
-                }
-            }
-            "wizard" | "wizard-done" => {
-                if let Some(p) = pick {
-                    self.start_wizard(p, true);
-                }
-            }
-            _ => {
-                self.selected = pick.map(|p| p.id);
-            }
-        }
+/// La planta de Raíz, su línea de tierra y el nombre.
+fn brand(ui: &mut Ui, narrow: bool) {
+    let (p, s) = (Palette::of(ui), Soil::of(ui));
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Heading, true, "Raíz"));
+    let f = kit::feather(ui);
+    let x = if narrow { rect.center().x } else { rect.left() + 22.0 };
+    let foot = pos2(x, rect.top() + 28.0);
+    let mut m = Mesh::default();
+    logo(&mut m, foot, 1.0, &s, f);
+    ui.painter().add(Shape::mesh(m));
+    if !narrow {
+        ui.painter().text(pos2(rect.left() + 48.0, rect.center().y), Align2::LEFT_CENTER, "Raíz", theme::display(27.0), p.text);
     }
+}
+
+/// El signo de Raíz: dos hojas y tres raíces.
+pub fn logo(m: &mut Mesh, foot: Pos2, scale: f32, s: &Soil, f: f32) {
+    use crate::garden::{Leaf, leaf, ribbon};
+    let v = |x: f32, y: f32| foot + vec2(x, y) * scale;
+    let curve = |a: Pos2, b: Pos2, c: Pos2| -> Vec<Pos2> {
+        (0..=14)
+            .map(|i| {
+                let t = i as f32 / 14.0;
+                let (p, q) = (a + (b - a) * t, b + (c - b) * t);
+                p + (q - p) * t
+            })
+            .collect()
+    };
+    let taper = |w: f32| move |i: usize| w * scale * (1.0 - i as f32 / 14.0 * 0.72);
+    for (b, c, w) in [(v(0.5, 8.0), v(-0.5, 17.5), 1.9), (v(-3.5, 4.5), v(-9.5, 13.0), 1.5), (v(3.5, 4.5), v(9.5, 11.5), 1.5)] {
+        ribbon(m, &curve(v(0.0, -1.0), b, c), taper(w), |_| s.root, f);
+    }
+    ribbon(m, &curve(v(0.0, 1.0), v(0.3, -6.0), v(0.0, -12.0)), |i| (1.6 - i as f32 * 0.03) * scale, |_| s.stem, f);
+    let blade = |len: f32, width: f32, bend: f32, light, shade| Leaf { len: len * scale, width: width * scale, bend, light, shade, blade: false };
+    leaf(m, v(0.0, -9.0), vec2(0.64, -0.77), blade(15.0, 7.6, 0.22, s.leaf_light, s.leaf), f);
+    leaf(m, v(0.0, -6.0), vec2(-0.78, -0.63), blade(12.5, 6.6, -0.22, s.leaf, s.leaf_light), f);
+}
+
+fn nav_item(ui: &mut Ui, icon: &'static str, label: &str, badge: Option<&str>, n: usize, selected: bool, narrow: bool) -> egui::Response {
+    let p = Palette::of(ui);
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+    resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, selected, label));
+    let t = ui.ctx().animate_bool_with_time(resp.id, resp.hovered() || resp.has_focus(), ui.style().animation_time);
+    let on = ui.ctx().animate_bool_with_time(resp.id.with("on"), selected, ui.style().animation_time);
+    let painter = ui.painter();
+    painter.rect_filled(rect, 11, p.card.gamma_multiply(t * (1.0 - on)));
+    painter.rect_filled(rect, 11, p.card_hover.gamma_multiply(on));
+    let color = p.dim.lerp_to_gamma(p.text, t.max(on));
+    let glyph = if selected { theme::icon_fill(20.0) } else { theme::icon(20.0) };
+    let ix = if narrow { rect.center().x } else { rect.left() + 22.0 };
+    painter.text(pos2(ix, rect.center().y), Align2::CENTER_CENTER, icon, glyph, if selected { p.accent } else { color });
+    if !narrow {
+        painter.text(pos2(rect.left() + 42.0, rect.center().y), Align2::LEFT_CENTER, label, theme::strong(14.5), color);
+        if let Some(b) = badge {
+            painter.text(pos2(rect.right() - 12.0, rect.center().y), Align2::RIGHT_CENTER, b, theme::body(12.5), if selected { p.dim } else { p.faint });
+        }
+    } else if badge.is_some() {
+        painter.circle_filled(rect.right_top() + vec2(-9.0, 10.0), 3.5, p.accent);
+    }
+    if resp.has_focus() {
+        painter.rect_stroke(rect, 11, Stroke::new(2.0, p.info), StrokeKind::Inside);
+    }
+    let tip = if narrow { format!("{label}  ·  Ctrl+{n}") } else { format!("Ctrl+{n}") };
+    resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip)
+}
+
+/// Aviso fijo al pie de la barra lateral.
+fn side_note(ui: &mut Ui, icon: &'static str, color: Color32, label: &str, tip: &str, narrow: bool) -> egui::Response {
+    let p = Palette::of(ui);
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{label}. {tip}")));
+    ui.painter().rect_filled(rect, 11, p.soft(color));
+    let ix = if narrow { rect.center().x } else { rect.left() + 21.0 };
+    ui.painter().text(pos2(ix, rect.center().y), Align2::CENTER_CENTER, icon, theme::icon(18.0), color);
+    if !narrow {
+        kit::text_fit(ui.painter(), pos2(rect.left() + 40.0, rect.center().y), Align2::LEFT_CENTER, label, theme::strong(13.5), color, rect.width() - 50.0);
+    }
+    if resp.has_focus() {
+        ui.painter().rect_stroke(rect, 11, Stroke::new(2.0, p.info), StrokeKind::Inside);
+    }
+    resp.on_hover_text(tip)
 }
