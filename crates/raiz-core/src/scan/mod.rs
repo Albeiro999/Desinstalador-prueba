@@ -1364,6 +1364,9 @@ pub fn scan(
 mod tests;
 
 #[cfg(test)]
+mod ajeno_tests;
+
+#[cfg(test)]
 mod anchor_tests {
     use std::sync::Arc;
     use std::time::SystemTime;
