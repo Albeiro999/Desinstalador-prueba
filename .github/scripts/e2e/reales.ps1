@@ -5,10 +5,10 @@ function Entrada($patron) {
 }
 
 $reales = @(
-  @{ n = "Notepad++"; pkg = "notepadplusplus.install"; ver = "8.7.1"; nombre = "^Notepad\+\+"; dir = "$env:ProgramFiles\Notepad++"; exe = "notepad++.exe"; suyo = 'notepad\+\+|NotepadPlusPlus' },
-  @{ n = "WinSCP"; pkg = "winscp.install"; ver = "6.3.5"; nombre = "^WinSCP"; dir = "${env:ProgramFiles(x86)}\WinSCP"; exe = "WinSCP.exe"; suyo = 'winscp|Martin Prikryl' },
-  @{ n = "PuTTY"; pkg = "putty.install"; ver = "0.81.0"; nombre = "^PuTTY"; dir = "$env:ProgramFiles\PuTTY"; exe = "putty.exe"; suyo = 'putty|SimonTatham' },
-  @{ n = "7-Zip"; pkg = "7zip.install"; ver = "24.8.0"; nombre = "^7-Zip"; dir = "$env:ProgramFiles\7-Zip"; exe = "7zFM.exe"; suyo = '7-?zip|7zFM' }
+  @{ n = "Notepad++"; pkg = "notepadplusplus.install"; ver = "8.7.1"; nombre = "^Notepad\+\+"; dir = "$env:ProgramFiles\Notepad++"; exe = "notepad++.exe"; datos = { Huella "$env:APPDATA\Notepad++" }; suyo = 'notepad\+\+|NotepadPlusPlus' },
+  @{ n = "WinSCP"; pkg = "winscp.install"; ver = "6.3.5"; nombre = "^WinSCP"; dir = "${env:ProgramFiles(x86)}\WinSCP"; exe = "WinSCP.exe"; datos = { HuellaClave CurrentUser "Software\Martin Prikryl" }; suyo = 'winscp|Martin Prikryl' },
+  @{ n = "PuTTY"; pkg = "putty.install"; ver = "0.81.0"; nombre = "^PuTTY"; dir = "$env:ProgramFiles\PuTTY"; exe = "putty.exe"; datos = { HuellaClave CurrentUser "Software\SimonTatham" }; suyo = 'putty|SimonTatham' },
+  @{ n = "7-Zip"; pkg = "7zip.install"; ver = "24.8.0"; nombre = "^7-Zip"; dir = "$env:ProgramFiles\7-Zip"; exe = "7zFM.exe"; datos = { HuellaClave CurrentUser "Software\7-Zip" }; suyo = '7-?zip|7zFM' }
 )
 
 # Los tipos de archivo y protocolos de Windows que ya había no pueden desaparecer.
@@ -63,6 +63,7 @@ foreach ($r in $puestos) {
     [ordered]@{
       acceso = Huella $lnk; local = Huella $local; tarea = HuellaTarea $tarea
       run = HuellaValor CurrentUser "Software\Microsoft\Windows\CurrentVersion\Run" $n
+      datos = & $r.datos
     }
   }
   $antesH = & $huellas
@@ -85,7 +86,7 @@ foreach ($r in $puestos) {
   }
   $conLocal = @($items | Where-Object { (Donde $_) -eq $local })
   if ($conLocal -and $conLocal[0].selected) { Bien "$n marca LOCALAPPDATA\$n" }
-  elseif ($conLocal -and $conLocal[0].confidence -eq "Medium") { Conocido "$n deja LOCALAPPDATA\$n sin marcar (confianza media: el nombre de la carpeta no es exactamente el del programa)" }
+  elseif ($sinCarpeta -and $conLocal -and $conLocal[0].confidence -eq "Medium") { Conocido "$n deja LOCALAPPDATA\$n sin marcar (confianza media: el nombre de la carpeta no es exactamente el del programa)" }
   else { Fallo "$n no encuentra LOCALAPPDATA\$n" }
 
   $u = RaizJson @("uninstall", $n, "--yes", "--silent") "$n uninstall --yes --silent"
@@ -112,6 +113,7 @@ foreach ($r in $puestos) {
   $d = Raiz @("quarantine", "restore", $id)
   Write-Host $d.out
   Comprueba ($d.code -eq 0) "$n quarantine restore $id -> código $($d.code) $($d.err)"
+  CompruebaDevuelto $u.record $n
   $despuesH = & $huellas
   foreach ($k in $antesH.Keys) {
     Comprueba ($despuesH[$k] -ceq $antesH[$k]) "$n devuelto igual: $k"

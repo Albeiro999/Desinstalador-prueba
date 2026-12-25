@@ -66,6 +66,8 @@ function InstalaUno {
   Entry "Raiz Prueba Uno" $uno
   Archivo "$pdUno\datos.dat" "programdata"; Archivo "$adUno\ajustes.ini" "appdata"; Archivo "$ldUno\cache.bin" "local"
   New-Item -ItemType Junction -Path "$pdUno\documentos" -Target $docs2 -Force | Out-Null
+  # Algo tuyo entre sus cosas: una partida guardada.
+  Archivo "$ldUno\Saves\partida1.sav" "doscientas horas"
   foreach ($h in "HKLM", "HKCU") {
     New-Item -Force "${h}:\SOFTWARE\Raiz Prueba\Uno\Opciones" | Out-Null
     New-ItemProperty "${h}:\SOFTWARE\Raiz Prueba\Uno" -Name Ruta -Value $uno -Force | Out-Null
@@ -126,7 +128,7 @@ function QuitaUno($vuelta) {
   $u = RaizJson @("uninstall", "Raiz Prueba Uno", "--yes", "--silent") "Uno ($vuelta) uninstall"
   if (-not $u) { return }
   CompruebaRegistro $u.record "Uno ($vuelta)"
-  foreach ($d in $uno, $pdUno, $adUno, $ldUno, "$menu\Raiz Prueba Uno.lnk", "$PublicDesktop\Raiz Prueba Uno.lnk", "HKLM:\$un\Raiz Prueba Uno",
+  foreach ($d in $uno, $pdUno, $adUno, "$menu\Raiz Prueba Uno.lnk", "$PublicDesktop\Raiz Prueba Uno.lnk", "HKLM:\$un\Raiz Prueba Uno",
       "HKLM:\SOFTWARE\Raiz Prueba\Uno", "HKCU:\SOFTWARE\Raiz Prueba\Uno", "HKLM:\$appPath", "HKLM:\SOFTWARE\Classes\RaizPruebaUno.Doc") {
     Comprueba (-not (Test-Path -LiteralPath $d)) "Uno ($vuelta) sin $d"
   }
@@ -141,14 +143,23 @@ function QuitaUno($vuelta) {
   $fw = netsh advfirewall firewall show rule name="Raiz Prueba Uno"
   if ($LASTEXITCODE -eq 0) { Conocido "la regla del cortafuegos de un programa quitado se queda (scan/mod.rs no busca en FirewallRules)" }
   else { Bien "Uno ($vuelta) sin la regla del cortafuegos" }
-  foreach ($l in $u.left_untouched) { Comprueba (Test-Path -LiteralPath $l) "Uno ($vuelta) deja lo tuyo: $l" }
+  Comprueba ($u.left_untouched -contains $ldUno) "Uno ($vuelta) dice que deja tu partida: $($u.left_untouched -join ', ')"
+  Comprueba ((Huella $ldUno) -ceq $antesUno.ld) "Uno ($vuelta) no toca la carpeta con tu partida"
   return $u
+}
+# Sin esto, «ya no está» podría ser que nunca se creó.
+function CompruebaPuesto($que) {
+  $now = HuellaUno
+  $mal = @($now.Keys | Where-Object { $now[$_] -eq "(no está)" })
+  netsh advfirewall firewall show rule name="Raiz Prueba Uno" | Out-Null
+  Comprueba (-not $mal -and $LASTEXITCODE -eq 0 -and (Get-Service RaizPruebaUnoSvc -ErrorAction SilentlyContinue)) "Uno ($que) queda instalado entero $($mal -join ', ')"
 }
 
 InstalaUno
 Start-Sleep 2
 $ajeno = HuellaAjeno
 $antesUno = HuellaUno
+CompruebaPuesto "1"
 $foto = Foto
 $ensayo = RaizJson @("uninstall", "Raiz Prueba Uno", "--dry-run") "Uno ensayo"
 if ($ensayo) { Muestra $ensayo.report }
@@ -161,6 +172,7 @@ if ($u) {
   $d = Raiz @("quarantine", "restore", $u.record.id)
   Write-Host $d.out
   Comprueba ($d.code -eq 0) "Uno quarantine restore -> código $($d.code) $($d.err)"
+  CompruebaDevuelto $u.record "Uno"
   $despues = HuellaUno
   foreach ($k in $antesUno.Keys) {
     # El desinstalador propio ya borró sus archivos: de la carpeta solo vuelve lo que quedaba.
@@ -179,6 +191,8 @@ if ($u) {
 sc.exe delete RaizPruebaUnoSvc | Out-Null
 InstalaUno
 Start-Sleep 2
+CompruebaPuesto "2"
+$antesUno = HuellaUno
 $u = QuitaUno "2"
 if ($u) {
   $del = Raiz @("quarantine", "delete", $u.record.id)

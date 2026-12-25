@@ -1,0 +1,28 @@
+name: Prueba e2e (temporal)
+on:
+  push:
+    branches: [v1-e2e]
+jobs:
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [normal, comun, registro, hoy, tuyo]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: e2e
+          save-if: ${{ matrix.v == 'normal' }}
+      - run: python -I .github/mutantes.py ${{ matrix.v }}
+      - run: cargo build --release -p raiz-cli
+      - run: reg query HKLM\SOFTWARE\Classes\ftp /s; exit 0
+        shell: pwsh
+      - shell: pwsh
+        run: ./.github/scripts/e2e.ps1 -Cli target\release\raiz-cli.exe
+      - if: always()
+        run: reg query HKLM\SOFTWARE\Classes\ftp /s; exit 0
+        shell: pwsh

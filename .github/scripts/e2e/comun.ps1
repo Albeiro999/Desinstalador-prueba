@@ -100,6 +100,27 @@ function Archivo($path, $text) {
   [IO.File]::WriteAllText($path, $text)
 }
 
+# ¿Está en el equipo lo que dice una línea del registro de lo guardado?
+function Existe($loc) {
+  if ($loc -like "Servicio: *") { return Test-Path "HKLM:\SYSTEM\CurrentControlSet\Services\$($loc.Substring(10))" }
+  if ($loc -like "Tarea programada: *") { schtasks /Query /TN $loc.Substring(18) 2>&1 | Out-Null; return $LASTEXITCODE -eq 0 }
+  if ($loc -notmatch '^(HKLM|HKCU)\\') { return Test-Path -LiteralPath $loc }
+  $hive = if ($Matches[1] -eq "HKLM") { "LocalMachine" } else { "CurrentUser" }
+  $p = $loc.Substring(5) -split " $([char]0x2192) "
+  $k = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive, "Registry64").OpenSubKey($p[0])
+  if (-not $k) { return $false }
+  if ($p.Count -eq 1) { return $true }
+  if ($p.Count -eq 3) { return @("$($k.GetValue($p[1], '', 'DoNotExpandEnvironmentNames'))" -split ';') -contains $p[2] }
+  $name = if ($p[1] -eq "(Predeterminado)") { "" } else { $p[1] }
+  return $k.GetValueNames() -contains $name
+}
+# Después de devolver, todo lo que Raíz quitó tiene que estar otra vez.
+function CompruebaDevuelto($record, $que) {
+  $faltan = @($record.items | Where-Object { $_.status -eq "Done" -and -not (Existe $_.location) })
+  foreach ($i in $faltan) { Fallo "$que no devolvió $($i.location)" }
+  if (-not $faltan) { Bien "$que devolvió los $(@($record.items).Count) restos" }
+}
+
 # Lo que hay en el equipo y no debería cambiar al quitar un programa.
 function Foto {
   $f = [ordered]@{}
@@ -113,9 +134,11 @@ function Foto {
   $f.claves = @($keys | ForEach-Object { Get-ChildItem -LiteralPath $_ -ErrorAction SilentlyContinue } | ForEach-Object Name)
   $f.run = @($RunCU, "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" | ForEach-Object {
     $k = Get-Item -LiteralPath $_; $k.GetValueNames() | ForEach-Object { "$($k.Name) -> $_" } })
-  $f.tareas = @(Get-ScheduledTask | ForEach-Object { "$($_.TaskPath)$($_.TaskName)" })
-  # Los servicios de cada usuario (nombre_1a2b3) los crea y quita Windows solo.
-  $f.servicios = @(Get-Service | ForEach-Object Name | Where-Object { $_ -notmatch '_[0-9a-f]{4,}$' })
+  # Windows y los actualizadores de Edge y Chrome crean y quitan lo suyo solos, en cualquier momento.
+  $f.tareas = @(Get-ScheduledTask | Where-Object { $_.TaskPath -notlike "\Microsoft\*" -and $_.TaskName -notmatch '^(MicrosoftEdgeUpdate|GoogleUpdate)' } |
+    ForEach-Object { "$($_.TaskPath)$($_.TaskName)" })
+  # Los servicios de cada usuario (nombre_1a2b3) y los de los actualizadores, igual.
+  $f.servicios = @(Get-Service | ForEach-Object Name | Where-Object { $_ -notmatch '_[0-9a-f]{4,}$|^GoogleUpdater' })
   $f.accesos = @($StartCommon, [Environment]::GetFolderPath("Programs"), $Desktop, $PublicDesktop |
     ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -Filter *.lnk -Force -ErrorAction SilentlyContinue } | ForEach-Object FullName)
   $f.path = @(([Environment]::GetEnvironmentVariable("Path", "Machine") -split ';') + ([Environment]::GetEnvironmentVariable("Path", "User") -split ';') | Where-Object { $_ })
