@@ -141,6 +141,29 @@ Una carpeta de un fantasma se descarta si encaja (aunque sea en parte) con cualq
 
 **Otra vez antes de quitar.** Entre buscar y pulsar pueden pasar horas. Justo antes de quitar se vuelve a buscar todo con las mismas reglas; si ha vuelto a la vida, se salta y se dice.
 
+### Restos de un programa (`scan/`)
+
+Se toma nota antes de desinstalar (`Anchors`: carpetas, ejecutables, fecha, familia de la Store, interruptores de arranque y quién vive dentro) y se busca después. Además de carpetas, registro, accesos directos, servicios, tareas y PATH:
+
+- **Cortafuegos**: las reglas cuyo programa está en su carpeta.
+- **Windows Installer**: lo que guardó del producto. Si la entrada no dice dónde está instalado, su carpeta sale de los componentes que apuntó Windows (`msi.rs`).
+- **Lo que Windows apunta aparte** (`scan/traces.rs`): iconos de la bandeja, permisos, gráficos preferidos, barra de juegos, orígenes de eventos, depuradores y volcados, reproducción automática, conectores de navegadores, informes de cuelgues, «Abrir con» y UserAssist. Solo con la ruta completa de un archivo suyo. Lo que solo lleva el nombre del `.exe` (`Tracing`, `RADAR`) queda en confianza media, y no se propone si el nombre es corriente, es de Windows o lo tiene otro programa.
+
+De quién es cada cosa (`names.rs`, `scan/ajeno_tests.rs`):
+
+- La carpeta del desinstalador o del icono solo cuenta si es del programa: no la de Java o Python, ni la del desinstalador común de un fabricante.
+- Si lo declarado es la carpeta del fabricante y el producto está dentro, vale la de dentro.
+- Una versión distinta, una beta, la primera palabra o una palabra corriente nunca bastan para marcar.
+- Un tipo de archivo que abre otro programa pierde solo el verbo que se le añadió. Una clave que además nombra la carpeta de otro programa se queda.
+- Las carpetas comunes de complementos (VST, OBS…) no son de ninguno.
+
+### Deshacer (`quarantine.rs`)
+
+- Cada paso se anota y se asegura en el disco antes de darlo. `quarantine/faults.rs` provoca un fallo, un corte de luz o un disco lleno en cada una de las operaciones y comprueba que nada de lo elegido se pierde.
+- Al devolver no se pisa nada más nuevo, y mientras algo no haya vuelto su copia se queda y no caduca.
+- Lo caducado se avisa y se borra a partir de un día después, solo desde la cuenta que lo guardó: cada una tiene sus días.
+- Una entrada escrita por una versión más nueva de Raíz no se toca.
+
 ### Archivos temporales (`cleanup.rs`)
 
 Se borran para siempre y se avisa. Lista cerrada de sitios propia: nunca acepta rutas de fuera.
@@ -187,6 +210,7 @@ Raíz borra con permisos de administrador en carpetas donde escribe cualquier pr
 - **Una sola Raíz** cambia cosas a la vez (candado en su carpeta).
 - **Desinstaladores de un solo usuario** (HKCU): se ejecutan con los permisos del usuario. Si piden los de administrador, se les dan cuando su archivo está en `Program Files`; si no, se pregunta enseñando qué archivo es.
 - **Programas de Windows** (`schtasks`, `powershell`, `explorer`) siempre por su ruta completa, y ningún texto de fuera dentro de una orden.
+- **Botón derecho** («Desinstalar con Raíz», `menu.rs`): lo ponen el instalador o Ajustes en `Software\Classes\{exefile,lnkfile}\shell\Raiz`, para todo el equipo si Raíz está en `Program Files` y si no solo para quien la usa. Lo quitan Ajustes y el desinstalador.
 - **Lo que llega de fuera** (menú del Explorador, arrastrar, línea de órdenes): una sola ruta local que exista y acabe en `.exe` o `.lnk`. Solo elige el programa; nunca quita nada por sí misma.
 
 ## CLI
