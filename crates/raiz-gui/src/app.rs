@@ -73,12 +73,12 @@ impl Page {
 #[derive(Default)]
 pub struct Inventory {
     /// Número de la carga en marcha: lo que llega de otra se ignora.
-    load: u64,
+    pub load: u64,
     pub programs: Vec<Program>,
     pub stats: HashMap<String, ProgramStats>,
     pub icons: HashMap<String, TextureHandle>,
     /// Programas medidos en esta carga.
-    measured: HashSet<String>,
+    pub measured: HashSet<String>,
     /// Ya llegó la primera lista.
     pub loaded: bool,
     /// Aún se está midiendo.

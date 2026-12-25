@@ -1,6 +1,8 @@
 //! Las raíces de un programa en el equipo: una raíz por cada grupo de restos y una ramita por
 //! cada cosa encontrada. Crecen mientras se busca y salen con la planta cuando se quitan.
 
+use std::collections::HashSet;
+
 use egui::epaint::Mesh;
 use egui::{Color32, Pos2, Vec2, lerp, pos2, vec2};
 
@@ -10,7 +12,7 @@ use crate::theme::{Palette, Soil};
 
 /// De izquierda a derecha: las carpetas, que son lo que más ocupa, van al centro y más hondas.
 const FAN: [Category; 7] = [Category::Traces, Category::Shortcuts, Category::Startup, Category::Files, Category::Registry, Category::Types, Category::Personal];
-/// Ramitas que se dibujan por grupo; el resto comparte las que ya hay.
+/// Ramitas que se dibujan por grupo; las demás cuentan, pero no caben.
 const MAX_TWIGS: usize = 44;
 /// Lo que tarda en crecer una ramita.
 const GROW_SECS: f64 = 0.55;
@@ -18,7 +20,7 @@ const GROW_SECS: f64 = 0.55;
 struct Twig {
     key: String,
     cat: usize,
-    strand: Strand,
+    strand: Option<Strand>,
     born: f64,
 }
 
@@ -40,6 +42,7 @@ pub struct RootMap {
     /// Pelillos de cada raíz: solo dan textura.
     hairs: Vec<Vec<Strand>>,
     twigs: Vec<Twig>,
+    keys: HashSet<String>,
     counts: [usize; FAN.len()],
 }
 
@@ -73,7 +76,7 @@ fn fuzz(seed: u64, main: &Strand) -> Vec<Strand> {
 
 impl RootMap {
     pub fn new(seed: u64) -> Self {
-        let mut m = Self { seed, size: Vec2::ZERO, mains: Vec::new(), hairs: Vec::new(), twigs: Vec::new(), counts: [0; FAN.len()] };
+        let mut m = Self { seed, size: Vec2::ZERO, mains: Vec::new(), hairs: Vec::new(), twigs: Vec::new(), keys: HashSet::new(), counts: [0; FAN.len()] };
         m.fit(vec2(400.0, 420.0));
         m
     }
@@ -84,7 +87,8 @@ impl RootMap {
 
     /// Ajusta el dibujo al hueco de tierra (ancho y alto bajo la semilla).
     pub fn fit(&mut self, size: Vec2) {
-        let size = vec2(size.x.clamp(120.0, 900.0).round(), size.y.clamp(90.0, 1400.0).round());
+        // `max` y `min` dejan fuera también lo que no es un número.
+        let size = vec2(size.x.max(120.0).min(900.0).round(), size.y.max(90.0).min(1400.0).round());
         if size == self.size {
             return;
         }
@@ -117,7 +121,7 @@ impl RootMap {
 
     /// Añade algo encontrado. `now`: segundos de la interfaz, para que crezca desde ahí.
     pub fn add(&mut self, cat: Category, key: &str, now: f64) {
-        if !self.twigs.iter().any(|t| t.key == key) {
+        if self.keys.insert(key.to_string()) {
             self.add_to(Self::slot(cat), key.to_string(), now);
         }
     }
@@ -125,9 +129,12 @@ impl RootMap {
     fn add_to(&mut self, cat: usize, key: String, born: f64) {
         let n = self.counts[cat];
         self.counts[cat] += 1;
-        if n >= MAX_TWIGS {
-            return;
-        }
+        let strand = (n < MAX_TWIGS).then(|| self.twig(cat, n));
+        self.twigs.push(Twig { key, cat, strand, born });
+    }
+
+    /// La ramita número `n` de un grupo.
+    fn twig(&self, cat: usize, n: usize) -> Strand {
         let mut rng = Rng::new(self.seed ^ ((cat as u64 + 1) << 32) ^ (n as u64 * 104_729));
         let main = &self.mains[cat];
         // Reparto de proporción áurea: cada ramita nueva cae en el hueco más grande que queda.
@@ -148,14 +155,14 @@ impl RootMap {
             p.y = p.y.clamp(2.0, self.size.y - 4.0);
             pts.push(p);
         }
-        let strand = Strand::new(pts, lerp(3.4..=1.9, u), 0.9, 0.0, 1.0, 1);
-        self.twigs.push(Twig { key, cat, strand, born });
+        Strand::new(pts, lerp(3.4..=1.9, u), 0.9, 0.0, 1.0, 1)
     }
 
     /// Deja solo lo que cumpla `keep`: lo provisional que las reglas de seguridad descartaron, o
     /// que era de otro grupo, se va.
     pub fn retain(&mut self, keep: impl Fn(&str, Category) -> bool) {
         self.twigs.retain(|t| keep(&t.key, FAN[t.cat]));
+        self.keys = self.twigs.iter().map(|t| t.key.clone()).collect();
         for c in 0..FAN.len() {
             self.counts[c] = self.twigs.iter().filter(|t| t.cat == c).count();
         }
@@ -191,14 +198,15 @@ impl RootMap {
         }
         for pass in [TwigLook::Off, TwigLook::On, TwigLook::Lit] {
             for (t, _) in self.twigs.iter().zip(&looks).filter(|(_, l)| **l == Some(pass)) {
+                let Some(strand) = &t.strand else { continue };
                 let g = Self::grown(t.born, now);
                 let (base, tip) = match pass {
                     TwigLook::Off => (soil.root.gamma_multiply(0.38), soil.root.gamma_multiply(0.38)),
                     TwigLook::On => (soil.root, soil.tip),
                     TwigLook::Lit => (p.accent, p.accent),
                 };
-                t.strand.paint(mesh, origin, g, base, tip, 1.0, feather);
-                let end = origin + t.strand.at(t.strand.len() * g);
+                strand.paint(mesh, origin, g, base, tip, 1.0, feather);
+                let end = origin + strand.at(strand.len() * g);
                 let clear = Color32::TRANSPARENT;
                 match pass {
                     TwigLook::Off => {}
@@ -223,7 +231,7 @@ impl RootMap {
     pub fn at(&self, origin: Pos2, pos: Pos2) -> Option<&str> {
         self.twigs
             .iter()
-            .map(|t| ((origin + t.strand.tip()).distance(pos), t))
+            .filter_map(|t| Some(((origin + t.strand.as_ref()?.tip()).distance(pos), t)))
             .filter(|(d, _)| *d < 13.0)
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, t)| t.key.as_str())
@@ -277,9 +285,9 @@ mod tests {
         assert_eq!(m.len(), 400);
         for size in [vec2(400.0, 420.0), vec2(150.0, 100.0), vec2(700.0, 900.0), vec2(0.0, 0.0), vec2(f32::NAN, 100.0)] {
             m.fit(size);
-            assert_eq!(m.len(), m.counts.iter().sum::<usize>());
+            assert_eq!(m.len(), 400);
             for t in &m.twigs {
-                assert!(t.strand.pts.iter().all(|q| q.x.abs() <= m.size.x && q.y <= m.size.y && q.y > -20.0), "{size:?}");
+                assert!(t.strand.iter().flat_map(|s| &s.pts).all(|q| q.x.abs() <= m.size.x && q.y <= m.size.y && q.y > -20.0), "{size:?}");
             }
             for now in [0.0, 2.0, 100.0] {
                 let mut mesh = Mesh::default();
@@ -296,7 +304,7 @@ mod tests {
     fn encuentra_la_punta_bajo_el_raton() {
         let mut m = RootMap::new(7);
         m.add(Category::Files, r"C:\a", 0.0);
-        let tip = pos2(50.0, 60.0) + m.twigs[0].strand.tip();
+        let tip = pos2(50.0, 60.0) + m.twigs[0].strand.as_ref().unwrap().tip();
         assert_eq!(m.at(pos2(50.0, 60.0), tip + vec2(3.0, 2.0)), Some(r"C:\a"));
         assert_eq!(m.at(pos2(50.0, 60.0), tip + vec2(90.0, 90.0)), None);
     }
