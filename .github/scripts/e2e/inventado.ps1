@@ -172,7 +172,7 @@ if ($u) {
   $d = Raiz @("quarantine", "restore", $u.record.id)
   Write-Host $d.out
   Comprueba ($d.code -eq 0) "Uno quarantine restore -> código $($d.code) $($d.err)"
-  CompruebaDevuelto $u.record "Uno"
+  CompruebaDevuelto $u.record "Uno" $uno
   $despues = HuellaUno
   foreach ($k in $antesUno.Keys) {
     # El desinstalador propio ya borró sus archivos: de la carpeta solo vuelve lo que quedaba.

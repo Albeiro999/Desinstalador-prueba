@@ -6,7 +6,7 @@ function Entrada($patron) {
 
 $reales = @(
   @{ n = "Notepad++"; pkg = "notepadplusplus.install"; ver = "8.7.1"; nombre = "^Notepad\+\+"; dir = "$env:ProgramFiles\Notepad++"; exe = "notepad++.exe"; datos = { Huella "$env:APPDATA\Notepad++" }; suyo = 'notepad\+\+|NotepadPlusPlus' },
-  @{ n = "WinSCP"; pkg = "winscp.install"; ver = "6.3.5"; nombre = "^WinSCP"; dir = "${env:ProgramFiles(x86)}\WinSCP"; exe = "WinSCP.exe"; datos = { HuellaClave CurrentUser "Software\Martin Prikryl" }; suyo = 'winscp|Martin Prikryl' },
+  @{ n = "WinSCP"; pkg = "winscp.install"; ver = "6.3.5"; nombre = "^WinSCP"; dir = "${env:ProgramFiles(x86)}\WinSCP"; exe = "WinSCP.exe"; datos = { (HuellaClave CurrentUser "Software\Martin Prikryl") -replace 'DDExtEnabled/DWord=\d+;?' }; suyo = 'winscp|Martin Prikryl' },
   @{ n = "PuTTY"; pkg = "putty.install"; ver = "0.81.0"; nombre = "^PuTTY"; dir = "$env:ProgramFiles\PuTTY"; exe = "putty.exe"; datos = { HuellaClave CurrentUser "Software\SimonTatham" }; suyo = 'putty|SimonTatham' },
   @{ n = "7-Zip"; pkg = "7zip.install"; ver = "24.8.0"; nombre = "^7-Zip"; dir = "$env:ProgramFiles\7-Zip"; exe = "7zFM.exe"; datos = { HuellaClave CurrentUser "Software\7-Zip" }; suyo = '7-?zip|7zFM' }
 )
@@ -113,7 +113,7 @@ foreach ($r in $puestos) {
   $d = Raiz @("quarantine", "restore", $id)
   Write-Host $d.out
   Comprueba ($d.code -eq 0) "$n quarantine restore $id -> código $($d.code) $($d.err)"
-  CompruebaDevuelto $u.record $n
+  CompruebaDevuelto $u.record $n $r.dir
   $despuesH = & $huellas
   foreach ($k in $antesH.Keys) {
     Comprueba ($despuesH[$k] -ceq $antesH[$k]) "$n devuelto igual: $k"

@@ -114,11 +114,17 @@ function Existe($loc) {
   $name = if ($p[1] -eq "(Predeterminado)") { "" } else { $p[1] }
   return $k.GetValueNames() -contains $name
 }
-# Después de devolver, todo lo que Raíz quitó tiene que estar otra vez.
-function CompruebaDevuelto($record, $que) {
-  $faltan = @($record.items | Where-Object { $_.status -eq "Done" -and -not (Existe $_.location) })
-  foreach ($i in $faltan) { Fallo "$que no devolvió $($i.location)" }
-  if (-not $faltan) { Bien "$que devolvió los $(@($record.items).Count) restos" }
+# Después de devolver, todo lo que Raíz guardó tiene que estar otra vez. Sin copia solo puede
+# estar lo que el desinstalador aún borraba por su cuenta, dentro de su carpeta ($dir).
+function CompruebaDevuelto($record, $que, $dir) {
+  $hechos = @((Get-Content "$Quarantine\$($record.id)\manifest.json" -Raw | ConvertFrom-Json -Depth 40).entries | Where-Object { $_.status -eq "Done" })
+  $mal = 0
+  foreach ($i in $hechos) {
+    if ($i.backup.type -eq "none") {
+      if (-not $dir -or -not $i.location.StartsWith($dir, "OrdinalIgnoreCase")) { Fallo "$que dio por quitado sin copia: $($i.location)"; $mal++ }
+    } elseif (-not (Existe $i.location)) { Fallo "$que no devolvió $($i.location)"; $mal++ }
+  }
+  if ($hechos -and -not $mal) { Bien "$que devolvió los $($hechos.Count) restos" } elseif (-not $hechos) { Fallo "$que no guardó nada" }
 }
 
 # Lo que hay en el equipo y no debería cambiar al quitar un programa.
