@@ -8,6 +8,7 @@ use crate::platform::{KnownDirs, RegValue};
 use crate::quarantine::ItemStatus;
 
 const SID: &str = "S-1-5-21-1-2-3-1001";
+const PROFILES: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
 const MUI: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache";
@@ -312,6 +313,8 @@ fn nebula() -> Pc {
     pc.sz(HKCU, MUI, &format!("{exe}.FriendlyAppName"), "Nebula Editor").sz(HKCU, MUI, &format!("{exe}.ApplicationCompany"), "Nebula Labs, Inc.");
     pc.sz(HKCU, r"Software\Nebula Labs\Nebula Editor", "Tema", "oscuro");
     pc.file(r"C:\Users\Ana\AppData\Roaming\Nebula Editor\ajustes.json", 200);
+    // Windows apunta lo que se abre.
+    used(&pc, r"C:\Windows\notepad.exe", 1);
     pc
 }
 
@@ -397,6 +400,29 @@ fn no_es_un_fantasma() {
         change(&mut pc);
         assert!(!pc.brief().iter().any(|(l, _)| l == roaming), "{why}");
     }
+}
+
+/// Sin la lista completa de lo instalado no se señala a nadie, y lo que es de todo el equipo no
+/// se toca si lo puede estar usando otra persona.
+#[test]
+fn fantasmas_con_cuidado() {
+    let mut pc = nebula();
+    pc.sz(HKCU, RUN, "nbtray", r"C:\Program Files\Nebula\bin\tray.exe");
+    pc.sys.no_store_list = true;
+    assert_eq!(pc.brief(), [(format!(r"HKCU\{RUN} → nbtray"), High)]);
+
+    let shared = |others: bool| {
+        let pc = nebula();
+        pc.sz(HKLM, r"SOFTWARE\Nebula Editor", "Dir", "x").file(r"C:\ProgramData\Nebula\cache.bin", 200).file(r"C:\Program Files\Nebula\registro.log", 200);
+        pc.sz(HKLM, &format!(r"{PROFILES}\{SID}"), "ProfileImagePath", r"C:\Users\Ana");
+        if others {
+            pc.file(r"C:\Users\Berto\NTUSER.DAT", 1).sz(HKLM, &format!(r"{PROFILES}\S-1-5-21-1-2-3-1002"), "ProfileImagePath", r"C:\Users\Berto");
+        }
+        let found: Vec<String> = pc.brief().into_iter().map(|(l, _)| l).collect();
+        (found.iter().filter(|l| ["HKLM", r"C:\ProgramData", r"C:\Program Files"].iter().any(|s| l.starts_with(s))).count(), found.len())
+    };
+    assert_eq!(shared(false), (3, 7));
+    assert_eq!(shared(true), (0, 4));
 }
 
 /// Lo que se abre una vez y se tira no es un programa que ya no está.

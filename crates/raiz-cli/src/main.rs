@@ -488,7 +488,7 @@ fn cmd_list(cx: &Ctx, json: bool, all: bool) -> Result<()> {
             flags.push(cx.t("lo usan otros programas", "used by other programs"));
         }
         let size = s.size_bytes.map(|b| cx.size(b)).unwrap_or_else(|| "-".into());
-        let used = s.last_used.map(|t| text::fmt_ago(cx.lang, t)).unwrap_or_else(|| cx.t("nunca", "never").into());
+        let used = s.last_used.map(|t| text::fmt_ago(cx.lang, t)).unwrap_or_else(|| cx.t("sin datos", "no data").into());
         say!(
             cx,
             "{} {} {} {} {} {}",
@@ -527,7 +527,12 @@ fn cmd_uninstall(cx: &Ctx, a: &UninstallArgs) -> Result<()> {
     say!(cx, "{} {} {}", cx.t("Programa:", "Program:"), prog.name, prog.version.as_deref().unwrap_or(""));
     let anchors = cx.engine.prepare(&prog);
 
-    let blocking = cx.engine.blocking_processes(&anchors);
+    if !anchors.guests.is_empty() {
+        let names = anchors.guests.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", ");
+        say!(cx, "{}", cx.t(format!("Ojo: dentro de su carpeta viven otros programas, y su desinstalador puede llevárselos: {names}."), format!("Careful: other programs live inside its folder, and its uninstaller may take them too: {names}.")));
+    }
+
+    let blocking = cx.engine.blocking_processes(&prog, &anchors);
     if !blocking.is_empty() {
         say!(cx, "{}", cx.t("Hay programas abiertos que bloquean la desinstalación:", "These programs are open and block the uninstall:"));
         for pr in &blocking {
@@ -1038,8 +1043,8 @@ mod tests {
         let e = Engine::demo();
         let es = ok(&e, Lang::Es, &["list"]);
         let en = ok(&e, Lang::En, &["list"]);
-        assert!(es.contains("Nombre") && es.contains("nunca") && es.contains("programas.") && es.contains("5,0 MB"), "{es}");
-        assert!(en.contains("Name") && en.contains("never") && en.contains("programs.") && en.contains("5.0 MB"), "{en}");
+        assert!(es.contains("Nombre") && es.contains("sin datos") && es.contains("programas.") && es.contains("5,0 MB"), "{es}");
+        assert!(en.contains("Name") && en.contains("no data") && en.contains("programs.") && en.contains("5.0 MB"), "{en}");
         assert_eq!(es.lines().count(), en.lines().count());
     }
 

@@ -398,8 +398,8 @@ pub trait System: Send + Sync {
     fn decode_ansi(&self, bytes: &[u8]) -> Option<String> {
         bytes.is_ascii().then(|| bytes.iter().map(|&b| b as char).collect())
     }
-    /// A dónde lleva hoy un acceso directo, buscándolo como lo hace el Explorador (aunque el
-    /// programa se haya movido de carpeta). `None` si Windows tampoco lo encuentra.
+    /// A dónde lleva hoy un acceso directo, preguntándoselo a Windows: sabe seguir a un archivo
+    /// que se movió dentro del disco. `None` si tampoco lo encuentra.
     fn resolve_shortcut(&self, _path: &str) -> Option<String> {
         None
     }

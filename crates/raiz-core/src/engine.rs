@@ -55,6 +55,21 @@ struct Cache {
     exes: Option<Arc<HashMap<String, Vec<String>>>>,
 }
 
+/// Carpeta de un programa con otros instalados dentro (la de Steam, con sus juegos). Sirve para
+/// medir y avisar, nunca para borrar.
+struct Host {
+    dir: String,
+    /// (carpeta normalizada, nombre) de los que viven dentro.
+    guests: Vec<(String, String)>,
+}
+
+impl Host {
+    /// ¿Es del programa y no de los que viven dentro? `n`: ruta normalizada.
+    fn owns(&self, n: &str) -> bool {
+        winpath::within_norm(n, &winpath::norm(&self.dir)) && !self.guests.iter().any(|(g, _)| winpath::within_norm(n, g))
+    }
+}
+
 /// Motor de Raíz. Barato de clonar: compártelo entre hilos.
 #[derive(Clone)]
 pub struct Engine {
@@ -111,7 +126,12 @@ impl Engine {
         }
         let mut per: HashMap<String, Vec<String>> = HashMap::new();
         for prog in all.iter().filter(|p| !p.is_store() && !scan::is_browser_app(p)) {
-            per.insert(prog.id.clone(), usage::program_exes(&self.p, &self.program_dirs(prog, all)));
+            let (mut dirs, mut guests) = (self.program_dirs(prog, all), Vec::new());
+            for h in self.hosts(prog, all) {
+                dirs.push(h.dir);
+                guests.extend(h.guests.into_iter().map(|(g, _)| g));
+            }
+            per.insert(prog.id.clone(), usage::program_exes(&self.p, &dirs, &guests));
         }
         // Con el nombre recortado como lo guarda Prefetch: dos nombres largos iguales al principio son uno.
         let mut count: HashMap<String, usize> = HashMap::new();
@@ -180,15 +200,55 @@ impl Engine {
         self.p.sys.processes()
     }
 
+    /// Carpetas de los demás programas: (normalizada, nombre).
+    fn other_dirs(&self, prog: &Program, all: &[Program]) -> Vec<(String, String)> {
+        all.iter().filter(|o| o.id != prog.id).flat_map(|o| self.raw_dirs(o).into_iter().map(|d| (winpath::norm(&d), o.name.clone()))).collect()
+    }
+
     /// Carpetas del programa que se pueden usar como referencia (validadas).
     fn program_dirs(&self, prog: &Program, all: &[Program]) -> Vec<String> {
-        let anchors = self.raw_dirs(prog);
-        let others: Vec<(String, String)> = all
-            .iter()
-            .filter(|o| o.id != prog.id)
-            .flat_map(|o| self.raw_dirs(o).into_iter().map(|d| (winpath::norm(&d), o.name.clone())))
-            .collect();
-        scan::validate_with(&self.p, prog, &anchors, &others)
+        scan::validate_with(&self.p, prog, &self.raw_dirs(prog), &self.other_dirs(prog, all))
+    }
+
+    /// Las carpetas del programa que tienen a otros dentro.
+    fn hosts(&self, prog: &Program, all: &[Program]) -> Vec<Host> {
+        let dirs: Vec<String> = self.raw_dirs(prog).into_iter().filter(|d| crate::safety::validate_anchor(&self.p, d, prog, &[]).is_ok()).collect();
+        if dirs.is_empty() {
+            return Vec::new();
+        }
+        let others = self.other_dirs(prog, all);
+        let mut out: Vec<Host> = Vec::new();
+        for dir in dirs {
+            let n = winpath::norm(&dir);
+            let guests: Vec<_> = others.iter().filter(|(o, _)| winpath::within_norm(o, &n)).cloned().collect();
+            // Si otro dice vivir en la misma carpeta, no se sabe de quién es.
+            if !guests.is_empty() && guests.iter().all(|(o, _)| *o != n) && !out.iter().any(|h| winpath::is_within(&dir, &h.dir)) {
+                out.push(Host { dir, guests });
+            }
+        }
+        out
+    }
+
+    /// Lo que ocupa la carpeta sin contar lo de los que viven dentro.
+    fn own_size(&self, host: &Host) -> u64 {
+        let mut total = 0u64;
+        let mut stack = vec![host.dir.clone()];
+        while let Some(dir) = stack.pop() {
+            for e in self.p.fs.list_dir(&dir) {
+                let n = winpath::norm(&e.path);
+                total = total.saturating_add(if e.is_link || host.guests.iter().any(|(g, _)| *g == n) {
+                    0
+                } else if !e.is_dir {
+                    e.size
+                } else if host.guests.iter().any(|(g, _)| winpath::within_norm(g, &n)) {
+                    stack.push(e.path);
+                    0
+                } else {
+                    self.p.fs.dir_size(&e.path)
+                });
+            }
+        }
+        total
     }
 
     /// Tamaño, uso, procesos y arranque automático de un programa. Puede tardar (calcula
@@ -196,20 +256,15 @@ impl Engine {
     /// que arranca con Windows se calculan una vez y se reutilizan unos segundos.
     pub fn stats(&self, prog: &Program, all: &[Program], procs: &[ProcessInfo], usage: &UsageIndex) -> ProgramStats {
         let dirs = self.program_dirs(prog, all);
-        let mut stats = ProgramStats::default();
-        if let Some(first) = dirs.first() {
-            stats.size_bytes = Some(self.p.fs.dir_size(first));
-        } else if let Some(est) = prog.estimated_size {
-            stats.size_bytes = Some(est);
-        }
+        let hosts = self.hosts(prog, all);
+        let size = dirs.iter().filter(|d| self.p.fs.exists(d)).map(|d| self.p.fs.dir_size(d)).chain(hosts.iter().map(|h| self.own_size(h))).reduce(u64::saturating_add);
+        let mut stats = ProgramStats { size_bytes: size.or(prog.estimated_size), ..Default::default() };
         let norms: Vec<String> = dirs.iter().map(|d| winpath::norm(d)).collect();
+        let is_mine = |n: &str| norms.iter().any(|d| winpath::within_norm(n, d)) || hosts.iter().any(|h| h.owns(n));
         for proc_ in procs {
-            if let Some(exe) = &proc_.exe {
-                let e = winpath::norm(exe);
-                if norms.iter().any(|d| winpath::within_norm(&e, d)) {
-                    stats.running_processes += 1;
-                    stats.ram_bytes += proc_.memory;
-                }
+            if proc_.exe.as_ref().is_some_and(|e| is_mine(&winpath::norm(e))) {
+                stats.running_processes += 1;
+                stats.ram_bytes += proc_.memory;
             }
         }
         stats.last_used = if let Some(store) = &prog.store {
@@ -218,12 +273,17 @@ impl Engine {
             None // su ejecutable es el del navegador: no dice nada de la aplicación
         } else {
             // Sin su lista de ejecutables (no estaba en `all`), Prefetch no se usa: no se sabe de quién es.
-            usage.last_used(&dirs, self.own_exes(all).get(&prog.id).map_or(&[], Vec::as_slice))
+            usage.last_used(&is_mine, self.own_exes(all).get(&prog.id).map_or(&[], Vec::as_slice))
         };
         if stats.running_processes > 0 {
             stats.last_used = Some(chrono::Utc::now());
         }
-        stats.autostart = !dirs.is_empty() && scan::references_any(&self.autostart_texts(), &dirs);
+        let texts = self.autostart_texts();
+        stats.autostart = (!dirs.is_empty() && scan::references_any(&texts, &dirs))
+            || hosts.iter().any(|h| {
+                let dir = winpath::norm(&h.dir);
+                texts.iter().any(|t| winpath::text_references(t, &dir) && !h.guests.iter().any(|(g, _)| winpath::text_references(t, g)))
+            });
         stats
     }
 
@@ -246,13 +306,18 @@ impl Engine {
     /// desaparece después).
     pub fn prepare(&self, prog: &Program) -> Anchors {
         let mut a = scan::prepare(&self.p, prog);
-        a.size_before = self.program_dirs(prog, &self.programs()).iter().map(|d| self.p.fs.dir_size(d)).sum();
+        let all = self.programs();
+        a.size_before = self.program_dirs(prog, &all).iter().map(|d| self.p.fs.dir_size(d)).sum();
+        a.guests = self.hosts(prog, &all).into_iter().flat_map(|h| h.guests).collect();
+        a.guests.sort_by_key(|(_, name)| name.to_lowercase());
+        a.guests.dedup_by(|a, b| a.1 == b.1);
         a
     }
 
     /// Procesos que hay que cerrar antes de desinstalar.
-    pub fn blocking_processes(&self, anchors: &Anchors) -> Vec<ProcessInfo> {
-        let norms: Vec<String> = anchors.dirs.iter().map(|d| winpath::norm(d)).collect();
+    pub fn blocking_processes(&self, prog: &Program, anchors: &Anchors) -> Vec<ProcessInfo> {
+        // Hay instaladores que dicen vivir en «Archivos de programa»: lo de ahí no es suyo.
+        let norms: Vec<String> = anchors.dirs.iter().filter(|d| crate::safety::validate_anchor(&self.p, d, prog, &[]).is_ok()).map(|d| winpath::norm(d)).collect();
         let me = std::process::id();
         self.p
             .sys
@@ -442,7 +507,10 @@ impl Engine {
                 fate: Fate::Freed,
             });
         }
-        let mine: Vec<&JunkItem> = groups.iter().filter(|g| g.selected && g.kind == JunkKind::TempDocuments).flat_map(|g| &g.items).collect();
+        let asked: Vec<&JunkItem> = groups.iter().filter(|g| g.selected && g.kind == JunkKind::TempDocuments).flat_map(|g| &g.items).collect();
+        // Lo que llega de fuera no se cree: solo lo que de verdad está suelto en una carpeta Temp.
+        let mine = cleanup::still_in_temp(&self.p, &asked);
+        out.skipped += asked.len() - mine.len();
         if !mine.is_empty() && !cancel.load(std::sync::atomic::Ordering::Relaxed) {
             let items = mine.iter().zip(0..).map(|(i, id)| Leftover {
                 id,
@@ -533,7 +601,7 @@ impl Engine {
     pub fn program_for_path(&self, programs: &[Program], path: &str) -> Option<usize> {
         let mut target = winpath::clean(path);
         if winpath::extension(&target).as_deref() == Some("lnk") {
-            if let Some(link) = self.p.fs.read_file(&target, 1 << 20).and_then(|b| crate::lnk::parse(&b)) {
+            if let Some(link) = crate::lnk::read(&self.p, &target) {
                 if let Some(t) = link.target.or(link.working_dir) {
                     target = self.p.expand_path(&t);
                 }
@@ -542,7 +610,8 @@ impl Engine {
         let t = winpath::norm(&target);
         let mut best: Option<(usize, usize)> = None;
         for (i, prog) in programs.iter().enumerate() {
-            for dir in self.program_dirs(prog, programs) {
+            let hosts = self.hosts(prog, programs).into_iter().filter(|h| h.owns(&t)).map(|h| h.dir);
+            for dir in self.program_dirs(prog, programs).into_iter().chain(hosts) {
                 let d = winpath::norm(&dir);
                 if winpath::within_norm(&t, &d) && best.is_none_or(|(_, len)| d.len() > len) {
                     best = Some((i, d.len()));
@@ -685,6 +754,62 @@ mod tests {
         let web = stats("Mi app");
         assert_eq!(web.last_used, None, "Chrome se usó hoy, pero la app web no es Chrome");
         assert!(web.size_bytes.is_some_and(|s| s <= 1), "ni mide la carpeta del navegador");
+    }
+
+    /// Steam vive en la misma carpeta que sus juegos: se mide sin ellos, y se avisa.
+    #[test]
+    fn un_programa_con_otros_dentro() {
+        let e = Engine::demo();
+        let progs = e.programs();
+        let find = |name: &str| progs.iter().find(|p| p.name == name).unwrap();
+        let (steam, game) = (find("Steam"), find("Hollow Grove"));
+        assert!(e.program_dirs(steam, &progs).is_empty(), "nunca se borra la carpeta de los juegos");
+        let usage = e.usage_index();
+        let procs = e.processes();
+        let s = e.stats(steam, &progs, &procs, &usage);
+        let all = e.p.fs.dir_size(r"C:\Program Files (x86)\Steam");
+        let hollow = e.stats(game, &progs, &procs, &usage).size_bytes.unwrap();
+        assert_eq!(s.size_bytes, Some(all - hollow));
+        assert!(s.running_processes > 0 && s.autostart && s.last_used.is_some());
+
+        let a = e.prepare(steam);
+        assert_eq!(a.guests.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(), ["Hollow Grove"]);
+        assert_eq!(e.blocking_processes(steam, &a).iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["steam.exe"]);
+        assert!(e.prepare(game).guests.is_empty());
+        let at = |path: &str| e.program_for_path(&progs, path).map(|i| progs[i].name.as_str());
+        assert_eq!(at(r"C:\Program Files (x86)\Steam\steam.exe"), Some("Steam"));
+        assert_eq!(at(r"C:\Program Files (x86)\Steam\steamapps\common\Hollow Grove\HollowGrove.exe"), Some("Hollow Grove"));
+    }
+
+    /// Un instalador que dice vivir en «Archivos de programa» no cierra los demás programas.
+    #[test]
+    fn solo_se_cierra_lo_suyo() {
+        let e = Engine::demo();
+        let mut prog = e.programs().into_iter().find(|p| p.name.contains("VLC")).unwrap();
+        for dir in [r"C:\Program Files", r"C:\Program Files (x86)", r"C:\Users\Ana\AppData\Local", r"C:\"] {
+            prog.install_location = Some(dir.into());
+            let a = Anchors { dirs: vec![dir.into()], ..Default::default() };
+            assert!(e.blocking_processes(&prog, &a).is_empty(), "{dir}");
+        }
+    }
+
+    #[test]
+    fn los_documentos_de_temp_se_guardan_y_solo_esos() {
+        let e = Engine::demo();
+        let mut groups = e.junk(&|_| {});
+        groups.retain(|g| g.kind == JunkKind::TempDocuments);
+        groups[0].selected = true;
+        let real = groups[0].items.len();
+        // Alguien cuela un documento que no está en Temp.
+        let doc = r"C:\Users\Ana\Documents\tesis.docx";
+        e.p.fs.create_dir_all(r"C:\Users\Ana\Documents").unwrap();
+        e.p.fs.write_file(doc, b"tesis").unwrap();
+        groups[0].items.push(JunkItem { path: doc.into(), is_dir: false, size: 5, modified: None });
+        let out = e.clean_junk(&groups, &AtomicBool::new(false), &|_| {}).unwrap();
+        assert!(e.p.fs.exists(doc));
+        assert_eq!((out.freed, out.removed, out.skipped), (0, 0, 1));
+        assert!(real > 0 && out.kept > 0 && !e.p.fs.exists(&groups[0].items[0].path));
+        assert_eq!(e.records()[0].items.len(), real);
     }
 
     #[test]

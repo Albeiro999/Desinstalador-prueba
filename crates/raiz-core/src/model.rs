@@ -371,6 +371,10 @@ pub struct Anchors {
     /// Bytes que ocupaban `dirs` antes de empezar.
     #[serde(default)]
     pub size_before: u64,
+    /// Otros programas instalados dentro de sus carpetas (los juegos de Steam): (carpeta, nombre).
+    /// Su desinstalador puede llevárselos por delante.
+    #[serde(default)]
+    pub guests: Vec<(String, String)>,
     /// Lo que arrancaba con Windows: rama, clave donde se guarda si está activado, y nombre.
     /// Los desinstaladores quitan la orden y se dejan esto.
     #[serde(default)]

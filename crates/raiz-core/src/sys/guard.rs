@@ -12,7 +12,7 @@ use std::os::windows::fs::MetadataExt;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
-use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_NO_MORE_FILES, ERROR_SUCCESS, HANDLE, LocalFree};
+use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_NO_MORE_FILES, ERROR_SUCCESS, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW,
 };
@@ -21,7 +21,7 @@ use windows_sys::Win32::Security::{
     PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, WinBuiltinAdministratorsSid, WinLocalSystemSid,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CREATE_NEW, COPY_FILE_COPY_SYMLINK, COPY_FILE_FAIL_IF_EXISTS, CopyFileExW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
+    COPY_FILE_COPY_SYMLINK, COPY_FILE_FAIL_IF_EXISTS, CopyFileExW, CreateDirectoryW, CreateFileW, FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileBasicInfo,
     FileIdBothDirectoryInfo, GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetLongPathNameW, MoveFileExW, OPEN_EXISTING, READ_CONTROL,
@@ -393,18 +393,6 @@ pub(super) fn lock(path: &str) -> io::Result<Box<dyn Send>> {
     let (_p, path) = pinned(path)?;
     let f = std::fs::OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(path)?;
     Ok(Box::new(f))
-}
-
-/// Archivo nuevo: falla si ya existe (o si alguien puso un enlace en su sitio).
-#[allow(dead_code)]
-pub(super) fn create_new(path: &str) -> io::Result<Handle> {
-    let (_p, path) = pinned(path)?;
-    let w = to_wide(path);
-    // SAFETY: `w` termina en NUL.
-    let h: HANDLE = unsafe {
-        CreateFileW(w.as_ptr(), windows_sys::Win32::Foundation::GENERIC_WRITE, 0, std::ptr::null(), CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, std::ptr::null_mut())
-    };
-    Handle::new(h).ok_or_else(last_error)
 }
 
 // ================================================================== Mirar

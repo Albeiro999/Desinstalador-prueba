@@ -252,14 +252,6 @@ pub fn other_people(p: &Platform) -> bool {
     }
 }
 
-pub fn everything(p: &Platform) -> std::io::Result<Vec<Program>> {
-    Ok(registry_programs(p).into_iter().chain(store_programs(p)).collect())
-}
-
-pub fn other_people(_p: &Platform) -> bool {
-    false
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

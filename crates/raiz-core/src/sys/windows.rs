@@ -1405,6 +1405,9 @@ fn known_dirs() -> KnownDirs {
 
 /// Plataforma real del equipo.
 pub fn platform() -> anyhow::Result<Platform> {
+    // Un lector de tarjetas vacío no saca la ventana «No hay ningún disco en la unidad».
+    // SAFETY: SetErrorMode no tiene precondiciones.
+    unsafe { windows_sys::Win32::System::Diagnostics::Debug::SetErrorMode(windows_sys::Win32::System::Diagnostics::Debug::SEM_FAILCRITICALERRORS) };
     let dirs = known_dirs();
     let mut env: HashMap<String, String> =
         std::env::vars_os().map(|(k, v)| (k.to_string_lossy().to_lowercase(), v.to_string_lossy().into_owned())).collect();

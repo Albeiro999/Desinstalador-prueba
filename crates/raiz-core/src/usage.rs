@@ -44,14 +44,15 @@ impl UsageIndex {
     /// Fecha más reciente de las entradas que están dentro de alguna de las carpetas.
     pub fn last_used_in(&self, dirs: &[String]) -> Option<DateTime<Utc>> {
         let dirs: Vec<String> = dirs.iter().map(|d| winpath::norm(d)).filter(|d| !d.is_empty()).collect();
-        self.newest(self.entries.iter().filter(|(path, _)| dirs.iter().any(|d| winpath::within_norm(path, d))).map(|(_, t)| t))
+        self.last_used(&|path| dirs.iter().any(|d| winpath::within_norm(path, d)), &[])
     }
 
-    /// Como [`UsageIndex::last_used_in`], más Prefetch con los ejecutables del programa.
-    pub fn last_used(&self, dirs: &[String], exes: &[String]) -> Option<DateTime<Utc>> {
+    /// Última vez que se abrió algo del programa: lo que `is_mine` reconoce por su ruta
+    /// (normalizada) y, por el nombre, sus ejecutables en Prefetch.
+    pub fn last_used(&self, is_mine: &dyn Fn(&str) -> bool, exes: &[String]) -> Option<DateTime<Utc>> {
         let names: Vec<String> = exes.iter().map(|e| prefetch_key(e)).filter(|e| !e.is_empty()).collect();
         let pf = self.newest(self.prefetch.iter().filter(|(n, _)| names.contains(n)).map(|(_, t)| t));
-        self.last_used_in(dirs).max(pf)
+        self.newest(self.entries.iter().filter(|(path, _)| is_mine(path)).map(|(_, t)| t)).max(pf)
     }
 
     /// Última vez que se usó una app de la Store, por su familia.
@@ -278,8 +279,9 @@ const EXES_MAX_SUBDIRS: usize = 40;
 const EXES_MAX: usize = 200;
 
 /// Ejecutables de las carpetas del programa y de sus subcarpetas directas, sin los genéricos.
-/// En minúsculas, sin repetir.
-pub fn program_exes(p: &Platform, dirs: &[String]) -> Vec<String> {
+/// En minúsculas, sin repetir. `guests`: carpetas (normalizadas) de otros programas que viven
+/// dentro y que no se miran.
+pub fn program_exes(p: &Platform, dirs: &[String], guests: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut add = |entries: Vec<crate::platform::FsEntry>, subdirs: &mut Vec<String>| {
         for e in entries {
@@ -287,7 +289,10 @@ pub fn program_exes(p: &Platform, dirs: &[String]) -> Vec<String> {
                 continue;
             }
             if e.is_dir {
-                subdirs.push(e.path);
+                let n = winpath::norm(&e.path);
+                if !guests.iter().any(|g| winpath::within_norm(g, &n)) {
+                    subdirs.push(e.path);
+                }
             } else if winpath::extension(&e.name).as_deref() == Some("exe") && !is_generic_exe(&e.name) && out.len() < EXES_MAX {
                 let n = e.name.to_lowercase();
                 if !out.contains(&n) {
@@ -525,16 +530,16 @@ mod tests {
         assert!(idx.tracking);
         assert_eq!(idx.prefetch.len(), 4);
         let days = |t: Option<DateTime<Utc>>| t.map(|t| (Utc::now() - t).num_days());
-        assert_eq!(days(idx.last_used(&[], &["foo.exe".into()])), Some(1), "gana la más reciente");
-        assert_eq!(days(idx.last_used(&[], &[largo.to_lowercase()])), Some(2), "el nombre largo se recorta como lo hace Windows");
-        assert_eq!(days(idx.last_used(&[], &["old.exe".into()])), Some(90));
-        assert_eq!(idx.last_used(&[], &["malo.exe".into(), "nada.exe".into(), String::new()]), None);
-        assert_eq!(days(idx.last_used(&[r"C:\Program Files\Nada".into()], &["foo.exe".into()])), Some(1));
+        assert_eq!(days(idx.last_used(&|_| false, &["foo.exe".into()])), Some(1), "gana la más reciente");
+        assert_eq!(days(idx.last_used(&|_| false, &[largo.to_lowercase()])), Some(2), "el nombre largo se recorta como lo hace Windows");
+        assert_eq!(days(idx.last_used(&|_| false, &["old.exe".into()])), Some(90));
+        assert_eq!(idx.last_used(&|_| false, &["malo.exe".into(), "nada.exe".into(), String::new()]), None);
+        assert_eq!(days(idx.last_used(&|p| p.contains("nada"), &["foo.exe".into()])), Some(1));
         // Sin seguimiento, un Prefetch de hace 90 días no dice nada.
         let mut sin = idx.clone();
         sin.tracking = false;
-        assert_eq!(sin.last_used(&[], &["old.exe".into()]), None);
-        assert_eq!(days(sin.last_used(&[], &["foo.exe".into()])), Some(1));
+        assert_eq!(sin.last_used(&|_| false, &["old.exe".into()]), None);
+        assert_eq!(days(sin.last_used(&|_| false, &["foo.exe".into()])), Some(1));
     }
 
     #[test]
@@ -547,10 +552,10 @@ mod tests {
         fs.add_link(r"C:\Program Files\Foo\enlace", t);
         fs.add_file(r"C:\Program Files\Foo\enlace\fuera.exe", 1, t);
         let p = plat(MemRegistry::new(), fs, None);
-        let mut exes = program_exes(&p, &foo());
+        let mut exes = program_exes(&p, &foo(), &[]);
         exes.sort();
         assert_eq!(exes, vec!["foo.exe", "foobar.exe"]);
-        assert!(program_exes(&p, &[r"C:\No existe".into()]).is_empty());
+        assert!(program_exes(&p, &[r"C:\No existe".into()], &[]).is_empty());
     }
 
     #[test]
@@ -562,7 +567,7 @@ mod tests {
         for i in 0..100 {
             fs.add_file(&format!(r"C:\Program Files\Foo\d{i}\x{i}.exe"), 1, SystemTime::UNIX_EPOCH);
         }
-        let n = program_exes(&plat(MemRegistry::new(), fs, None), &foo()).len();
+        let n = program_exes(&plat(MemRegistry::new(), fs, None), &foo(), &[]).len();
         assert_eq!(n, EXES_MAX);
     }
 

@@ -684,10 +684,9 @@ pub(super) fn create_restore_point(description: &str) -> io::Result<()> {
     restore_result(ok, status.nStatus, unsafe { windows_sys::Win32::Foundation::GetLastError() })?;
     // El final lleva el mismo número que dio el principio; sin él, el punto queda a medias.
     info = RESTOREPOINTINFOW { dwEventType: END_SYSTEM_CHANGE, dwRestorePtType: APPLICATION_UNINSTALL, llSequenceNumber: status.llSequenceNumber, szDescription: [0; 256] };
-    // SAFETY: igual que arriba.
-    let ok = unsafe { set(&info, &mut status) };
-    // SAFETY: GetLastError no tiene precondiciones.
-    restore_result(ok, status.nStatus, unsafe { windows_sys::Win32::Foundation::GetLastError() })
+    // SAFETY: igual que arriba. El punto ya está creado: si cerrarlo falla, no hay que crear otro.
+    unsafe { set(&info, &mut status) };
+    Ok(())
 }
 
 #[cfg(test)]

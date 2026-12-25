@@ -247,6 +247,7 @@ pub fn prepare(p: &Platform, prog: &Program) -> Anchors {
         uninstall_key: prog.registry_key.clone(),
         store_family: prog.store.as_ref().map(|s| s.family_name.clone()),
         size_before: 0,
+        guests: Vec::new(),
         startup: startup_states(p, &dirs),
         dirs,
         aliases,

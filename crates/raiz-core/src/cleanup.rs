@@ -773,6 +773,17 @@ pub fn clean(p: &Platform, groups: &[JunkGroup], cancel: &AtomicBool, progress: 
     out
 }
 
+/// De los documentos encontrados en Temp, los que siguen ahí y cumplen las reglas.
+pub(crate) fn still_in_temp<'a>(p: &Platform, items: &[&'a JunkItem]) -> Vec<&'a JunkItem> {
+    let Some(cx) = Ctx::new(p).filter(|_| !items.is_empty()) else { return Vec::new() };
+    let kinds = [JunkKind::UserTemp, JunkKind::WindowsTemp].map(|k| (k, cx.sites(k, None)));
+    let ok = |i: &&&JunkItem| {
+        let path = winpath::clean(&i.path);
+        p.fs.stat(&path).is_some_and(|e| e.is_dir == i.is_dir && kinds.iter().any(|(k, sites)| sites.iter().any(|s| s.holds(&path)) && cx.vet(*k, &e).is_some()))
+    };
+    items.iter().filter(ok).copied().collect()
+}
+
 fn empty_bin(p: &Platform, out: &mut CleanOutcome) {
     let Some(before) = p.sys.recycle_bin().filter(|b| b.items > 0 || b.bytes > 0) else { return };
     if p.sys.empty_recycle_bin().is_err() {

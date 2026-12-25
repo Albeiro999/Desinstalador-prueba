@@ -472,6 +472,8 @@ pub struct NullSystem {
     pub moved: Vec<String>,
     /// Programas abiertos.
     pub running: Vec<String>,
+    /// Windows no quiere decir qué aplicaciones de la Store hay.
+    pub no_store_list: bool,
 }
 
 impl NullSystem {
@@ -483,6 +485,9 @@ impl NullSystem {
 impl System for NullSystem {
     fn processes(&self) -> Vec<ProcessInfo> {
         self.running.iter().zip(1000..).map(|(e, pid)| ProcessInfo { pid, name: winpath::file_name(e), exe: Some(e.clone()), memory: 0 }).collect()
+    }
+    fn all_store_apps(&self) -> io::Result<Vec<StoreApp>> {
+        if self.no_store_list { Err(io::ErrorKind::PermissionDenied.into()) } else { Ok(self.store_apps()) }
     }
     fn computer_name(&self) -> Option<String> {
         self.pc.clone()

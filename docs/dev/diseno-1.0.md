@@ -108,12 +108,12 @@ Referencias muertas y rastros de programas que ya no están. Devuelve un `ScanRe
 
 **«Falta» quiere decir que Windows responde “no existe”** (`FileSystem::missing`) y que la carpeta más cercana que sí existe se puede abrir. Acceso denegado, unidad ausente, un enlace a algo que no está, un error de red o cualquier otra cosa es «no se sabe» y no se propone.
 
-Una ruta solo se juzga si es absoluta con letra de unidad, no le quedan `%VARIABLES%` sin resolver, no es de red, no tiene nombres cortos `~1`, no está dentro de Windows ni de `WindowsApps`, y la raíz de su unidad existe. Fuera de la unidad del sistema, la confianza baja a media (puede ser un disco externo). Además:
+Una ruta solo se juzga si es absoluta con letra de unidad, no le quedan `%VARIABLES%` sin resolver, no es de red, no tiene nombres cortos `~1`, no está en una carpeta protegida (Windows, Defender, Office…) ni en `WindowsApps`, y la raíz de su unidad existe. Fuera de la unidad del sistema, la confianza baja a media (puede ser un disco externo). Además:
 
 - Las variables de un usuario (`%APPDATA%`, `%LOCALAPPDATA%`, `%USERPROFILE%`, `%TEMP%`, `%USERNAME%`, `%OneDrive%`) solo se resuelven en lo que es de ese usuario. En HKLM, en lo común a todos, en servicios y en tareas de otra cuenta no se juzga.
 - Una ruta sin extensión se prueba también con `.exe`, `.com`, `.bat` y `.cmd`. Una ruta sin comillas cortada en un espacio y sin extensión de programa no se juzga.
 - Lo que viene de `WOW6432Node` ve `Program Files (x86)` donde pone `Program Files`: solo falta si faltan las dos.
-- Las tareas que se ejecutan con contraseña guardada solo se desactivan, nunca se quitan: no se podrían devolver.
+- Las tareas que se ejecutan con contraseña guardada no se proponen aquí: no se podrían devolver. Si son restos de un programa que se desinstala, solo se desactivan.
 
 | Qué | Condición | Confianza |
 |---|---|---|
@@ -122,23 +122,24 @@ Una ruta solo se juzga si es absoluta con letra de unidad, no le quedan `%VARIAB
 | Tarea programada | tiene acciones y faltan todas | alta |
 | Servicio de tipo programa | falta el ejecutable y también su carpeta | alta; si la carpeta existe, media |
 | `App Paths` | falta el ejecutable | alta |
-| Entrada de desinstalación | faltan el desinstalador y la carpeta; si no dice su carpeta, también el archivo de su icono, que tiene que estar en otra carpeta que el desinstalador | alta |
-| Entrada de PATH | falta la carpeta | media |
+| Entrada de desinstalación | faltan el desinstalador y la carpeta; si no dice su carpeta, también el archivo de su icono | alta; media si la única prueba es una sola carpeta que falta |
+| Entrada de PATH | falta la carpeta y también la del programa entero; solo dentro de `Program Files`, `ProgramData` y `AppData\Local\Programs` | media |
+| Accesos a documentos («Ayuda», «Manual») y carpetas del menú Inicio | se van con los accesos de su programa, y la carpeta solo si queda vacía | alta |
 | Rastros de uso | el ejecutable que nombran falta | solo dentro de un «fantasma» |
 
 No se juzgan: entradas de `RunOnce`; accesos directos de Windows Installer (llevan su propia etiqueta y se reparan solos); entradas de desinstalación de Windows Installer, con `BundleCachePath` o `BundleProviderKey`, con `SystemComponent` = 1 o de componentes que usan otros programas; ni accesos directos hechos en otro equipo.
 
 **Accesos directos de otro equipo.** OneDrive copia el escritorio y el menú entre equipos. Un `.lnk` lleva dentro el nombre del equipo donde se hizo (`TrackerDataBlock`): si no es este, no se juzga; si está dentro de OneDrive y no lo lleva, tampoco. Si su destino está fuera de `C:`, el número de serie del disco tiene que coincidir con el que guarda el acceso.
 
-**Fantasmas.** Windows recuerda programas que se ejecutaron. Si la ruta falta y ningún programa instalado encaja, es un fantasma. Con su nombre se buscan carpetas en `Program Files`, `ProgramData` y `AppData`, y claves en `Software`, con las reglas de nombre exacto de siempre. Nunca pasan de confianza media: decide el usuario. No se crean fantasmas de ejecutables que estaban en Temp, Descargas, Escritorio o Windows, ni de nombres genéricos (`setup`, `uninstall`, `update`...), ni solo porque los recuerde el servicio de actividad (BAM). No es un fantasma si:
+**Fantasmas.** Windows recuerda programas que se ejecutaron, y las referencias muertas de arriba nombran a otros. Todo se agrupa por la carpeta donde vivía el programa, así todas sus sobras llevan el mismo nombre. Si la ruta falta y ningún programa instalado encaja, es un fantasma. Los rastros sueltos solo se enseñan si el fantasma dejó además una carpeta o una clave. Con su nombre se buscan carpetas en `Program Files`, `ProgramData` y `AppData`, y claves en `Software`, con las reglas de nombre exacto de siempre. Nunca pasan de confianza media: decide el usuario. No se crean fantasmas de ejecutables que estaban en Temp, Descargas, Escritorio o Windows, ni de nombres genéricos (`setup`, `uninstall`, `update`...), ni solo porque los recuerde el servicio de actividad (BAM). No es un fantasma si:
 
 - otro rastro, acceso directo, entrada de arranque o programa abierto con el mismo nombre de archivo o la misma descripción apunta a algo que sí existe (se movió o se actualizó);
 - en su carpeta queda otro `.exe`;
 - alguna de las listas de programas (todas las entradas de desinstalación, también las ocultas y las de otros usuarios, y las apps de la Store de todos los usuarios) no se pudo leer entera: entonces no hay ningún fantasma.
 
-Una carpeta de un fantasma se descarta si encaja (aunque sea en parte) con cualquier programa instalado o app de la Store, si hay un programa abierto dentro, si algo vivo apunta a ella, si está protegida, o si algo de dentro cambió después de la última vez que se usó el programa o en los últimos 90 días. Con otro usuario en el equipo cuyo registro no se puede leer, no se propone nada de `Program Files`, `ProgramData` ni HKLM.
+Una carpeta de un fantasma se descarta si encaja (aunque sea en parte) con cualquier programa instalado o app de la Store, si hay un programa abierto dentro, si algo vivo apunta a ella, si está protegida, o si algo de dentro cambió después de la última vez que se usó el programa o en los últimos 90 días (con 7 días de margen tras ese último uso). También se descarta si sus claves dicen dónde está ahora un programa vivo. Con otro usuario en el equipo cuyo registro no se puede leer, no se propone nada de `Program Files`, `ProgramData` ni HKLM.
 
-**Otra vez antes de quitar.** Entre buscar y pulsar pueden pasar horas. Justo antes de quitar cada sobra se vuelve a juzgar con las mismas reglas; si ha vuelto a la vida, se salta y se dice.
+**Otra vez antes de quitar.** Entre buscar y pulsar pueden pasar horas. Justo antes de quitar se vuelve a buscar todo con las mismas reglas; si ha vuelto a la vida, se salta y se dice.
 
 ### Archivos temporales (`cleanup.rs`)
 
@@ -169,6 +170,8 @@ Tres respuestas: «se usó hace X», «no se usa desde X, según Windows» y «s
 - Las rutas de volumen (`\Device\HarddiskVolume3\…`) se traducen con la tabla real de unidades; si no se conoce, no se usa.
 - Las aplicaciones web de Chrome y Edge (`--uninstall-app-id=`) no son el navegador: su única carpeta es `Web Applications\_crx_<id>` y su uso, «sin datos».
 - La carpeta del desinstalador no cuenta como carpeta de un programa si otro la declara como suya.
+
+**Un programa con otros dentro** (Steam y sus juegos) se mide restando a los demás, y su carpeta nunca se borra. Al ir a desinstalarlo se avisa de quién vive dentro (`Anchors::guests`): su desinstalador puede llevárselos.
 
 ### Quién está delante de la pantalla
 
