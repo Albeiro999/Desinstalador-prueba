@@ -196,7 +196,7 @@ impl RaizApp {
         let mut next: Option<Act> = None;
         match msg {
             WizMsg::Prepared { anchors, blockers, can_silent, launcher } => {
-                wz.anchors = Some(anchors);
+                wz.anchors = Some(*anchors);
                 wz.blockers = blockers;
                 wz.can_silent = can_silent;
                 wz.launcher = launcher;

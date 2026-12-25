@@ -91,7 +91,7 @@ pub enum WizNote {
 
 pub enum WizMsg {
     /// `launcher`: lanzador que hace la desinstalación (Steam...), si lo hay.
-    Prepared { anchors: Anchors, blockers: Vec<ProcessInfo>, can_silent: bool, launcher: Option<String> },
+    Prepared { anchors: Box<Anchors>, blockers: Vec<ProcessInfo>, can_silent: bool, launcher: Option<String> },
     Blockers { list: Vec<ProcessInfo>, error: Option<String> },
     /// Creando el punto de restauración.
     RestorePoint,
@@ -330,7 +330,7 @@ pub fn wiz_prepare(engine: Engine, tx: Tx, wid: u64, prog: Program, then_force: 
         let blockers = catch(|| engine.blocking_processes(&prog, &anchors)).unwrap_or_default();
         let can_silent = catch(|| engine.can_uninstall_silently(&prog)).unwrap_or(false);
         let launcher = catch(|| engine.launcher_of(&prog, false)).unwrap_or_default();
-        tx.send(Msg::Wiz(wid, WizMsg::Prepared { anchors: anchors.clone(), blockers, can_silent, launcher }));
+        tx.send(Msg::Wiz(wid, WizMsg::Prepared { anchors: Box::new(anchors.clone()), blockers, can_silent, launcher }));
         if then_force {
             wiz_scan_inner(&engine, &tx, wid, &prog, &anchors, ScanMode::Forced);
         }
