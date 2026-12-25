@@ -58,6 +58,18 @@ pub(crate) const ENV_KEYS: &[(Hive, &str)] = &[
     (HKCU, "Environment"),
 ];
 
+/// Reglas del cortafuegos de Windows, una por valor: `v2.33|Action=Allow|Dir=In|App=C:\…\x.exe|Name=…|`.
+pub(crate) const FIREWALL: &str = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules";
+
+/// Nombre y programa de una regla del cortafuegos.
+pub(crate) fn firewall_rule(data: &str) -> Option<(String, String)> {
+    let field = |key: &str| data.split('|').find_map(|f| f.strip_prefix(key)).map(str::trim).filter(|s| !s.is_empty());
+    let app = field("App=")?;
+    // `@dll,-123` es un texto traducido de Windows.
+    let name = field("Name=").filter(|n| !n.starts_with('@')).map_or_else(|| winpath::file_name(app), str::to_string);
+    Some((name, app.to_string()))
+}
+
 /// Subclaves de `Software` que nunca se interpretan como fabricante o producto.
 pub(crate) const SKIP_SOFTWARE: &[&str] =
     &["microsoft", "classes", "policies", "clients", "wow6432node", "registeredapplications", "odbc", "khronos"];
@@ -871,6 +883,14 @@ impl<'a> Ctx<'a> {
                     let t = Target::PathEntry { hive: *hive, path: path.to_string(), name: "Path".into(), entry: entry.to_string() };
                     self.add(LeftoverKind::PathEntry, t, Confidence::High, Evidence::ReferencesInstallDir { data: entry.to_string() });
                 }
+            }
+        }
+        // Cortafuegos.
+        for v in self.p.reg.values(HKLM, FIREWALL) {
+            let Some((rule, app)) = v.as_string().and_then(|s| firewall_rule(&s)) else { continue };
+            if self.refs(&app) {
+                let t = Target::RegValue { hive: HKLM, path: FIREWALL.into(), name: v.name.clone() };
+                self.add(LeftoverKind::FirewallRule, t, Confidence::High, Evidence::FirewallRule { rule, app });
             }
         }
         // Rastros de uso de Windows.

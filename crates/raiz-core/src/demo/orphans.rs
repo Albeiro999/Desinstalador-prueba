@@ -35,6 +35,7 @@ pub(super) fn add(c: &Ctx) {
     let dir = format!(r"{}\{name}", d.program_files_x86);
     remembered(c, &format!(r"{dir}\NimbusBackup.exe"), name, "Nimbus Software");
     c.service("NimbusBackupSvc", "Nimbus Backup Service", &format!(r#""{dir}\NimbusService.exe""#), 2);
+    c.firewall("E5A80D13-47C2-4B9E-A6F1-0C7B3D92E861", name, &format!(r"{dir}\NimbusService.exe"), 6);
     c.app_path("NimbusBackup.exe", &format!(r"{dir}\NimbusBackup.exe"), &dir);
     c.bulk(&format!(r"{}\{name}\Logs", d.program_data), &[("2023.log", 3), ("2024.log", 2)], 86 * MB, ago(520));
     c.dw(LM, &format!(r"SOFTWARE\WOW6432Node\{name}"), "Version", 7);

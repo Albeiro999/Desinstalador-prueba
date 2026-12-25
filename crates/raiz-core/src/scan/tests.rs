@@ -107,6 +107,81 @@ fn firefox_after_uninstall() {
 }
 
 #[test]
+fn reglas_del_cortafuegos() {
+    let e = engine();
+    let rule = |name: &str, app: &str| {
+        let data = format!("v2.33|Action=Allow|Active=TRUE|Dir=In|App={app}|Name={name}|Desc=x|");
+        e.p.reg.set_value(Hive::LocalMachine, super::FIREWALL, &crate::platform::RegValue::sz(name, &data)).unwrap();
+    };
+    rule("suya", r"%ProgramFiles%\mozilla firefox\plugin-container.exe");
+    rule("de otro", r"C:\Program Files\Mozilla Firefox Beta\firefox.exe");
+    rule("de Windows", "System");
+    rule("servicio", r"%SystemRoot%\system32\svchost.exe");
+    e.p.reg.set_value(Hive::LocalMachine, super::FIREWALL, &crate::platform::RegValue::sz("sin programa", "v2.33|Action=Allow|LPort=80|Name=x|")).unwrap();
+    let r = uninstall_and_scan(&e, "Mozilla Firefox");
+    let found: Vec<&Leftover> = r.items.iter().filter(|i| i.kind == LeftoverKind::FirewallRule).collect();
+    assert_eq!(found.len(), 3, "{}", dump(&r));
+    for it in &found {
+        expect_high(&r, Some(it), "regla");
+    }
+    let proof = Evidence::FirewallRule { rule: "suya".into(), app: r"%ProgramFiles%\mozilla firefox\plugin-container.exe".into() };
+    assert!(found.iter().any(|i| i.evidence.contains(&proof)), "{found:?}");
+}
+
+/// Visual Studio Code y su edición Insiders viven en carpetas con el mismo principio.
+#[test]
+fn lo_de_la_edicion_beta_no_es_de_la_normal() {
+    let e = engine();
+    let code = find(&e, "Microsoft Visual Studio Code");
+    let dir = code.install_location.clone().unwrap();
+    let (cu, exe) = (Hive::CurrentUser, format!(r"{dir} Insiders\Code - Insiders.exe"));
+    e.p.fs.create_dir_all(&format!(r"{dir} Insiders")).unwrap();
+    e.p.fs.write_file(&exe, b"x").unwrap();
+    let set = |key: &str, name: &str, value: &str| e.p.reg.set_value(cu, key, &crate::platform::RegValue::sz(name, value)).unwrap();
+    let entry = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{1C1F2C4B-INSIDERS}_is1";
+    set(entry, "DisplayName", "Microsoft Visual Studio Code Insiders (User)");
+    set(entry, "InstallLocation", &format!(r"{dir} Insiders"));
+    set(entry, "UninstallString", &format!(r#""{dir} Insiders\unins000.exe""#));
+    // Con comillas y sin ellas.
+    set(r"Software\Microsoft\Windows\CurrentVersion\Run", "Insiders", &format!("\"{exe}\" --oculto"));
+    set(r"Software\Microsoft\Windows\CurrentVersion\Run", "Insiders 2", &format!("{exe} --oculto"));
+    set(r"Software\Classes\*\shell\VSCodeInsiders\command", "", &format!("\"{exe}\" \"%1\""));
+    set(r"Software\Classes\VSCodeInsiders.txt\shell\open\command", "", &format!("\"{exe}\" \"%1\""));
+    set(r"Software\Classes\VSCodeInsiders.txt\DefaultIcon", "", &format!("{exe},0"));
+    set(r"Software\Classes\Applications\Code - Insiders.exe\shell\open\command", "", &format!("\"{exe}\" \"%1\""));
+    set(r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache", &format!("{exe}.FriendlyAppName"), "Insiders");
+    set("Environment", "Path", &format!(r"{dir}\bin;{dir} Insiders\bin"));
+    let r = uninstall_and_scan(&e, "Microsoft Visual Studio Code (User)");
+    let theirs: Vec<String> = r.items.iter().map(|i| format!("{} {:?}", i.location(), i.evidence)).filter(|s| s.contains("Insiders")).collect();
+    assert!(theirs.is_empty(), "{theirs:#?}\n{}", dump(&r));
+    assert!(item(&r, |t| matches!(t, Target::PathEntry { .. })).is_some(), "la suya sí\n{}", dump(&r));
+}
+
+/// Un MSI que no dice dónde está (PuTTY): la carpeta sale de Windows Installer.
+#[test]
+fn msi_sin_carpeta() {
+    let e = engine();
+    let (lm, code, component) = (Hive::LocalMachine, "{0F2A1D3C-5B6E-4F70-8A9B-C0D1E2F30415}", "0".repeat(32));
+    let product = crate::cmdline::pack_guid(code).unwrap();
+    let ud = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData\S-1-5-18";
+    let set = |key: &str, name: &str, value: &str| e.p.reg.set_value(lm, key, &crate::platform::RegValue::sz(name, value)).unwrap();
+    let entry = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{code}");
+    set(&entry, "DisplayName", "Terminal Fina 0.81 (64-bit)");
+    set(&entry, "UninstallString", &format!("MsiExec.exe /X{code}"));
+    set(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "Fina", r#""C:\Program Files\Fina\agente.exe""#);
+    e.p.fs.create_dir_all(r"C:\Program Files\Fina").unwrap();
+    e.p.fs.write_file(r"C:\Program Files\Fina\fina.exe", b"x").unwrap();
+    assert_eq!(find(&e, "Terminal Fina").install_location, None);
+    // Un GUID de ceros se abrevia con veinte `!`.
+    set(&format!(r"{ud}\Products\{product}\Features"), "Main", &"!".repeat(20));
+    set(&format!(r"{ud}\Components\{component}"), &product, r"C:\Program Files\Fina\fina.exe");
+    assert_eq!(find(&e, "Terminal Fina").install_location.as_deref(), Some(r"C:\Program Files\Fina"));
+    let r = forced_scan(&e, "Terminal Fina");
+    expect_high(&r, path_item(&r, r"C:\Program Files\Fina"), "su carpeta");
+    expect_high(&r, item(&r, |t| matches!(t, Target::RegValue { name, .. } if name == "Fina")), "su arranque");
+}
+
+#[test]
 fn nvidia_vendor_folder_is_shared() {
     let e = engine();
     let d = e.p.dirs.clone();

@@ -52,6 +52,7 @@ pub fn find(p: &Platform, installed: &[Program], progress: &dyn Fn(ScanEvent)) -
     f.app_paths();
     f.uninstall_entries(installed);
     f.path_entries();
+    f.firewall();
     stage(ScanStage::Services);
     f.services();
     stage(ScanStage::Tasks);
@@ -375,6 +376,19 @@ impl<'a> Finder<'a> {
                 }
                 let target = Target::PathEntry { hive: *hive, path: key.to_string(), name: "Path".into(), entry: entry.to_string() };
                 self.dead(LeftoverKind::PathEntry, target, Confidence::Medium, "", full);
+            }
+        }
+    }
+
+    fn firewall(&mut self) {
+        for v in self.p.reg.values(HKLM, scan::FIREWALL) {
+            let Some((rule, app)) = v.as_string().and_then(|s| scan::firewall_rule(&s)) else { continue };
+            // Las de Windows (`System`) y las que dependen de quién las mire no se juzgan.
+            let Some(exe) = self.judge.expand(&app, Owner::Everyone).map(|e| winpath::clean(&e)).filter(|e| is_program(e)) else { continue };
+            if self.judge.state(&exe, false) == State::Gone {
+                let target = Target::RegValue { hive: HKLM, path: scan::FIREWALL.into(), name: v.name.clone() };
+                let evidence = vec![Evidence::FirewallRule { rule: rule.clone(), app }, Evidence::MissingTarget { path: exe.clone() }];
+                self.add(LeftoverKind::FirewallRule, target, self.judge.confidence(&exe), &rule, evidence);
             }
         }
     }
@@ -732,7 +746,7 @@ impl Finder<'_> {
     /// ¿Algo que sigue vivo está dentro o la nombra?
     fn is_used(&self, dir: &str) -> bool {
         let n = winpath::norm(dir);
-        self.judge.alive.borrow().iter().any(|a| winpath::within_norm(a, &n)) || self.judge.orders.borrow().iter().any(|o| winpath::text_references(o, &n))
+        self.judge.alive.borrow().iter().any(|a| winpath::within_norm(a, &n)) || self.judge.orders.borrow().iter().any(|o| winpath::text_may_reference(o, &n))
     }
 
     /// ¿Dice esta clave (o las de dentro) dónde hay un programa que sigue ahí?

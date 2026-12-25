@@ -107,6 +107,9 @@ fn read_entry(p: &Platform, hive: Hive, base: &str, sub: &str, tag: &str, values
         key_code.or_else(|| uninstall_string.as_deref().and_then(cmdline::msi_code_from))
     };
 
+    // Muchos MSI no dicen dónde están, pero Windows Installer lo sabe.
+    let install_location = install_location.or_else(|| crate::msi::install_dir(p, msi_product_code.as_deref()?));
+
     let mut installer = cmdline::detect_installer(p, sub, &values, uninstall_exe.as_deref());
     if msi_product_code.is_some() && installer == InstallerKind::Unknown {
         installer = InstallerKind::Msi;

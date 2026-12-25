@@ -367,6 +367,12 @@ impl Ctx {
         (LM, p)
     }
 
+    /// Regla del cortafuegos que deja entrar conexiones (6 = TCP, 17 = UDP).
+    fn firewall(&self, id: &str, name: &str, exe: &str, protocol: u8) {
+        let data = format!("v2.33|Action=Allow|Active=TRUE|Dir=In|Protocol={protocol}|Profile=Private|App={exe}|Name={name}|");
+        self.sz(LM, crate::scan::FIREWALL, &format!("{{{id}}}"), &data);
+    }
+
     /// Claves de Windows Installer de un producto MSI. Devuelve las que borra el desinstalador.
     fn msi_keys(&self, code: &str, name: &str, version: &str, location: &str, uninstall: &str) -> Vec<(Hive, String)> {
         let packed = pack_guid(code);
@@ -560,6 +566,9 @@ fn firefox(c: &Ctx, out: &mut Vec<Official>) {
     c.dw(CU, r"Software\Mozilla\Firefox", "LauncherProcessState", 0);
     c.dw(CU, r"Software\Mozilla\Firefox\Launcher", &format!("{exe}|Browser"), 1);
     c.sz(CU, r"Software\Mozilla\Firefox\TaskBarIDs", &dir, "308046B0AF4A39CB");
+    for (id, protocol) in [("7D3E1C5A-20B4-4F6C-9A57-1E8C5B2F6D90", 6), ("C41F9B27-6E83-4D0A-8B16-93A7D5E0F24B", 17)] {
+        c.firewall(id, "Firefox", &format!(r"{dir}\firefox.exe"), protocol);
+    }
     let main = r"SOFTWARE\Mozilla\Mozilla Firefox\128.0 (x64 es-ES)\Main";
     c.sz(LM, main, "Install Directory", &dir);
     c.sz(LM, main, "PathToExe", &exe);

@@ -43,7 +43,7 @@ impl Category {
             Folder | File => Category::Files,
             Shortcut => Category::Shortcuts,
             Startup | Service | ScheduledTask => Category::Startup,
-            RegistryKey | RegistryValue | UninstallEntry | InstallerData | PathEntry => Category::Registry,
+            RegistryKey | RegistryValue | UninstallEntry | InstallerData | PathEntry | FirewallRule => Category::Registry,
             FileAssociation | ComObject | ShellExtension => Category::Types,
             Trace => Category::Traces,
         }

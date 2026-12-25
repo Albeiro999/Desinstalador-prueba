@@ -271,7 +271,7 @@ fn tree(fs: &dyn FileSystem, root: &FsEntry, max: usize, keep: bool) -> Tree {
 }
 
 /// Añade un texto del registro o de una tarea. Con otra copia sin lo que no deja ver dónde acaba
-/// una ruta (`a.bat&del x`, un salto de línea), para que `text_references` la encuentre.
+/// una ruta (`a.bat&del x`, un salto de línea), para que `text_may_reference` la encuentre.
 fn add_text(out: &mut Vec<String>, t: String) {
     let spaced = t.replace(['\r', '\n', '&', '<', '>', '^'], " ");
     if spaced != t {
@@ -583,7 +583,7 @@ impl<'a> Ctx<'a> {
         if self.exes.iter().any(|x| forms.iter().any(|f| winpath::within_norm(x, f))) {
             return None;
         }
-        if self.pending.iter().any(|t| forms.iter().any(|f| winpath::text_references(t, f))) {
+        if self.pending.iter().any(|t| forms.iter().any(|f| winpath::text_may_reference(t, f))) {
             return None;
         }
         let touched = self.p.fs.last_touched(&e.path)?;

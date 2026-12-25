@@ -194,8 +194,43 @@ pub fn norm_text(text: &str) -> String {
 
 /// ¿El texto (ya pasado por [`norm_text`]) menciona la carpeta `dir_norm` (ya normalizada)
 /// como ruta? Exige un límite tras la coincidencia, para que `c:\x\foo` no coincida
-/// con `c:\x\foobar` ni con `c:\x\foo.bak`.
+/// con `c:\x\foobar`, con `c:\x\foo.bak` ni con `c:\x\foo beta\foo.exe`. Sirve para decir que algo
+/// es de un programa: en la duda, no.
 pub fn text_references(text_norm: &str, dir_norm: &str) -> bool {
+    mentions(text_norm, dir_norm, &|before, after| match after.chars().next() {
+        None => true,
+        Some(' ' | '\t') => !name_goes_on(before, after),
+        // `c:\foo,0` y `'c:\foo'` acaban ahí; `c:\foo's`, `c:\foo, inc` y `c:\foo)x`, no.
+        Some(',' | ';') => !after[1..].starts_with(' '),
+        Some('\'' | ')') => !after[1..].starts_with(char::is_alphanumeric),
+        Some(c) => matches!(c, '\\' | '"' | '|' | '\0'),
+    })
+}
+
+/// Como [`text_references`], pero en la duda dice que sí. Para no tocar algo que aún se usa.
+pub fn text_may_reference(text_norm: &str, dir_norm: &str) -> bool {
+    mentions(text_norm, dir_norm, &|_, after| after.chars().next().is_none_or(|c| matches!(c, '\\' | '"' | '\'' | ',' | ';' | ' ' | ')' | '|' | '\0' | '\t')))
+}
+
+/// `after` empieza por un espacio: ¿sigue ahí el nombre de otra carpeta (`c:\foo beta\...`), o empieza
+/// otra cosa (`c:\foo -opcion`, `c:\foo d:\datos`)?
+fn name_goes_on(before: &str, after: &str) -> bool {
+    let next = after.trim_start();
+    if next.is_empty() || next.starts_with('"') {
+        return false;
+    }
+    // Entre comillas, la ruta llega hasta las que cierran.
+    if before.matches('"').count() % 2 == 1 {
+        return true;
+    }
+    let b = next.as_bytes();
+    let option = b[0] == b'-' && b.get(1).is_some_and(|c| *c != b' ');
+    let path = b.get(1) == Some(&b':') && b[0].is_ascii_alphabetic();
+    !(option || path || matches!(b[0], b'\\' | b'|' | b'&' | b'<' | b'>' | b'%'))
+}
+
+/// `ends(antes, después)`: ¿acaba ahí el nombre de la carpeta?
+fn mentions(text_norm: &str, dir_norm: &str, ends: &dyn Fn(&str, &str) -> bool) -> bool {
     if dir_norm.len() < 4 {
         return false;
     }
@@ -207,11 +242,7 @@ pub fn text_references(text_norm: &str, dir_norm: &str) -> bool {
             let b = text_norm[..at].chars().next_back().unwrap_or(' ');
             !b.is_alphanumeric()
         };
-        let after_ok = match text_norm[end..].chars().next() {
-            None => true,
-            Some(c) => matches!(c, '\\' | '"' | '\'' | ',' | ';' | ' ' | ')' | '|' | '\0' | '\t'),
-        };
-        if before_ok && after_ok {
+        if before_ok && ends(&text_norm[..at], &text_norm[end..]) {
             return true;
         }
         start = at + 1;
@@ -281,5 +312,28 @@ mod tests {
         assert!(!text_references(&norm_text(r"C:\Program Files\FooBar\x.exe"), &dir));
         assert!(!text_references(&norm_text(r"C:\Program Files\Foo.bak"), &dir));
         assert!(text_references(&norm_text(r"C:/Program Files/Foo/x.exe"), &dir));
+    }
+
+    /// «Foo» y «Foo Beta» conviven: lo de una no es de la otra (Visual Studio Code y su Insiders).
+    #[test]
+    fn un_nombre_mas_largo_es_otro_programa() {
+        let dir = norm(r"C:\Program Files\Foo");
+        for ours in [
+            r"C:\Program Files\Foo -silencioso", r"C:\Program Files\Foo /S", r"abre C:\Program Files\Foo D:\datos", r#""C:\Program Files\Foo" /x"#,
+            r#"abre "C:\Program Files\Foo " y ya"#, r"C:\Program Files\Foo  ", r"C:\Program Files\Foo,0", r"C:\Program Files\Foo;C:\otra", r"('C:\Program Files\Foo')",
+            r"C:\Program Files\Foo Beta\foo.exe C:\Program Files\Foo\foo.exe", r"App=C:\Program Files\Foo|Name=x", r"C:\Program Files\Foo & exit",
+        ] {
+            assert!(text_references(&norm_text(ours), &dir), "{ours}");
+            assert!(text_may_reference(&norm_text(ours), &dir), "{ours}");
+        }
+        for other in [
+            r"C:\Program Files\Foo Beta\foo.exe", r#""C:\Program Files\Foo Beta\foo.exe" -x"#, r#""C:\Program Files\Foo - Beta\foo.exe""#, r"C:\Program Files\Foo - Beta\foo.exe",
+            r"C:\Program Files\Foo (x86)\foo.exe", r"C:\Program Files\Foo Mi Edicion\foo.exe /S", r"C:\Program Files\Foo Beta", r"C:\Program Files\Foo's App\x.exe",
+            r"C:\Program Files\Foo, Inc\x.exe", r#"cmd /c "abre C:\Program Files\Foo -Beta\x""#,
+        ] {
+            assert!(!text_references(&norm_text(other), &dir), "{other}");
+            // Para no tocar lo que se usa, en la duda cuenta.
+            assert!(text_may_reference(&norm_text(other), &dir), "{other}");
+        }
     }
 }

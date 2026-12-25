@@ -482,3 +482,24 @@ fn ha_vuelto() {
     let again = e.execute_orphans("Sobras", &report, &ExecuteOptions::default()).unwrap();
     assert!(again.id.is_empty() && again.items.len() == 3 && e.history().len() == 1);
 }
+
+#[test]
+fn reglas_del_cortafuegos() {
+    let rule = |app: &str| format!("v2.33|Action=Allow|Active=TRUE|Dir=In|App={app}|Name=Regla|");
+    let pc = Pc::new();
+    for (name, app) in [
+        ("muerta", r"C:\Program Files\Foo\foo.exe"),
+        ("en otra unidad", r"D:\Juegos\Foo\foo.exe"),
+        ("viva", r"%ProgramFiles%\Vivo\vivo.exe"),
+        ("de Windows", "System"),
+        ("servicio", r"%SystemRoot%\system32\svchost.exe"),
+        ("de cada cuenta", r"%LOCALAPPDATA%\Foo\foo.exe"),
+        ("unidad que no está", r"X:\Foo\foo.exe"),
+        ("en red", r"\\servidor\foo\foo.exe"),
+    ] {
+        pc.sz(HKLM, scan::FIREWALL, name, &rule(app));
+    }
+    pc.sz(HKLM, scan::FIREWALL, "sin programa", "v2.33|Action=Allow|LPort=80|Name=Regla|");
+    let at = |name: &str| format!(r"HKLM\{} → {name}", scan::FIREWALL);
+    assert_eq!(pc.brief(), [(at("en otra unidad"), Medium), (at("muerta"), High)]);
+}

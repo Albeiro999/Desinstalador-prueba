@@ -26,6 +26,7 @@ pub mod lnk;
 pub mod mem;
 pub mod menu;
 pub mod model;
+pub mod msi;
 pub mod names;
 pub mod orphans;
 pub mod personal;

@@ -137,6 +137,7 @@ pub enum LeftoverKind {
     Service,
     ScheduledTask,
     PathEntry,
+    FirewallRule,
     FileAssociation,
     ComObject,
     ShellExtension,
@@ -228,6 +229,8 @@ pub enum Evidence {
     ClsidOfProgram { clsid: String },
     /// Datos de la aplicación de Microsoft Store.
     StoreFamily { family: String },
+    /// Regla del cortafuegos de Windows para un archivo del programa.
+    FirewallRule { rule: String, app: String },
     /// Rastro de uso de Windows (MuiCache, compatibilidad...) que nombra al programa.
     UsageTrace { data: String },
     /// Apunta a un archivo o carpeta que ya no existe.

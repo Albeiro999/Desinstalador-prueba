@@ -91,6 +91,11 @@ fn groups(lang: Lang, report: &ScanReport, by: By) -> Vec<Group> {
 /// Nombre corto de un resto: la última parte de su ruta.
 pub fn short_name(it: &Leftover) -> String {
     let last = |s: &str| s.trim_end_matches('\\').rsplit('\\').next().unwrap_or(s).to_string();
+    // Una regla del cortafuegos se guarda con un código: su nombre está en la prueba.
+    let rule = it.evidence.iter().find_map(|e| if let Evidence::FirewallRule { rule, .. } = e { Some(rule.clone()) } else { None });
+    if let Some(rule) = rule {
+        return rule;
+    }
     match &it.target {
         Target::RegValue { path, name, .. } => if name.is_empty() { last(path) } else { name.clone() },
         Target::PathEntry { entry, .. } => entry.clone(),
