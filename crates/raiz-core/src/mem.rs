@@ -165,6 +165,12 @@ pub struct MemFs {
     pub pending_reboot: Mutex<Vec<String>>,
     /// Rutas que fingen estar bloqueadas por otro proceso (no se pueden mover ni borrar).
     pub locked: Mutex<Vec<String>>,
+    /// Bibliotecas cargadas por un programa abierto: se pueden mover, pero no borrar.
+    pub loaded: Mutex<Vec<String>>,
+    /// Rutas de las que no se sabe si existen (un disco desconectado, sin permiso).
+    pub unknown: Mutex<Vec<String>>,
+    /// Rutas que puso un usuario sin permisos de administrador.
+    pub foreign: Mutex<Vec<String>>,
 }
 
 impl MemFs {
@@ -251,6 +257,12 @@ impl MemFs {
         self.locked.lock().unwrap().iter().any(|l| winpath::within_norm(&winpath::norm(l), &n))
     }
 
+    /// ¿Hay una biblioteca cargada en `path` (o dentro, sin contar `path`, si `strict`)?
+    fn is_loaded(&self, path: &str, strict: bool) -> bool {
+        let n = winpath::norm(path);
+        self.loaded.lock().unwrap().iter().map(|l| winpath::norm(l)).any(|l| winpath::within_norm(&l, &n) && !(strict && l == n))
+    }
+
     fn entry(n: &MemNode) -> FsEntry {
         FsEntry {
             path: n.path.clone(),
@@ -306,6 +318,27 @@ impl FileSystem for MemFs {
         Ok(())
     }
 
+    fn create_dir(&self, path: &str) -> io::Result<()> {
+        if self.exists(path) {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, format!("ya existe: {path}")));
+        }
+        self.create_dir_all(path)
+    }
+
+    fn missing(&self, path: &str) -> bool {
+        let n = winpath::norm(path);
+        !self.exists(path) && !self.unknown.lock().unwrap().iter().any(|u| winpath::within_norm(&n, &winpath::norm(u)))
+    }
+
+    fn is_trusted(&self, path: &str) -> bool {
+        let n = winpath::norm(path);
+        !self.foreign.lock().unwrap().iter().any(|f| winpath::norm(f) == n)
+    }
+
+    fn lock(&self, path: &str) -> io::Result<Box<dyn Send>> {
+        if self.is_locked(path) { Err(io::Error::new(io::ErrorKind::PermissionDenied, "archivo en uso")) } else { Ok(Box::new(())) }
+    }
+
     fn write_file(&self, path: &str, data: &[u8]) -> io::Result<()> {
         let parent = winpath::parent(path).ok_or_else(|| not_found(path))?;
         let mut nodes = self.nodes.lock().unwrap();
@@ -331,7 +364,7 @@ impl FileSystem for MemFs {
     }
 
     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
-        if self.is_locked(from) {
+        if self.is_locked(from) || self.is_loaded(from, true) {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "archivo en uso"));
         }
         let mut nodes = self.nodes.lock().unwrap();
@@ -373,7 +406,7 @@ impl FileSystem for MemFs {
     }
 
     fn remove_file(&self, path: &str) -> io::Result<()> {
-        if self.is_locked(path) {
+        if self.is_locked(path) || self.is_loaded(path, false) {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "archivo en uso"));
         }
         let mut nodes = self.nodes.lock().unwrap();
@@ -401,7 +434,7 @@ impl FileSystem for MemFs {
     }
 
     fn remove_dir_all(&self, path: &str) -> io::Result<()> {
-        if self.is_locked(path) {
+        if self.is_locked(path) || self.is_loaded(path, false) {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "archivo en uso"));
         }
         let mut nodes = self.nodes.lock().unwrap();

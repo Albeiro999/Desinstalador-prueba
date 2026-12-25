@@ -16,7 +16,9 @@ chrono.workspace = true
 winreg = "0.56"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
+    "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
@@ -31,6 +33,19 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
     "Win32_Globalization",
     "Win32_System_Environment",
+    "Win32_System_RestartManager",
+    "Win32_System_Restore",
+    "Win32_System_WindowsProgramming",
+] }
+# La misma versión que ya trae el motor gráfico (wgpu). Solo para los componentes COM.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_TaskScheduler",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
 ] }
 
 [dev-dependencies]

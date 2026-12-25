@@ -135,7 +135,7 @@ fn leaf(mesh: &mut Mesh, root: Pos2, dir: Vec2, l: Leaf, feather: f32) {
 }
 
 /// Disco u óvalo suavizado, con degradado del centro al borde.
-fn disc(mesh: &mut Mesh, c: Pos2, r: Vec2, angle: f32, center: Color32, edge: Color32, feather: f32) {
+pub fn disc(mesh: &mut Mesh, c: Pos2, r: Vec2, angle: f32, center: Color32, edge: Color32, feather: f32) {
     let n = ((r.x.max(r.y) * 2.2) as usize).clamp(8, 40);
     let base = mesh.vertices.len() as u32;
     mesh.vertices.push(Vertex::untextured(c, center));
@@ -170,7 +170,7 @@ pub struct Strand {
 }
 
 impl Strand {
-    fn new(pts: Vec<Vec2>, w0: f32, w1: f32, t0: f32, t1: f32, level: u8) -> Self {
+    pub fn new(pts: Vec<Vec2>, w0: f32, w1: f32, t0: f32, t1: f32, level: u8) -> Self {
         let mut acc = Vec::with_capacity(pts.len());
         let mut s = 0.0;
         for (i, p) in pts.iter().enumerate() {
@@ -200,7 +200,8 @@ impl Strand {
         self.pts[i - 1] + (self.pts[i] - self.pts[i - 1]) * ((s - self.acc[i - 1]) / d)
     }
 
-    fn angle_at(&self, s: f32) -> f32 {
+    /// Ángulo con la vertical hacia abajo a una distancia del nacimiento.
+    pub fn angle_at(&self, s: f32) -> f32 {
         let d = self.at(s + 3.0) - self.at((s - 3.0).max(0.0));
         d.x.atan2(d.y)
     }

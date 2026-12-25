@@ -115,6 +115,13 @@ impl UninstallWait {
     }
 }
 
+/// Error de Windows cuando un programa pide permisos de administrador (`ERROR_ELEVATION_REQUIRED`).
+pub const ELEVATION_REQUIRED: i32 = 740;
+
+pub fn needs_admin(e: &std::io::Error) -> bool {
+    e.raw_os_error() == Some(ELEVATION_REQUIRED)
+}
+
 /// Lo que necesita [`crate::platform::System::run_and_wait`] para decidir cuándo parar.
 pub struct WaitCtx<'a> {
     /// Dejar de esperar (no mata nada).
@@ -123,6 +130,8 @@ pub struct WaitCtx<'a> {
     pub gone: &'a dyn Fn() -> Gone,
     /// Carpetas del programa: sus procesos cuentan como parte de la desinstalación.
     pub own_dirs: &'a [String],
+    /// Lanzarlo sin permisos de administrador: la orden la pudo escribir cualquier programa.
+    pub as_user: bool,
 }
 
 fn never_gone() -> Gone {
@@ -132,7 +141,7 @@ fn never_gone() -> Gone {
 impl<'a> WaitCtx<'a> {
     /// Sin datos del programa: solo se espera a sus procesos.
     pub fn plain(cancel: &'a AtomicBool) -> Self {
-        Self { cancel, gone: &never_gone, own_dirs: &[] }
+        Self { cancel, gone: &never_gone, own_dirs: &[], as_user: false }
     }
 }
 

@@ -165,6 +165,14 @@ pub enum Target {
 }
 
 impl Target {
+    /// Rama del registro donde está, si es del registro.
+    pub fn hive(&self) -> Option<Hive> {
+        match self {
+            Target::RegKey { hive, .. } | Target::KeyIfEmpty { hive, .. } | Target::RegValue { hive, .. } | Target::PathEntry { hive, .. } => Some(*hive),
+            _ => None,
+        }
+    }
+
     /// Texto legible de la ubicación.
     pub fn location(&self) -> String {
         match self {
@@ -420,6 +428,9 @@ pub struct UninstallCommand {
 /// Resultado de ejecutar el desinstalador oficial.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UninstallOutcome {
+    /// El desinstalador pide permisos de administrador y está en una carpeta donde escribe
+    /// cualquier programa: quien usa Raíz decide si se fía.
+    NeedsAdmin { exe: String },
     Finished { exit_code: Option<i32> },
     Cancelled,
     /// No hay desinstalador: se pasa directamente a la limpieza forzada.

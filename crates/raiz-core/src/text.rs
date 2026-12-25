@@ -6,7 +6,7 @@ use std::fmt::Display;
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 
 use crate::model::*;
-use crate::quarantine::ItemStatus;
+use crate::quarantine::{self, ItemStatus};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
@@ -248,13 +248,26 @@ pub fn evidence_text(lang: Lang, e: &Evidence) -> String {
     }
 }
 
+/// Motivo de un fallo del motor en el idioma de la interfaz. Los de Windows ya vienen en el
+/// idioma del equipo y se dejan como están.
+pub fn reason(lang: Lang, msg: &str) -> String {
+    if lang == Lang::En {
+        for (es, en) in quarantine::REASONS {
+            if let Some(rest) = msg.strip_prefix(es).filter(|r| r.is_empty() || es.ends_with(' ')) {
+                return format!("{en}{rest}");
+            }
+        }
+    }
+    msg.to_string()
+}
+
 pub fn item_status(lang: Lang, s: &ItemStatus) -> String {
     match s {
         ItemStatus::Done => lang.pick("Quitado", "Removed").into(),
         ItemStatus::PendingReboot => lang.pick("Se quitará al reiniciar", "Will be removed on restart").into(),
-        ItemStatus::Failed(e) => lang.fill("No se pudo: {}", "Couldn't: {}", &[e]),
+        ItemStatus::Failed(e) => lang.fill("No se pudo: {}", "Couldn't: {}", &[&reason(lang, e)]),
         ItemStatus::Restored => lang.pick("Devuelto a su sitio", "Put back").into(),
-        ItemStatus::RestoreFailed(e) => lang.fill("No se pudo devolver: {}", "Couldn't put it back: {}", &[e]),
+        ItemStatus::RestoreFailed(e) => lang.fill("No se pudo devolver: {}", "Couldn't put it back: {}", &[&reason(lang, e)]),
     }
 }
 
@@ -308,6 +321,17 @@ mod tests {
         assert_eq!(Lang::from_tag(" ES "), Lang::Es);
         assert_eq!(Lang::from_tag("pt-BR"), Lang::En);
         assert_eq!(Lang::from_tag(""), Lang::En);
+    }
+
+    #[test]
+    fn motivos_en_los_dos_idiomas() {
+        let of = |s: &str| (item_status(Lang::Es, &ItemStatus::Failed(s.into())), item_status(Lang::En, &ItemStatus::Failed(s.into())));
+        assert_eq!(of("lo tiene abierto otro programa"), ("No se pudo: lo tiene abierto otro programa".into(), "Couldn't: another program has it open".into()));
+        assert_eq!(of("contiene un programa instalado: Git").1, "Couldn't: it contains an installed program: Git");
+        assert_eq!(of("Acceso denegado. (os error 5)").1, "Couldn't: Acceso denegado. (os error 5)");
+        for (es, en) in quarantine::REASONS {
+            assert_eq!(es.ends_with(": "), en.ends_with(": "), "{es}");
+        }
     }
 
     #[test]

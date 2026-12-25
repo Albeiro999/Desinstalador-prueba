@@ -50,7 +50,7 @@ fn firefox_full_cycle_and_restore() {
     let d = e.p.dirs.clone();
     let prog = e.programs().into_iter().find(|p| p.name.starts_with("Mozilla Firefox")).unwrap();
     let anchors = e.prepare(&prog);
-    e.run_uninstaller(&prog, false, &AtomicBool::new(false)).unwrap();
+    e.run_uninstaller(&prog, false, false, &AtomicBool::new(false)).unwrap();
     let mut report = e.scan(&prog, &anchors, ScanMode::AfterUninstall, &|_| {});
     // El perfil (marcadores, contraseñas) no va marcado: aquí se quita a propósito.
     for it in report.items.iter_mut().filter(|i| i.personal.is_some()) {

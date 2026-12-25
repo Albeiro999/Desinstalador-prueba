@@ -22,7 +22,7 @@ fn find(e: &Engine, name: &str) -> Program {
 fn uninstall_and_scan(e: &Engine, name: &str) -> ScanReport {
     let prog = find(e, name);
     let anchors = e.prepare(&prog);
-    let out = e.run_uninstaller(&prog, false, &AtomicBool::new(false)).expect("desinstalador");
+    let out = e.run_uninstaller(&prog, false, false, &AtomicBool::new(false)).expect("desinstalador");
     assert!(matches!(out, UninstallOutcome::Finished { .. }), "{name}: {out:?}");
     e.scan(&prog, &anchors, ScanMode::AfterUninstall, &|_| {})
 }
@@ -160,7 +160,7 @@ fn steam_game_uninstall_asks_steam_and_finishes() {
     let anchors = e.prepare(&prog);
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let t0 = std::time::Instant::now();
-    let out = e.run_uninstaller(&prog, true, &cancel).unwrap();
+    let out = e.run_uninstaller(&prog, true, false, &cancel).unwrap();
     assert!(matches!(out, UninstallOutcome::Finished { .. }), "{out:?}");
     assert!(t0.elapsed() < std::time::Duration::from_secs(60));
     assert!(!e.p.fs.exists(&anchors.dirs[0]), "el juego se desinstaló");
@@ -185,7 +185,7 @@ fn launcher_wait_stops_when_cancelled() {
     let e = engine();
     let prog = find(&e, "Hollow Grove");
     let cancel = std::sync::atomic::AtomicBool::new(true);
-    assert_eq!(e.run_uninstaller(&prog, true, &cancel).unwrap(), UninstallOutcome::Cancelled);
+    assert_eq!(e.run_uninstaller(&prog, true, false, &cancel).unwrap(), UninstallOutcome::Cancelled);
 }
 
 #[test]

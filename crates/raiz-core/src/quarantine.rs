@@ -3,11 +3,17 @@
 //! Estructura de cada entrada: `<quarantine>\<id>\manifest.json`, `files\<n>\<nombre>`
 //! (archivos y carpetas movidos), `reg\<n>.json` (claves exportadas) y `tasks\<n>.xml`.
 //!
-//! El manifiesto se escribe ANTES de cada paso (como «interrumpido») y se actualiza
-//! después: si el equipo se apaga a medias, lo que se llegó a mover queda anotado y se
-//! puede restaurar. Antes de tocar nada se vuelven a comprobar las reglas de seguridad.
+//! El manifiesto se escribe ANTES de cada paso (como «interrumpido»): si el equipo se apaga
+//! a medias, lo que se llegó a mover queda anotado y se puede restaurar. Antes de tocar nada,
+//! y también antes de devolverlo, se vuelven a comprobar las reglas de seguridad.
+//!
+//! Raíz trabaja con permisos de administrador, así que aquí no se cree nada que haya podido
+//! escribir otro: la carpeta solo la tocan los administradores, lo que ponga otra cuenta se
+//! ignora y las rutas guardadas no pueden salir de su entrada.
 
+use std::cell::Cell;
 use std::cmp::Reverse;
+use std::hash::{BuildHasher, Hasher};
 use std::io;
 
 use anyhow::{Context, Result, bail};
@@ -36,7 +42,7 @@ pub struct RecordItem {
 }
 
 /// Una desinstalación: lo que se quitó y en qué estado quedó.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     pub id: String,
     pub program_name: String,
@@ -50,6 +56,13 @@ pub struct Record {
     /// Guarda cosas del usuario (partidas, documentos): no se vacía sola.
     #[serde(default)]
     pub personal: bool,
+    /// Pasó de los días que se guarda: cuándo se avisó. Se vacía sola a partir de un día
+    /// después, para que dé tiempo a devolverla.
+    #[serde(default)]
+    pub expiry_notice: Option<DateTime<Utc>>,
+    /// No se puede leer qué es (un corte de luz a medias, el disco): sus archivos siguen ahí.
+    #[serde(default)]
+    pub damaged: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -62,7 +75,40 @@ pub struct RestoreReport {
 
 const MANIFEST: &str = "manifest.json";
 const MANIFEST_VERSION: u32 = 1;
-const INTERRUPTED: &str = "interrumpido";
+const INTERRUPTED: &str = "se interrumpió a medias";
+const IN_USE: &str = "lo tiene abierto otro programa";
+const GONE_COPY: &str = "la copia ya no está";
+const OCCUPIED: &str = "ya hay algo en ese sitio";
+const NEEDS_REBOOT: &str = "aún no se ha borrado: reinicia el equipo y vuelve a intentarlo";
+const OTHER_ACCOUNT: &str = "lo quitó otra cuenta de este equipo: hay que devolverlo desde ella";
+const HAS_PROGRAM: &str = "contiene un programa instalado: ";
+const OF_PROGRAM: &str = "es de un programa instalado: ";
+const NO_COPY: &str = "no se pudo guardar la copia: ";
+/// Lo que se avisa antes de vaciar algo caducado.
+const NOTICE_HOURS: i64 = 24;
+
+/// Motivos de fallo que ve el usuario, en sus dos idiomas. Los que acaban en «: » llevan
+/// detrás el detalle.
+pub(crate) const REASONS: &[(&str, &str)] = &[
+    (INTERRUPTED, "it was interrupted halfway"),
+    (IN_USE, "another program has it open"),
+    (GONE_COPY, "the copy is gone"),
+    (OCCUPIED, "there is already something in that place"),
+    (NEEDS_REBOOT, "it is not deleted yet: restart the PC and try again"),
+    (OTHER_ACCOUNT, "another account on this PC removed it: put it back from that account"),
+    (HAS_PROGRAM, "it contains an installed program: "),
+    (OF_PROGRAM, "it belongs to an installed program: "),
+    (NO_COPY, "the copy could not be saved: "),
+    ("es de Windows: nunca se toca", "part of Windows: never touched"),
+    ("solo se tocan entradas del PATH", "only PATH entries are touched"),
+    ("clave demasiado grande para copiarla con seguridad", "key too large to copy safely"),
+    ("contiene un enlace o un archivo en la nube: ", "it contains a link or a cloud file: "),
+    ("ahora tiene otro valor más nuevo; no se toca", "it has a newer value now; left alone"),
+    ("ya existe un servicio con ese nombre", "a service with that name already exists"),
+    ("ya existe una tarea con ese nombre", "a task with that name already exists"),
+    ("copia dañada", "damaged copy"),
+];
+const WINDOWS_ONLY: &str = "es de Windows: nunca se toca";
 /// Una clave más grande que esto no se exporta (y por tanto no se toca).
 const MAX_KEYS: usize = 20_000;
 const MAX_TASK_BYTES: usize = 4 << 20;
@@ -83,8 +129,14 @@ struct RegTree {
 enum Backup {
     /// Sin copia (borrado definitivo, o no se llegó a tocar).
     None,
-    /// Movido a `stored` (relativo a la carpeta de la entrada).
-    Moved { stored: String },
+    /// Movido a `stored` (relativo a la carpeta de la entrada). `copied`: no se pudo mover
+    /// tal cual y se guardó una copia; al devolverla también se copia, para que tome los
+    /// permisos de su sitio.
+    Moved {
+        stored: String,
+        #[serde(default)]
+        copied: bool,
+    },
     Key { stored: String },
     Value { value: RegValue },
     /// Posición que ocupaba en el PATH.
@@ -117,6 +169,11 @@ struct Manifest {
     entries: Vec<Entry>,
     #[serde(default)]
     restored: bool,
+    /// De quién es lo de `HKCU`: solo se devuelve a la misma cuenta.
+    #[serde(default)]
+    user: Option<String>,
+    #[serde(default)]
+    expiry_notice: Option<DateTime<Utc>>,
 }
 
 impl Manifest {
@@ -135,6 +192,8 @@ impl Manifest {
             bytes: self.entries.iter().filter(|e| removed(&e.status)).map(|e| e.size).sum(),
             restored: self.restored,
             personal: self.entries.iter().any(|e| e.personal && removed(&e.status)),
+            expiry_notice: self.expiry_notice,
+            damaged: false,
         }
     }
 }
@@ -153,27 +212,60 @@ fn record_dir(p: &Platform, id: &str) -> Result<String> {
     Ok(winpath::join(&p.dirs.quarantine, id))
 }
 
-fn new_id(p: &Platform) -> String {
-    let base = Utc::now().format("%Y%m%d-%H%M%S").to_string();
-    let mut id = base.clone();
-    let mut n = 1;
-    while p.fs.exists(&winpath::join(&p.dirs.quarantine, &id)) {
-        n += 1;
-        id = format!("{base}-{n}");
+/// Carpeta de Raíz para todos los usuarios: la cuarentena, el historial y el candado.
+pub(crate) fn store_dir(p: &Platform) -> Option<String> {
+    winpath::parent(&p.dirs.quarantine)
+}
+
+/// Crea la carpeta de Raíz (o le devuelve sus permisos) para que solo la toquen los
+/// administradores.
+pub(crate) fn secure_store(p: &Platform) -> io::Result<()> {
+    match store_dir(p) {
+        Some(d) => p.fs.create_private_dir(&d),
+        None => Err(io::ErrorKind::NotFound.into()),
     }
-    id
+}
+
+/// Crea la carpeta de una entrada nueva. El nombre lleva una parte al azar y no puede existir:
+/// dos copias de Raíz nunca acaban en la misma.
+fn new_entry(p: &Platform) -> io::Result<(String, String)> {
+    let base = Utc::now().format("%Y%m%d-%H%M%S").to_string();
+    let mut last = io::Error::from(io::ErrorKind::AlreadyExists);
+    for _ in 0..20 {
+        let random = std::collections::hash_map::RandomState::new().build_hasher().finish() as u16;
+        let id = format!("{base}-{random:04x}");
+        let dir = winpath::join(&p.dirs.quarantine, &id);
+        match p.fs.create_dir(&dir) {
+            Ok(()) => return Ok((id, dir)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => last = e,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last)
 }
 
 fn save(p: &Platform, dir: &str, m: &Manifest) -> io::Result<()> {
     let data = serde_json::to_vec_pretty(m).map_err(io::Error::other)?;
-    p.fs.write_file(&winpath::join(dir, MANIFEST), &data)
+    p.fs.write_atomic(&winpath::join(dir, MANIFEST), &data)
 }
 
 fn load(p: &Platform, dir: &str) -> Result<Manifest> {
     let path = winpath::join(dir, MANIFEST);
+    if !p.fs.is_trusted(dir) || !p.fs.is_trusted(&path) {
+        bail!("no lo escribió Raíz: {path}");
+    }
     let data = p.fs.read_file(&path, 64 << 20).with_context(|| format!("no se pudo leer {path}"))?;
     let m: Manifest = serde_json::from_slice(&data).with_context(|| format!("manifiesto dañado: {path}"))?;
     Ok(m)
+}
+
+/// Ruta de una copia guardada. Solo vale dentro de las carpetas de su propia entrada.
+fn stored_path(dir: &str, rel: &str) -> Result<String, String> {
+    let mut parts = rel.split('\\');
+    let ok = matches!(parts.next(), Some("files" | "reg" | "tasks"))
+        && parts.clone().count() > 0
+        && parts.all(|s| !s.is_empty() && s != "." && s != ".." && !s.contains([':', '/']));
+    if ok { Ok(winpath::join(dir, rel)) } else { Err("copia dañada".into()) }
 }
 
 // ================================================================== Registro
@@ -244,49 +336,102 @@ fn copy_tree(p: &Platform, from: &str, to: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Borra un archivo o carpeta. Lo que esté en uso se borra al reiniciar.
-/// Devuelve `true` si algo quedó pendiente de reinicio.
-fn delete_path(p: &Platform, path: &str) -> io::Result<bool> {
-    let Some(st) = p.fs.stat(path) else { return Ok(false) };
-    if st.is_link && st.is_dir {
-        // Una unión: se quita el enlace, nunca lo que hay detrás.
-        return match p.fs.remove_dir(path) {
-            Ok(()) => Ok(false),
-            Err(_) => p.fs.delete_on_reboot(path).map(|_| true),
-        };
-    }
-    if !st.is_dir {
-        return match p.fs.remove_file(path) {
-            Ok(()) => Ok(false),
-            Err(_) => p.fs.delete_on_reboot(path).map(|_| true),
-        };
-    }
-    if p.fs.remove_dir_all(path).is_ok() && !p.fs.exists(path) {
-        return Ok(false);
-    }
-    // Lo que se pueda ahora; el resto, al reiniciar.
-    let mut pending = false;
-    for e in p.fs.list_dir(path) {
-        pending |= delete_path(p, &e.path)?;
-    }
-    if p.fs.remove_dir(path).is_err() {
-        p.fs.delete_on_reboot(path)?;
-        pending = true;
-    }
-    Ok(pending)
+/// Solo los administradores pueden cambiar lo que hay aquí: Windows puede borrarlo al
+/// reiniciar sin que nadie haya puesto otra cosa en su lugar.
+pub(crate) fn admin_only(p: &Platform, path: &str) -> bool {
+    let d = &p.dirs;
+    let store = store_dir(p).unwrap_or_default();
+    [&d.program_files, &d.program_files_x86, &store].iter().any(|r| !r.is_empty() && winpath::is_strictly_within(path, r))
 }
 
-/// Mueve a la cuarentena. Si no se puede renombrar (otra unidad, algo en uso), copia y borra.
-/// Devuelve `true` si el original quedó pendiente de borrarse al reiniciar.
-fn move_path(p: &Platform, from: &str, to: &str) -> io::Result<bool> {
-    if p.fs.rename(from, to).is_ok() {
-        return Ok(false);
+fn in_use() -> io::Error {
+    io::Error::new(io::ErrorKind::ResourceBusy, IN_USE)
+}
+
+/// Quita cosas de su sitio para siempre. Lo que no se deja borrar (una biblioteca cargada) se
+/// aparta dentro de la entrada, donde solo llegan los administradores.
+struct Remover<'a> {
+    p: &'a Platform,
+    /// Carpeta de la entrada de la cuarentena.
+    dir: &'a str,
+    aside: Cell<usize>,
+}
+
+impl<'a> Remover<'a> {
+    fn new(p: &'a Platform, dir: &'a str) -> Self {
+        Self { p, dir, aside: Cell::new(0) }
     }
-    if let Err(e) = copy_tree(p, from, to) {
-        let _ = delete_path(p, to);
-        return Err(io::Error::new(e.kind(), format!("no se pudo copiar a la cuarentena: {e}")));
+
+    /// `Ok(true)`: se borrará al reiniciar.
+    fn file(&self, path: &str) -> io::Result<bool> {
+        let fs = &self.p.fs;
+        if fs.remove_file(path).is_ok() {
+            return Ok(false);
+        }
+        // Windows no deja borrar un programa o una biblioteca en marcha, pero sí moverlos.
+        let folder = winpath::join(self.dir, "en-uso");
+        if !winpath::is_within(path, &folder) && fs.create_dir_all(&folder).is_ok() {
+            for _ in 0..1000 {
+                self.aside.set(self.aside.get() + 1);
+                let to = winpath::join(&folder, &self.aside.get().to_string());
+                if fs.exists(&to) {
+                    continue;
+                }
+                if fs.rename(path, &to).is_ok() {
+                    let _ = fs.delete_on_reboot(&to);
+                    return Ok(false);
+                }
+                break;
+            }
+        }
+        if admin_only(self.p, path) { fs.delete_on_reboot(path).map(|()| true) } else { Err(in_use()) }
     }
-    delete_path(p, from)
+
+    /// Un archivo o una carpeta entera. Sigue con lo demás aunque algo esté en uso.
+    fn tree(&self, path: &str) -> io::Result<bool> {
+        let fs = &self.p.fs;
+        let Some(st) = fs.stat(path) else { return Ok(false) };
+        if st.is_dir && st.is_link {
+            // Una unión: se quita el enlace, nunca lo que hay detrás.
+            return fs.remove_dir(path).map(|()| false);
+        }
+        if !st.is_dir {
+            return self.file(path);
+        }
+        if fs.remove_dir_all(path).is_ok() && !fs.exists(path) {
+            return Ok(false);
+        }
+        let mut pending = false;
+        let mut failed = None;
+        for e in fs.list_dir(path) {
+            match self.tree(&e.path) {
+                Ok(p) => pending |= p,
+                Err(e) => failed = failed.or(Some(e)),
+            }
+        }
+        if fs.remove_dir(path).is_err() {
+            if failed.is_none() && admin_only(self.p, path) {
+                fs.delete_on_reboot(path)?;
+                pending = true;
+            } else {
+                failed = failed.or_else(|| Some(in_use()));
+            }
+        }
+        failed.map_or(Ok(pending), Err)
+    }
+}
+
+/// Copia a su sitio solo lo que falte: nunca pisa nada.
+fn copy_missing(p: &Platform, from: &str, to: &str) -> io::Result<()> {
+    let st = p.fs.stat(from).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, GONE_COPY))?;
+    if !st.is_dir {
+        return if p.fs.exists(to) { Ok(()) } else { p.fs.copy_file(from, to) };
+    }
+    p.fs.create_dir_all(to)?;
+    for e in p.fs.list_dir(from) {
+        copy_missing(p, &e.path, &winpath::join(to, &e.name))?;
+    }
+    Ok(())
 }
 
 // ================================================================== Comprobaciones
@@ -314,26 +459,26 @@ impl<'a> Guard<'a> {
         match t {
             Target::Path { path, .. } | Target::DirIfEmpty { path } => {
                 if winpath::depth(path) < 2 || safety::is_protected_path(self.p, path) {
-                    return Err("ruta protegida de Windows".into());
+                    return Err(WINDOWS_ONLY.into());
                 }
                 let n = winpath::norm(path);
                 if let Some((_, name)) = self.other_dirs.iter().find(|(od, _)| winpath::within_norm(od, &n)) {
-                    return Err(format!("contiene un programa instalado: {name}"));
+                    return Err(format!("{HAS_PROGRAM}{name}"));
                 }
                 if let Some(name) = safety::contains_other_program(self.p, path, &self.other_keys) {
-                    return Err(format!("contiene un programa instalado: {name}"));
+                    return Err(format!("{HAS_PROGRAM}{name}"));
                 }
                 Ok(())
             }
             Target::RegKey { hive, path } => {
                 if safety::is_protected_key(*hive, path) {
-                    return Err("clave protegida de Windows".into());
+                    return Err(WINDOWS_ONLY.into());
                 }
                 let foreign = self.others.iter().find(|o| {
                     o.registry_key.as_ref().is_some_and(|k| k.hive == *hive && k.path.eq_ignore_ascii_case(path))
                 });
                 match foreign {
-                    Some(o) => Err(format!("es de un programa instalado: {}", o.name)),
+                    Some(o) => Err(format!("{OF_PROGRAM}{}", o.name)),
                     None => Ok(()),
                 }
             }
@@ -341,14 +486,14 @@ impl<'a> Guard<'a> {
                 let lower = path.to_lowercase();
                 let parts = lower.split('\\').filter(|s| !s.is_empty()).count();
                 if parts < 2 || lower.contains(r"\microsoft") || lower.starts_with("microsoft") {
-                    return Err("clave protegida de Windows".into());
+                    return Err(WINDOWS_ONLY.into());
                 }
                 Ok(())
             }
             Target::RegValue { path, .. } => {
                 let lower = path.to_lowercase();
                 if lower == "environment" || lower.ends_with(r"session manager\environment") {
-                    return Err("variable de entorno: solo se quitan entradas del PATH".into());
+                    return Err("solo se tocan entradas del PATH".into());
                 }
                 Ok(())
             }
@@ -357,7 +502,7 @@ impl<'a> Guard<'a> {
             }
             Target::Service { name } => {
                 if name.trim().is_empty() || name.contains('\\') {
-                    return Err("servicio no válido".into());
+                    return Err(WINDOWS_ONLY.into());
                 }
                 let key = service_key(name);
                 let image = self.p.reg.string(Hive::LocalMachine, &key, "ImagePath").unwrap_or_default();
@@ -367,14 +512,14 @@ impl<'a> Guard<'a> {
                 let in_windows = |s: &str| !windows.is_empty() && !s.is_empty() && winpath::is_within(&self.p.expand(s), windows);
                 // Un servicio cuyo programa es de Windows (svchost sin DLL propia) no se toca.
                 if in_windows(&image) && (dll.is_empty() || in_windows(&dll)) {
-                    return Err("servicio de Windows".into());
+                    return Err(WINDOWS_ONLY.into());
                 }
                 Ok(())
             }
             Target::Task { name } => {
                 let lower = name.to_lowercase();
                 if lower.starts_with(r"\microsoft\") || name.contains("..") {
-                    return Err("tarea de Windows".into());
+                    return Err(WINDOWS_ONLY.into());
                 }
                 Ok(())
             }
@@ -437,11 +582,12 @@ impl Run<'_> {
         self.save()
     }
 
+    /// El resultado del último paso. Se escribe en disco con el paso siguiente: si se va la
+    /// luz antes, consta como interrumpido y se puede devolver igual.
     fn finish(&mut self, status: ItemStatus) {
         if let Some(e) = self.m.entries.last_mut() {
             e.status = status;
         }
-        self.save();
     }
 
     /// Anota algo que no se llegó a tocar.
@@ -455,7 +601,6 @@ impl Run<'_> {
             backup: Backup::None,
             personal: false,
         });
-        self.save();
     }
 
     fn sub(&self, folder: &str, n: usize, ext: &str) -> (String, String) {
@@ -484,7 +629,8 @@ impl Run<'_> {
                 let size = if *is_dir || st.is_dir { p.fs.dir_size(path) } else { st.size };
                 if permanent {
                     if self.begin(it, size, Backup::None) {
-                        self.finish(io_status(delete_path(p, path)));
+                        let status = io_status(Remover::new(p, &self.dir).tree(path));
+                        self.finish(status);
                     }
                     return;
                 }
@@ -492,10 +638,25 @@ impl Run<'_> {
                 let rel = format!(r"files\{n}\{}", if name.is_empty() { "item".to_string() } else { name });
                 let abs = winpath::join(&self.dir, &rel);
                 if let Err(e) = p.fs.create_dir_all(&winpath::join(&self.dir, &format!(r"files\{n}"))) {
-                    return self.note(it, ItemStatus::Failed(format!("no se pudo preparar la cuarentena: {e}")));
+                    return self.note(it, ItemStatus::Failed(format!("{NO_COPY}{e}")));
                 }
-                if self.begin(it, size, Backup::Moved { stored: rel }) {
-                    self.finish(io_status(move_path(p, path, &abs)));
+                if !self.begin(it, size, Backup::Moved { stored: rel.clone(), copied: false }) {
+                    return;
+                }
+                if p.fs.rename(path, &abs).is_ok() {
+                    return self.finish(ItemStatus::Done);
+                }
+                // Otra unidad, o algo de dentro en uso: se copia entero y luego se quita.
+                if let Err(e) = copy_tree(p, path, &abs) {
+                    let _ = p.fs.remove_dir_all(&winpath::join(&self.dir, &format!(r"files\{n}")));
+                    return self.finish(ItemStatus::Failed(e.to_string()));
+                }
+                if let Some(e) = self.m.entries.last_mut() {
+                    e.backup = Backup::Moved { stored: rel, copied: true };
+                }
+                if self.save() {
+                    let status = io_status(Remover::new(p, &self.dir).tree(path));
+                    self.finish(status);
                 }
             }
             Target::DirIfEmpty { path } => {
@@ -539,7 +700,7 @@ impl Run<'_> {
                     let (rel, abs) = self.sub("reg", n, ".json");
                     let data = serde_json::to_vec(&tree).unwrap_or_default();
                     if let Err(e) = self.write_artifact("reg", &abs, &data) {
-                        return self.note(it, ItemStatus::Failed(format!("no se pudo guardar la copia: {e}")));
+                        return self.note(it, ItemStatus::Failed(format!("{NO_COPY}{e}")));
                     }
                     Backup::Key { stored: rel }
                 };
@@ -588,7 +749,7 @@ impl Run<'_> {
                     };
                     let (rel, abs) = self.sub("reg", n, ".json");
                     if let Err(e) = self.write_artifact("reg", &abs, &serde_json::to_vec(&tree).unwrap_or_default()) {
-                        return self.note(it, ItemStatus::Failed(format!("no se pudo guardar la copia: {e}")));
+                        return self.note(it, ItemStatus::Failed(format!("{NO_COPY}{e}")));
                     }
                     Backup::Service { stored: rel }
                 };
@@ -609,11 +770,11 @@ impl Run<'_> {
                     Backup::None
                 } else {
                     let Some(xml) = p.fs.read_file(&info.file, MAX_TASK_BYTES) else {
-                        return self.note(it, ItemStatus::Failed("no se pudo leer la tarea para copiarla".into()));
+                        return self.note(it, ItemStatus::Failed(format!("{NO_COPY}{}", info.file)));
                     };
                     let (rel, abs) = self.sub("tasks", n, ".xml");
                     if let Err(e) = self.write_artifact("tasks", &abs, &xml) {
-                        return self.note(it, ItemStatus::Failed(format!("no se pudo guardar la copia: {e}")));
+                        return self.note(it, ItemStatus::Failed(format!("{NO_COPY}{e}")));
                     }
                     Backup::Task { stored: rel }
                 };
@@ -628,9 +789,11 @@ impl Run<'_> {
 /// Quita los restos. Sin `permanent`, todo va a la cuarentena y se puede restaurar.
 /// `others`: los demás programas instalados, que nunca se tocan.
 pub fn execute(p: &Platform, name: &str, items: &[Leftover], others: &[Program], permanent: bool) -> Result<Record> {
-    let id = new_id(p);
-    let dir = record_dir(p, &id)?;
-    p.fs.create_dir_all(&dir).with_context(|| format!("no se pudo crear la cuarentena en {dir}"))?;
+    if p.dirs.quarantine.is_empty() {
+        bail!("no hay carpeta de cuarentena");
+    }
+    secure_store(p).and_then(|()| p.fs.create_dir_all(&p.dirs.quarantine)).with_context(|| format!("no se pudo crear la carpeta {}", p.dirs.quarantine))?;
+    let (id, dir) = new_entry(p).with_context(|| format!("no se pudo escribir en {}", p.dirs.quarantine))?;
     let m = Manifest {
         version: MANIFEST_VERSION,
         id,
@@ -639,6 +802,8 @@ pub fn execute(p: &Platform, name: &str, items: &[Leftover], others: &[Program],
         permanent,
         entries: Vec::new(),
         restored: false,
+        user: p.sys.user_sid(),
+        expiry_notice: None,
     };
     save(p, &dir, &m).with_context(|| format!("no se pudo escribir en la cuarentena ({dir})"))?;
     let guard = Guard::new(p, others);
@@ -665,6 +830,7 @@ pub fn execute(p: &Platform, name: &str, items: &[Leftover], others: &[Program],
             Ok(()) => run.remove(n, it),
         }
     }
+    run.save();
     Ok(run.m.record())
 }
 
@@ -675,31 +841,42 @@ enum Undo {
     Restored { reboot: bool },
 }
 
-fn restore_one(p: &Platform, dir: &str, e: &Entry) -> Result<Undo, String> {
+fn restore_one(p: &Platform, guard: &Guard, dir: &str, e: &Entry, same_user: bool) -> Result<Undo, String> {
     let was_failed = matches!(e.status, ItemStatus::Failed(_));
-    let stored_abs = |rel: &str| winpath::join(dir, rel);
+    let stored_abs = |rel: &str| stored_path(dir, rel);
+    if e.backup == Backup::None {
+        return Ok(Undo::Nothing);
+    }
+    guard.check(&e.target)?;
+    if !same_user && e.target.hive() == Some(Hive::CurrentUser) {
+        return Err(OTHER_ACCOUNT.into());
+    }
     match (&e.backup, &e.target) {
-        (Backup::None, _) => Ok(Undo::Nothing),
-        (Backup::Moved { stored }, Target::Path { path, .. }) => {
-            let src = stored_abs(stored);
+        (Backup::Moved { stored, copied }, Target::Path { path, .. }) => {
+            let src = stored_abs(stored)?;
             if !p.fs.exists(&src) {
-                return if was_failed { Ok(Undo::Nothing) } else { Err("la copia ya no está en la cuarentena".into()) };
+                return if was_failed { Ok(Undo::Nothing) } else { Err(GONE_COPY.into()) };
             }
-            if p.fs.exists(path) {
-                return Err(if matches!(e.status, ItemStatus::PendingReboot) {
-                    "aún no se ha borrado: reinicia el equipo y vuelve a restaurar".into()
-                } else {
-                    "ya existe algo en esa ruta".into()
-                });
+            let taken = p.fs.exists(path);
+            if taken && e.status == ItemStatus::PendingReboot {
+                return Err(NEEDS_REBOOT.into());
+            }
+            // Si se quedó a medias (algo estaba en uso), se completa lo que falte.
+            if taken && !(*copied && was_failed) {
+                return Err(OCCUPIED.into());
             }
             if let Some(parent) = winpath::parent(path) {
                 p.fs.create_dir_all(&parent).map_err(|e| e.to_string())?;
             }
-            move_path(p, &src, path).map_err(|e| e.to_string())?;
+            // Lo que se movió conserva sus permisos y vuelve tal cual; lo que se copió toma
+            // los de su sitio.
+            if *copied || p.fs.rename(&src, path).is_err() {
+                copy_missing(p, &src, path).map_err(|e| e.to_string())?;
+            }
             Ok(Undo::Restored { reboot: false })
         }
         (Backup::Key { stored }, Target::RegKey { hive, path }) => {
-            let tree = read_tree(p, &stored_abs(stored))?;
+            let tree = read_tree(p, &stored_abs(stored)?)?;
             import_key(p, *hive, path, &tree).map_err(|e| e.to_string())?;
             Ok(Undo::Restored { reboot: false })
         }
@@ -707,7 +884,7 @@ fn restore_one(p: &Platform, dir: &str, e: &Entry) -> Result<Undo, String> {
             if p.reg.key_exists(Hive::LocalMachine, &service_key(name)) && !was_failed {
                 return Err("ya existe un servicio con ese nombre".into());
             }
-            let tree = read_tree(p, &stored_abs(stored))?;
+            let tree = read_tree(p, &stored_abs(stored)?)?;
             import_key(p, Hive::LocalMachine, &service_key(name), &tree).map_err(|e| e.to_string())?;
             // Windows carga los servicios del registro al arrancar.
             Ok(Undo::Restored { reboot: true })
@@ -733,9 +910,9 @@ fn restore_one(p: &Platform, dir: &str, e: &Entry) -> Result<Undo, String> {
             Ok(Undo::Restored { reboot: false })
         }
         (Backup::Task { stored }, Target::Task { name }) => {
-            let src = stored_abs(stored);
+            let src = stored_abs(stored)?;
             if !p.fs.exists(&src) {
-                return Err("la copia de la tarea ya no está".into());
+                return Err(GONE_COPY.into());
             }
             if tasks::list_tasks(p).iter().any(|t| t.name.eq_ignore_ascii_case(name)) {
                 return if was_failed { Ok(Undo::Nothing) } else { Err("ya existe una tarea con ese nombre".into()) };
@@ -751,13 +928,13 @@ fn restore_one(p: &Platform, dir: &str, e: &Entry) -> Result<Undo, String> {
             p.reg.create_key(*hive, path).map_err(|e| e.to_string())?;
             Ok(Undo::Restored { reboot: false })
         }
-        _ => Err("copia que no corresponde al elemento".into()),
+        _ => Err("copia dañada".into()),
     }
 }
 
 fn read_tree(p: &Platform, path: &str) -> Result<RegTree, String> {
-    let data = p.fs.read_file(path, 256 << 20).ok_or("la copia del registro ya no está")?;
-    serde_json::from_slice(&data).map_err(|e| format!("copia del registro dañada: {e}"))
+    let data = p.fs.read_file(path, 256 << 20).ok_or(GONE_COPY)?;
+    serde_json::from_slice(&data).map_err(|_| "copia dañada".to_string())
 }
 
 /// Devuelve todo a su sitio, en orden inverso al que se quitó.
@@ -767,12 +944,17 @@ pub fn restore(p: &Platform, id: &str) -> Result<RestoreReport> {
     if m.permanent {
         bail!("Se borró definitivamente: no hay copia que restaurar.");
     }
+    let same_user = match (&m.user, p.sys.user_sid()) {
+        (Some(a), Some(b)) => a.eq_ignore_ascii_case(&b),
+        _ => true,
+    };
+    let guard = Guard::new(p, &[]);
     let mut rep = RestoreReport::default();
     for i in (0..m.entries.len()).rev() {
         if m.entries[i].status == ItemStatus::Restored {
             continue;
         }
-        match restore_one(p, &dir, &m.entries[i]) {
+        match restore_one(p, &guard, &dir, &m.entries[i], same_user) {
             Ok(Undo::Nothing) => {}
             Ok(Undo::Restored { reboot }) => {
                 m.entries[i].status = ItemStatus::Restored;
@@ -790,8 +972,9 @@ pub fn restore(p: &Platform, id: &str) -> Result<RestoreReport> {
     save(p, &dir, &m).context("no se pudo actualizar el registro de la cuarentena")?;
     if m.restored {
         // Las copias ya no hacen falta; el manifiesto queda como historial.
+        let bin = Remover::new(p, &dir);
         for sub in ["files", "reg", "tasks"] {
-            let _ = delete_path(p, &winpath::join(&dir, sub));
+            let _ = bin.tree(&winpath::join(&dir, sub));
         }
     }
     Ok(rep)
@@ -799,7 +982,8 @@ pub fn restore(p: &Platform, id: &str) -> Result<RestoreReport> {
 
 // ================================================================== Listar y vaciar
 
-/// Entradas de la cuarentena, la más reciente primero.
+/// Entradas de la cuarentena, la más reciente primero. Las que haya puesto otra cuenta no
+/// cuentan; las que no se pueden leer salen como dañadas, con lo que ocupan.
 pub fn list(p: &Platform) -> Vec<Record> {
     if p.dirs.quarantine.is_empty() {
         return Vec::new();
@@ -808,9 +992,15 @@ pub fn list(p: &Platform) -> Vec<Record> {
         .fs
         .list_dir(&p.dirs.quarantine)
         .into_iter()
-        .filter(|e| e.is_dir && !e.is_link && valid_id(&e.name))
-        .filter_map(|e| load(p, &e.path).ok())
-        .map(|m| m.record())
+        .filter(|e| e.is_dir && !e.is_link && valid_id(&e.name) && p.fs.is_trusted(&e.path))
+        .filter_map(|e| match load(p, &e.path) {
+            Ok(m) => Some(m.record()),
+            Err(_) => {
+                let bytes = p.fs.dir_size(&e.path);
+                let created = e.created.map(DateTime::<Utc>::from).unwrap_or_else(Utc::now);
+                (bytes > 0).then(|| Record { id: e.name.clone(), created, bytes, damaged: true, ..Default::default() })
+            }
+        })
         .collect();
     out.sort_by(|a, b| b.created.cmp(&a.created).then_with(|| b.id.cmp(&a.id)));
     out
@@ -823,20 +1013,42 @@ pub fn delete(p: &Platform, id: &str) -> Result<u64> {
         bail!("no existe la entrada {id} en la cuarentena");
     }
     let bytes = p.fs.dir_size(&dir);
-    delete_path(p, &dir).with_context(|| format!("no se pudo vaciar {dir}"))?;
-    Ok(bytes)
+    Remover::new(p, &dir).tree(&dir).with_context(|| format!("no se pudo vaciar {dir}"))?;
+    Ok(bytes.saturating_sub(p.fs.dir_size(&dir)))
 }
 
-/// Vacía las entradas con más de `days` días, salvo las que guardan cosas del usuario: esas
-/// solo se vacían a mano. Devuelve los bytes liberados.
+/// Lo que lleva guardado más de `days` días, salvo las cosas del usuario, lo que no se pudo
+/// devolver y lo dañado: eso solo se vacía a mano, una por una.
+fn older_than(p: &Platform, days: u32, now: DateTime<Utc>) -> Vec<Record> {
+    let limit = chrono::Duration::days(i64::from(days));
+    let restore_failed = |r: &Record| r.items.iter().any(|i| matches!(i.status, ItemStatus::RestoreFailed(_)));
+    list(p).into_iter().filter(|r| now - r.created >= limit && !r.personal && !r.damaged && !restore_failed(r)).collect()
+}
+
+/// Vacía ahora lo que lleve más de `days` días. Devuelve los bytes liberados.
 pub fn purge_older_than(p: &Platform, days: u32) -> Result<u64> {
-    let cutoff = Utc::now() - chrono::Duration::days(i64::from(days));
     let mut total = 0;
-    for r in list(p) {
-        // Si una restauración falló, se conserva: quizá se quiera reintentar.
-        let restore_failed = r.items.iter().any(|i| matches!(i.status, ItemStatus::RestoreFailed(_)));
-        if r.created <= cutoff && !restore_failed && !r.personal {
-            total += delete(p, &r.id)?;
+    for r in older_than(p, days, Utc::now()) {
+        total += delete(p, &r.id)?;
+    }
+    Ok(total)
+}
+
+/// Lo mismo, solo y sin prisas: la primera vez que ve algo caducado lo avisa, para que dé
+/// tiempo a devolverlo, y lo vacía a partir de un día después. Devuelve los bytes liberados.
+pub fn expire(p: &Platform, days: u32, now: DateTime<Utc>) -> Result<u64> {
+    let mut total = 0;
+    for r in older_than(p, days, now) {
+        match r.expiry_notice {
+            Some(at) if now - at >= chrono::Duration::hours(NOTICE_HOURS) => total += delete(p, &r.id)?,
+            Some(at) if at <= now => {}
+            // Sin avisar, o avisado con el reloj del equipo mal puesto: se avisa (otra vez).
+            _ => {
+                let dir = record_dir(p, &r.id)?;
+                let mut m = load(p, &dir)?;
+                m.expiry_notice = Some(now);
+                save(p, &dir, &m).with_context(|| format!("no se pudo escribir en {dir}"))?;
+            }
         }
     }
     Ok(total)

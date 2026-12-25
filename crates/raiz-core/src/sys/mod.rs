@@ -1,6 +1,12 @@
 //! Implementaciones reales del sistema.
 
 #[cfg(windows)]
+mod guard;
+#[cfg(windows)]
+mod session;
+#[cfg(windows)]
+mod shell;
+#[cfg(windows)]
 pub mod windows;
 
 /// Plataforma real del equipo. En Windows lee el registro y los archivos de verdad.

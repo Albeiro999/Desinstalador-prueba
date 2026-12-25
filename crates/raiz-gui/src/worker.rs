@@ -1,5 +1,7 @@
 //! Hilos de trabajo: todo lo que toca el motor corre fuera del hilo de la interfaz y
 //! avisa con mensajes (`std::sync::mpsc`) más un `request_repaint`.
+//!
+//! Ningún pánico deja a la interfaz esperando: cada trabajo manda siempre un mensaje final.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,11 +10,18 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use raiz_core::Engine;
+use raiz_core::cleanup::{CleanOutcome, JunkGroup, JunkKind};
 use raiz_core::engine::ExecuteOptions;
+use raiz_core::history::HistoryEvent;
 use raiz_core::model::*;
 use raiz_core::quarantine::{Record, RestoreReport};
+use raiz_core::startup::StartupEntry;
+use raiz_core::update::Release;
 use raiz_core::usage::UsageIndex;
-use raiz_core::Engine;
+
+/// Lado de los iconos que se piden a Windows. Se reducen al tamaño de pantalla al pintarlos.
+pub const ICON_SIZE: u32 = 64;
 
 /// Envía mensajes a la interfaz y la despierta.
 #[derive(Clone)]
@@ -31,18 +40,35 @@ impl Tx {
     }
 }
 
+type Res<T> = Result<T, String>;
+
 pub enum Msg {
-    Programs(Vec<Program>),
-    StorePrograms(Vec<Program>),
+    /// Inventario. El número distingue una carga de la siguiente: lo atrasado se ignora.
+    Inventory(u64, InvMsg),
+    Disk(DiskSpace),
     Records(Vec<Record>),
-    Stats(String, Box<ProgramStats>),
-    Icon(String, IconImage),
-    /// Resultado del cazador: id del programa (si se reconoció) y si hubo una ventana.
+    History(Vec<HistoryEvent>),
+    /// Resultado de elegir una ventana: id del programa (si se reconoció) y si hubo clic.
     Hunted { program: Option<String>, picked: bool },
     Dropped(Option<String>),
     Wiz(u64, WizMsg),
     Batch(u64, BatchMsg),
     Quarantine(QOp),
+    Startup(Vec<StartupEntry>),
+    StartupChanged { id: String, enabled: bool, result: Res<()> },
+    Orphans(u64, OrphanMsg),
+    Junk(u64, JunkMsg),
+    /// `asked`: lo pidió el usuario, así que también se le dice que no hay nada nuevo.
+    Update { asked: bool, result: Res<Option<Release>> },
+}
+
+pub enum InvMsg {
+    Programs(Vec<Program>),
+    Store(Vec<Program>),
+    Stats(String, Box<ProgramStats>),
+    Icon(String, IconImage),
+    /// Ya se midió todo.
+    Done,
 }
 
 pub enum WizNote {
@@ -54,15 +80,22 @@ pub enum WizMsg {
     /// `launcher`: lanzador que hace la desinstalación (Steam...), si lo hay.
     Prepared { anchors: Anchors, blockers: Vec<ProcessInfo>, can_silent: bool, launcher: Option<String> },
     Blockers { list: Vec<ProcessInfo>, error: Option<String> },
+    /// Creando el punto de restauración.
+    RestorePoint,
     RestorePointFailed(String),
+    /// Ya está en marcha el desinstalador del programa.
+    Uninstalling,
     Note(WizNote),
     /// Empieza la búsqueda de restos.
     Scanning,
     Stage(ScanStage),
+    Found { kind: LeftoverKind, location: String },
     Report(Box<ScanReport>),
-    Executed(Result<Record, String>),
-    Restored(Result<RestoreReport, String>),
-    Emptied(Result<u64, String>),
+    Executed(Res<Record>),
+    Restored(Res<RestoreReport>),
+    Emptied(Res<u64>),
+    /// No se encontró la ventana del desinstalador.
+    WindowNotFound,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -73,11 +106,20 @@ pub enum BatchStatus {
     Launcher(String),
     Scanning,
     Removing,
-    Done { count: usize, bytes: u64 },
+    /// `freed`: lo que liberó el desinstalador. `bytes`: restos guardados. `personal`: cosas
+    /// del usuario que se dejaron en su sitio.
+    Done { count: usize, bytes: u64, freed: u64, personal: usize },
     StillInstalled,
     NoUninstaller,
     Error(String),
+    Skipped,
     Cancelled,
+}
+
+impl BatchStatus {
+    pub fn running(&self) -> bool {
+        matches!(self, Self::Uninstalling | Self::Launcher(_) | Self::Scanning | Self::Removing)
+    }
 }
 
 pub enum BatchMsg {
@@ -86,9 +128,22 @@ pub enum BatchMsg {
 }
 
 pub enum QOp {
-    Restored { name: String, result: Result<RestoreReport, String> },
-    Deleted { name: String, result: Result<u64, String> },
-    AllDeleted(Result<u64, String>),
+    Restored { name: String, result: Res<RestoreReport> },
+    Deleted { name: String, result: Res<u64> },
+    AllDeleted(Res<u64>),
+}
+
+pub enum OrphanMsg {
+    Stage(ScanStage),
+    Report(Box<ScanReport>),
+    Removed(Res<Record>),
+}
+
+pub enum JunkMsg {
+    Kind(JunkKind),
+    Found(Vec<JunkGroup>),
+    Freed(u64),
+    Cleaned(CleanOutcome),
 }
 
 /// Texto legible de la carga de un `panic`.
@@ -100,6 +155,11 @@ fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
 /// Ejecuta `f`; si entra en pánico devuelve el texto del pánico.
 fn catch<R>(f: impl FnOnce() -> R) -> Result<R, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|p| panic_text(&*p))
+}
+
+/// Ejecuta algo del motor: el error y el pánico acaban en el mismo texto.
+fn attempt<R>(f: impl FnOnce() -> anyhow::Result<R>) -> Res<R> {
+    catch(f)?.map_err(|e| e.to_string())
 }
 
 /// Lanza un hilo cuyo pánico nunca deja a la interfaz esperando: `on_panic` recibe el
@@ -117,7 +177,7 @@ where
 }
 
 fn empty_report(prog: &Program) -> ScanReport {
-    ScanReport { program_id: prog.id.clone(), program_name: prog.name.clone(), items: Vec::new(), excluded: Vec::new(), still_installed: false, duration_ms: 0 }
+    ScanReport { program_id: prog.id.clone(), program_name: prog.name.clone(), ..ScanReport::default() }
 }
 
 /// Suma de bytes sin desbordar.
@@ -125,50 +185,38 @@ pub fn sum_bytes(it: impl IntoIterator<Item = u64>) -> u64 {
     it.into_iter().fold(0u64, u64::saturating_add)
 }
 
-// ---------------------------------------------------------------- arranque
+// ---------------------------------------------------------------- inventario
 
-pub fn startup(engine: Engine, tx: Tx, days: u32) {
-    let programs_sent = Arc::new(AtomicBool::new(false));
-    let store_sent = Arc::new(AtomicBool::new(false));
-    let (ps, ss, tx2) = (programs_sent.clone(), store_sent.clone(), tx.clone());
-    spawn_guarded(
-        move || {
-            let _ = catch(|| engine.purge_older_than(days));
-            tx.send(Msg::Records(catch(|| engine.records()).unwrap_or_default()));
-            let progs = catch(|| engine.programs()).unwrap_or_default();
-            programs_sent.store(true, Ordering::SeqCst);
-            tx.send(Msg::Programs(progs.clone()));
+/// Vacía lo caducado de la cuarentena y carga programas, tamaños, iconos y uso.
+pub fn load_inventory(engine: Engine, tx: Tx, generation: u64, days: u32) {
+    thread::spawn(move || {
+        let send = |m: InvMsg| tx.send(Msg::Inventory(generation, m));
+        let _ = catch(|| engine.purge_older_than(days));
+        send_records(&engine, &tx);
+        send_disk(&engine, &tx);
+        let progs = catch(|| engine.programs()).unwrap_or_default();
+        send(InvMsg::Programs(progs.clone()));
 
-            let (e2, t2, ss2) = (engine.clone(), tx.clone(), store_sent.clone());
-            let store_h = thread::spawn(move || {
-                let s = catch(|| e2.store_programs()).unwrap_or_default();
-                ss2.store(true, Ordering::SeqCst);
-                t2.send(Msg::StorePrograms(s.clone()));
-                s
-            });
-            let e3 = engine.clone();
-            let usage_h = thread::spawn(move || catch(|| (e3.usage_index(), e3.processes())).unwrap_or_default());
-            let (usage, procs) = usage_h.join().unwrap_or_default();
-
-            let mut all = progs.clone();
-            run_stats(&engine, &tx, progs, &all, &procs, &usage);
-            if let Ok(store) = store_h.join() {
-                all.extend(store.iter().cloned());
-                run_stats(&engine, &tx, store, &all, &procs, &usage);
-            }
-        },
-        move |_| {
-            if !ps.load(Ordering::SeqCst) {
-                tx2.send(Msg::Programs(Vec::new()));
-            }
-            if !ss.load(Ordering::SeqCst) {
-                tx2.send(Msg::StorePrograms(Vec::new()));
-            }
-        },
-    );
+        let (e2, tx2) = (engine.clone(), tx.clone());
+        let store_h = thread::spawn(move || {
+            let s = catch(|| e2.store_programs()).unwrap_or_default();
+            tx2.send(Msg::Inventory(generation, InvMsg::Store(s.clone())));
+            s
+        });
+        let usage = catch(|| engine.usage_index()).unwrap_or_default();
+        let procs = catch(|| engine.processes()).unwrap_or_default();
+        measure(&engine, &send, progs.clone(), &progs, &procs, &usage);
+        if let Ok(store) = store_h.join() {
+            let mut all = progs;
+            all.extend(store.iter().cloned());
+            measure(&engine, &send, store, &all, &procs, &usage);
+        }
+        send(InvMsg::Done);
+    });
 }
 
-fn run_stats(engine: &Engine, tx: &Tx, todo: Vec<Program>, all: &[Program], procs: &[ProcessInfo], usage: &UsageIndex) {
+/// Tamaño, uso e icono de cada programa, en cuatro hilos.
+fn measure(engine: &Engine, send: &(dyn Fn(InvMsg) + Sync), todo: Vec<Program>, all: &[Program], procs: &[ProcessInfo], usage: &UsageIndex) {
     let queue = Mutex::new(VecDeque::from(todo));
     thread::scope(|s| {
         for _ in 0..4 {
@@ -177,39 +225,46 @@ fn run_stats(engine: &Engine, tx: &Tx, todo: Vec<Program>, all: &[Program], proc
                     // Un mutex envenenado sigue sirviendo: la cola no queda a medias.
                     let next = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
                     let Some(p) = next else { break };
+                    if let Ok(Some(img)) = catch(|| engine.icon(&p, ICON_SIZE)) {
+                        send(InvMsg::Icon(p.id.clone(), img));
+                    }
                     // Si el motor falla con este programa, se envían datos vacíos y se sigue.
                     let st = catch(|| engine.stats(&p, all, procs, usage)).unwrap_or_default();
-                    tx.send(Msg::Stats(p.id.clone(), Box::new(st)));
-                    if let Ok(Some(img)) = catch(|| engine.icon(&p, 32)) {
-                        tx.send(Msg::Icon(p.id.clone(), img));
-                    }
+                    send(InvMsg::Stats(p.id.clone(), Box::new(st)));
                 }
             });
         }
     });
 }
 
-pub fn load_records(engine: Engine, tx: Tx) {
-    let tx2 = tx.clone();
-    spawn_guarded(move || tx.send(Msg::Records(engine.records())), move |_| tx2.send(Msg::Records(Vec::new())));
+fn send_records(engine: &Engine, tx: &Tx) {
+    tx.send(Msg::Records(catch(|| engine.records()).unwrap_or_default()));
+    tx.send(Msg::History(catch(|| engine.history()).unwrap_or_default()));
 }
 
-// ---------------------------------------------------------------- cazador y arrastrar
+fn send_disk(engine: &Engine, tx: &Tx) {
+    if let Ok(Some(d)) = catch(|| engine.disk()) {
+        tx.send(Msg::Disk(d));
+    }
+}
+
+pub fn load_records(engine: Engine, tx: Tx) {
+    thread::spawn(move || {
+        send_records(&engine, &tx);
+        send_disk(&engine, &tx);
+    });
+}
+
+// ---------------------------------------------------------------- elegir ventana y arrastrar
 
 pub fn hunt(engine: Engine, tx: Tx, programs: Vec<Program>, cancel: Arc<AtomicBool>) {
     let tx2 = tx.clone();
     spawn_guarded(
         move || {
-            let proc_ = engine.pick_window(Duration::from_secs(10), &cancel);
-            let msg = match proc_ {
+            let msg = match engine.pick_window(Duration::from_secs(10), &cancel) {
                 None => Msg::Hunted { program: None, picked: false },
                 Some(p) => {
-                    let id = p
-                        .exe
-                        .as_deref()
-                        .and_then(|exe| engine.program_for_path(&programs, exe))
-                        .and_then(|i| programs.get(i))
-                        .map(|p| p.id.clone());
+                    let id = p.exe.as_deref().and_then(|exe| engine.program_for_path(&programs, exe)).and_then(|i| programs.get(i)).map(|p| p.id.clone());
                     Msg::Hunted { program: id, picked: true }
                 }
             };
@@ -220,62 +275,39 @@ pub fn hunt(engine: Engine, tx: Tx, programs: Vec<Program>, cancel: Arc<AtomicBo
 }
 
 pub fn lookup_path(engine: Engine, tx: Tx, programs: Vec<Program>, path: String) {
-    let tx2 = tx.clone();
-    spawn_guarded(
-        move || {
-            let id = engine.program_for_path(&programs, &path).and_then(|i| programs.get(i)).map(|p| p.id.clone());
-            tx.send(Msg::Dropped(id));
-        },
-        move |_| tx2.send(Msg::Dropped(None)),
-    );
+    thread::spawn(move || {
+        let id = catch(|| engine.program_for_path(&programs, &path).and_then(|i| programs.get(i)).map(|p| p.id.clone())).unwrap_or_default();
+        tx.send(Msg::Dropped(id));
+    });
 }
 
 // ---------------------------------------------------------------- asistente
 
 pub fn wiz_prepare(engine: Engine, tx: Tx, wid: u64, prog: Program, then_force: bool) {
-    let (tx2, prog2) = (tx.clone(), prog.clone());
-    let prepared = Arc::new(AtomicBool::new(false));
-    let prepared2 = prepared.clone();
-    spawn_guarded(
-        move || {
-            let anchors = engine.prepare(&prog);
-            let blockers = engine.blocking_processes(&anchors);
-            let can_silent = engine.can_uninstall_silently(&prog);
-            let launcher = engine.launcher_of(&prog, false);
-            prepared.store(true, Ordering::SeqCst);
-            tx.send(Msg::Wiz(wid, WizMsg::Prepared { anchors: anchors.clone(), blockers, can_silent, launcher }));
-            if then_force {
-                wiz_scan_inner(&engine, &tx, wid, &prog, &anchors, ScanMode::Forced);
-            }
-        },
-        move |e| {
-            if !prepared2.load(Ordering::SeqCst) {
-                tx2.send(Msg::Wiz(wid, WizMsg::Prepared { anchors: Anchors::default(), blockers: Vec::new(), can_silent: false, launcher: None }));
-            }
-            if then_force {
-                tx2.send(Msg::Wiz(wid, WizMsg::Note(WizNote::UninstallFailed(e))));
-                tx2.send(Msg::Wiz(wid, WizMsg::Report(Box::new(empty_report(&prog2)))));
-            }
-        },
-    );
+    thread::spawn(move || {
+        let anchors = catch(|| engine.prepare(&prog)).unwrap_or_default();
+        let blockers = catch(|| engine.blocking_processes(&anchors)).unwrap_or_default();
+        let can_silent = catch(|| engine.can_uninstall_silently(&prog)).unwrap_or(false);
+        let launcher = catch(|| engine.launcher_of(&prog, false)).unwrap_or_default();
+        tx.send(Msg::Wiz(wid, WizMsg::Prepared { anchors: anchors.clone(), blockers, can_silent, launcher }));
+        if then_force {
+            wiz_scan_inner(&engine, &tx, wid, &prog, &anchors, ScanMode::Forced);
+        }
+    });
 }
 
 pub fn wiz_kill(engine: Engine, tx: Tx, wid: u64, anchors: Anchors, pids: Vec<u32>) {
-    let tx2 = tx.clone();
-    spawn_guarded(
-        move || {
-            let mut error = None;
-            for pid in pids {
-                if let Err(e) = engine.kill(pid) {
-                    error.get_or_insert(e.to_string());
-                }
+    thread::spawn(move || {
+        let mut error = None;
+        for pid in pids {
+            if let Err(e) = attempt(|| engine.kill(pid)) {
+                error.get_or_insert(e);
             }
-            thread::sleep(Duration::from_millis(300));
-            let list = engine.blocking_processes(&anchors);
-            tx.send(Msg::Wiz(wid, WizMsg::Blockers { list, error }));
-        },
-        move |e| tx2.send(Msg::Wiz(wid, WizMsg::Blockers { list: Vec::new(), error: Some(e) })),
-    );
+        }
+        thread::sleep(Duration::from_millis(300));
+        let list = catch(|| engine.blocking_processes(&anchors)).unwrap_or_default();
+        tx.send(Msg::Wiz(wid, WizMsg::Blockers { list, error }));
+    });
 }
 
 pub struct RunOpts {
@@ -283,87 +315,102 @@ pub struct RunOpts {
     pub restore_point: bool,
 }
 
-/// Fallo inesperado durante el asistente: nota + informe vacío para llegar a «Revisar».
-fn wiz_fail_to_report(tx: &Tx, wid: u64, prog: &Program, e: String) {
-    tx.send(Msg::Wiz(wid, WizMsg::Note(WizNote::UninstallFailed(e))));
-    tx.send(Msg::Wiz(wid, WizMsg::Report(Box::new(empty_report(prog)))));
-}
-
 /// Punto de restauración, desinstalador oficial y búsqueda de restos.
 pub fn wiz_run(engine: Engine, tx: Tx, wid: u64, prog: Program, anchors: Anchors, opts: RunOpts, cancel: Arc<AtomicBool>) {
-    let (tx2, prog2) = (tx.clone(), prog.clone());
-    spawn_guarded(
-        move || {
-            if opts.restore_point {
-                if let Err(e) = engine.create_restore_point(&prog) {
-                    tx.send(Msg::Wiz(wid, WizMsg::RestorePointFailed(e.to_string())));
-                }
+    thread::spawn(move || {
+        let send = |m| tx.send(Msg::Wiz(wid, m));
+        if opts.restore_point {
+            send(WizMsg::RestorePoint);
+            if let Err(e) = attempt(|| engine.create_restore_point(&prog)) {
+                send(WizMsg::RestorePointFailed(e));
             }
-            let mode = match engine.run_uninstaller(&prog, opts.silent, &cancel) {
-                Ok(UninstallOutcome::NoUninstaller) => {
-                    tx.send(Msg::Wiz(wid, WizMsg::Note(WizNote::NoUninstaller)));
-                    ScanMode::Forced
-                }
-                Ok(_) => ScanMode::AfterUninstall,
-                Err(e) => {
-                    tx.send(Msg::Wiz(wid, WizMsg::Note(WizNote::UninstallFailed(e.to_string()))));
-                    ScanMode::AfterUninstall
-                }
-            };
-            wiz_scan_inner(&engine, &tx, wid, &prog, &anchors, mode);
-        },
-        move |e| wiz_fail_to_report(&tx2, wid, &prog2, e),
-    );
+        }
+        send(WizMsg::Uninstalling);
+        let mode = match attempt(|| engine.run_uninstaller(&prog, opts.silent, &cancel)) {
+            Ok(UninstallOutcome::NoUninstaller) => {
+                send(WizMsg::Note(WizNote::NoUninstaller));
+                ScanMode::Forced
+            }
+            Ok(_) => ScanMode::AfterUninstall,
+            Err(e) => {
+                send(WizMsg::Note(WizNote::UninstallFailed(e)));
+                ScanMode::AfterUninstall
+            }
+        };
+        wiz_scan_inner(&engine, &tx, wid, &prog, &anchors, mode);
+    });
+}
+
+pub fn wiz_show_window(engine: Engine, tx: Tx, wid: u64) {
+    thread::spawn(move || {
+        if !catch(|| engine.p.sys.show_uninstaller_window()).unwrap_or(false) {
+            tx.send(Msg::Wiz(wid, WizMsg::WindowNotFound));
+        }
+    });
 }
 
 pub fn wiz_scan(engine: Engine, tx: Tx, wid: u64, prog: Program, anchors: Anchors, mode: ScanMode) {
-    let (tx2, prog2) = (tx.clone(), prog.clone());
-    spawn_guarded(move || wiz_scan_inner(&engine, &tx, wid, &prog, &anchors, mode), move |e| wiz_fail_to_report(&tx2, wid, &prog2, e));
+    thread::spawn(move || wiz_scan_inner(&engine, &tx, wid, &prog, &anchors, mode));
 }
 
 fn wiz_scan_inner(engine: &Engine, tx: &Tx, wid: u64, prog: &Program, anchors: &Anchors, mode: ScanMode) {
-    tx.send(Msg::Wiz(wid, WizMsg::Scanning));
-    let report = engine.scan(prog, anchors, mode, &|stage| tx.send(Msg::Wiz(wid, WizMsg::Stage(stage))));
-    tx.send(Msg::Wiz(wid, WizMsg::Report(Box::new(report))));
+    let send = |m| tx.send(Msg::Wiz(wid, m));
+    send(WizMsg::Scanning);
+    let progress = |ev: ScanEvent| {
+        send(match ev {
+            ScanEvent::Stage(s) => WizMsg::Stage(s),
+            ScanEvent::Found { kind, location } => WizMsg::Found { kind, location: location.to_string() },
+        });
+    };
+    let report = catch(|| engine.scan(prog, anchors, mode, &progress)).unwrap_or_else(|e| {
+        send(WizMsg::Note(WizNote::UninstallFailed(e)));
+        empty_report(prog)
+    });
+    send(WizMsg::Report(Box::new(report)));
 }
 
-pub fn wiz_execute(engine: Engine, tx: Tx, wid: u64, prog: Program, report: ScanReport, permanent: bool) {
-    let tx2 = tx.clone();
-    spawn_guarded(
-        move || {
-            let r = engine.execute(&prog, &report, &ExecuteOptions { permanent }).map_err(|e| e.to_string());
-            tx.send(Msg::Wiz(wid, WizMsg::Executed(r)));
-        },
-        move |e| tx2.send(Msg::Wiz(wid, WizMsg::Executed(Err(e)))),
-    );
+pub fn wiz_execute(engine: Engine, tx: Tx, wid: u64, prog: Program, report: ScanReport, opts: ExecuteOptions) {
+    thread::spawn(move || {
+        tx.send(Msg::Wiz(wid, WizMsg::Executed(attempt(|| engine.execute(&prog, &report, &opts)))));
+        send_disk(&engine, &tx);
+    });
 }
 
 pub fn wiz_restore(engine: Engine, tx: Tx, wid: u64, record_id: String) {
-    let tx2 = tx.clone();
-    spawn_guarded(
-        move || {
-            let r = engine.restore(&record_id).map_err(|e| e.to_string());
-            tx.send(Msg::Wiz(wid, WizMsg::Restored(r)));
-        },
-        move |e| tx2.send(Msg::Wiz(wid, WizMsg::Restored(Err(e)))),
-    );
+    thread::spawn(move || tx.send(Msg::Wiz(wid, WizMsg::Restored(attempt(|| engine.restore(&record_id))))));
 }
 
 pub fn wiz_empty(engine: Engine, tx: Tx, wid: u64, record_id: String) {
-    let tx2 = tx.clone();
-    spawn_guarded(
-        move || {
-            let r = engine.delete_record(&record_id).map_err(|e| e.to_string());
-            tx.send(Msg::Wiz(wid, WizMsg::Emptied(r)));
-        },
-        move |e| tx2.send(Msg::Wiz(wid, WizMsg::Emptied(Err(e)))),
-    );
+    thread::spawn(move || {
+        tx.send(Msg::Wiz(wid, WizMsg::Emptied(attempt(|| engine.delete_record(&record_id)))));
+        send_disk(&engine, &tx);
+    });
 }
 
-// ---------------------------------------------------------------- lote
+// ---------------------------------------------------------------- varios a la vez
 
-/// Procesa un programa del lote y anota cada fase con `set`.
-fn batch_one(engine: &Engine, prog: &Program, cancel: &AtomicBool, set: &dyn Fn(BatchStatus)) {
+/// Órdenes para la desinstalación de varios: parar todo o saltarse el actual.
+#[derive(Clone, Default)]
+pub struct BatchControl {
+    stop: Arc<AtomicBool>,
+    skip: Arc<AtomicBool>,
+}
+
+impl BatchControl {
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.skip.store(true, Ordering::SeqCst);
+    }
+    pub fn skip(&self) {
+        self.skip.store(true, Ordering::SeqCst);
+    }
+    pub fn stopping(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+}
+
+/// Procesa un programa y anota cada fase con `set`.
+fn batch_one(engine: &Engine, prog: &Program, ctl: &BatchControl, permanent: bool, set: &dyn Fn(BatchStatus)) {
     let silent = engine.can_uninstall_silently(prog);
     // Steam y compañía piden confirmación en su propia ventana: se avisa.
     set(match engine.launcher_of(prog, silent) {
@@ -371,113 +418,152 @@ fn batch_one(engine: &Engine, prog: &Program, cancel: &AtomicBool, set: &dyn Fn(
         None => BatchStatus::Uninstalling,
     });
     let anchors = engine.prepare(prog);
-    match engine.run_uninstaller(prog, silent, cancel) {
+    match engine.run_uninstaller(prog, silent, &ctl.skip) {
         Err(e) => return set(BatchStatus::Error(e.to_string())),
-        Ok(UninstallOutcome::Cancelled) => return set(BatchStatus::Cancelled),
+        Ok(UninstallOutcome::Cancelled) => return set(if ctl.stopping() { BatchStatus::Cancelled } else { BatchStatus::Skipped }),
         Ok(UninstallOutcome::NoUninstaller) => return set(BatchStatus::NoUninstaller),
         Ok(UninstallOutcome::Finished { .. }) => {}
     }
     set(BatchStatus::Scanning);
-    let mut report = engine.scan(prog, &anchors, ScanMode::AfterUninstall, &|_| {});
+    let report = engine.scan(prog, &anchors, ScanMode::AfterUninstall, &|_| {});
     if report.still_installed {
         return set(BatchStatus::StillInstalled);
     }
-    for it in &mut report.items {
-        it.selected = it.confidence == Confidence::High;
-    }
     set(BatchStatus::Removing);
-    match engine.execute(prog, &report, &ExecuteOptions { permanent: false }) {
-        Ok(rec) => set(BatchStatus::Done { count: report.selected_count(), bytes: rec.bytes }),
+    let personal = report.items.iter().filter(|i| i.personal.is_some()).count();
+    match engine.execute(prog, &report, &ExecuteOptions { permanent, forced: false }) {
+        Ok(rec) => set(BatchStatus::Done { count: rec.items.len(), bytes: rec.bytes, freed: report.uninstaller_bytes, personal }),
         Err(e) => set(BatchStatus::Error(e.to_string())),
     }
 }
 
-pub fn batch_run(engine: Engine, tx: Tx, bid: u64, progs: Vec<Program>, restore_point: bool, cancel: Arc<AtomicBool>) {
-    let tx2 = tx.clone();
-    spawn_guarded(
-        move || {
-            if restore_point {
-                if let Some(first) = progs.first() {
-                    let _ = catch(|| engine.create_restore_point(first));
-                }
+pub fn batch_run(engine: Engine, tx: Tx, bid: u64, progs: Vec<Program>, restore_point: bool, permanent: bool, ctl: BatchControl) {
+    thread::spawn(move || {
+        if let Some(first) = progs.first().filter(|_| restore_point) {
+            let _ = catch(|| engine.create_restore_point(first));
+        }
+        for (i, prog) in progs.iter().enumerate() {
+            let set = |s: BatchStatus| tx.send(Msg::Batch(bid, BatchMsg::Item(i, s)));
+            ctl.skip.store(false, Ordering::SeqCst);
+            if ctl.stopping() {
+                set(BatchStatus::Cancelled);
+                continue;
             }
-            for (i, prog) in progs.iter().enumerate() {
-                let set = |s: BatchStatus| tx.send(Msg::Batch(bid, BatchMsg::Item(i, s)));
-                if cancel.load(Ordering::SeqCst) {
-                    set(BatchStatus::Cancelled);
-                    continue;
-                }
-                // Un pánico en un programa lo marca como fallido y el lote sigue.
-                if let Err(e) = catch(|| batch_one(&engine, prog, &cancel, &set)) {
-                    set(BatchStatus::Error(e));
-                }
+            // Un pánico en un programa lo marca como fallido y se sigue con el siguiente.
+            if let Err(e) = catch(|| batch_one(&engine, prog, &ctl, permanent, &set)) {
+                set(BatchStatus::Error(e));
             }
-            tx.send(Msg::Batch(bid, BatchMsg::Finished));
-        },
-        move |_| tx2.send(Msg::Batch(bid, BatchMsg::Finished)),
-    );
+        }
+        tx.send(Msg::Batch(bid, BatchMsg::Finished));
+        send_records(&engine, &tx);
+        send_disk(&engine, &tx);
+    });
 }
 
-// ---------------------------------------------------------------- cuarentena
+// ---------------------------------------------------------------- lo guardado por si acaso
 
 pub fn q_restore(engine: Engine, tx: Tx, id: String, name: String) {
-    let (tx2, name2, e2) = (tx.clone(), name.clone(), engine.clone());
-    spawn_guarded(
-        move || {
-            let result = engine.restore(&id).map_err(|e| e.to_string());
-            tx.send(Msg::Quarantine(QOp::Restored { name, result }));
-            tx.send(Msg::Records(engine.records()));
-        },
-        move |e| {
-            tx2.send(Msg::Quarantine(QOp::Restored { name: name2, result: Err(e) }));
-            tx2.send(Msg::Records(catch(|| e2.records()).unwrap_or_default()));
-        },
-    );
+    thread::spawn(move || {
+        let result = attempt(|| engine.restore(&id));
+        tx.send(Msg::Quarantine(QOp::Restored { name, result }));
+        send_records(&engine, &tx);
+    });
 }
 
 pub fn q_delete(engine: Engine, tx: Tx, id: String, name: String) {
-    let (tx2, name2, e2) = (tx.clone(), name.clone(), engine.clone());
-    spawn_guarded(
-        move || {
-            let result = engine.delete_record(&id).map_err(|e| e.to_string());
-            tx.send(Msg::Quarantine(QOp::Deleted { name, result }));
-            tx.send(Msg::Records(engine.records()));
-        },
-        move |e| {
-            tx2.send(Msg::Quarantine(QOp::Deleted { name: name2, result: Err(e) }));
-            tx2.send(Msg::Records(catch(|| e2.records()).unwrap_or_default()));
-        },
-    );
+    thread::spawn(move || {
+        let result = attempt(|| engine.delete_record(&id));
+        tx.send(Msg::Quarantine(QOp::Deleted { name, result }));
+        send_records(&engine, &tx);
+        send_disk(&engine, &tx);
+    });
 }
 
 pub fn q_delete_all(engine: Engine, tx: Tx, ids: Vec<String>) {
-    let (tx2, e2) = (tx.clone(), engine.clone());
-    spawn_guarded(
-        move || {
-            let mut total = 0u64;
-            let mut err = None;
-            for id in ids {
-                match catch(|| engine.delete_record(&id)) {
-                    Ok(Ok(b)) => total = total.saturating_add(b),
-                    Ok(Err(e)) => {
-                        err.get_or_insert(e.to_string());
-                    }
-                    Err(e) => {
-                        err.get_or_insert(e);
-                    }
+    thread::spawn(move || {
+        let mut total = 0u64;
+        let mut err = None;
+        for id in ids {
+            match attempt(|| engine.delete_record(&id)) {
+                Ok(b) => total = total.saturating_add(b),
+                Err(e) => {
+                    err.get_or_insert(e);
                 }
             }
-            tx.send(Msg::Quarantine(QOp::AllDeleted(match err {
-                Some(e) => Err(e),
-                None => Ok(total),
-            })));
-            tx.send(Msg::Records(engine.records()));
-        },
-        move |e| {
-            tx2.send(Msg::Quarantine(QOp::AllDeleted(Err(e))));
-            tx2.send(Msg::Records(catch(|| e2.records()).unwrap_or_default()));
-        },
-    );
+        }
+        tx.send(Msg::Quarantine(QOp::AllDeleted(err.map_or(Ok(total), Err))));
+        send_records(&engine, &tx);
+        send_disk(&engine, &tx);
+    });
+}
+
+// ---------------------------------------------------------------- limpieza, arranque y avisos
+
+/// Repaso en segundo plano al abrir: arranque, temporales y sobras, uno detrás de otro.
+pub fn survey(engine: Engine, tx: Tx, id: u64, programs: Vec<Program>) {
+    thread::spawn(move || {
+        tx.send(Msg::Startup(catch(|| engine.startup_entries(&programs)).unwrap_or_default()));
+        junk_inner(&engine, &tx, id);
+        orphans_inner(&engine, &tx, id);
+    });
+}
+
+fn junk_inner(engine: &Engine, tx: &Tx, id: u64) {
+    let groups = catch(|| engine.junk(&|k| tx.send(Msg::Junk(id, JunkMsg::Kind(k))))).unwrap_or_default();
+    tx.send(Msg::Junk(id, JunkMsg::Found(groups)));
+}
+
+fn orphans_inner(engine: &Engine, tx: &Tx, id: u64) {
+    let progress = |ev: ScanEvent| {
+        if let ScanEvent::Stage(s) = ev {
+            tx.send(Msg::Orphans(id, OrphanMsg::Stage(s)));
+        }
+    };
+    let report = catch(|| engine.orphans(&progress)).unwrap_or_default();
+    tx.send(Msg::Orphans(id, OrphanMsg::Report(Box::new(report))));
+}
+
+/// Vuelve a buscar temporales y sobras.
+pub fn scan_cleanup(engine: Engine, tx: Tx, id: u64) {
+    thread::spawn(move || {
+        junk_inner(&engine, &tx, id);
+        orphans_inner(&engine, &tx, id);
+    });
+}
+
+pub fn clean_junk(engine: Engine, tx: Tx, id: u64, groups: Vec<JunkGroup>, cancel: Arc<AtomicBool>) {
+    thread::spawn(move || {
+        let progress = |b| tx.send(Msg::Junk(id, JunkMsg::Freed(b)));
+        let out = catch(|| engine.clean_junk(&groups, &cancel, &progress)).unwrap_or_default();
+        tx.send(Msg::Junk(id, JunkMsg::Cleaned(out)));
+        send_records(&engine, &tx);
+        send_disk(&engine, &tx);
+        junk_inner(&engine, &tx, id);
+    });
+}
+
+pub fn remove_orphans(engine: Engine, tx: Tx, id: u64, name: String, report: ScanReport, permanent: bool) {
+    thread::spawn(move || {
+        let r = attempt(|| engine.execute_orphans(&name, &report, &ExecuteOptions { permanent, forced: false }));
+        tx.send(Msg::Orphans(id, OrphanMsg::Removed(r)));
+        send_records(&engine, &tx);
+        orphans_inner(&engine, &tx, id);
+    });
+}
+
+pub fn load_startup(engine: Engine, tx: Tx, programs: Vec<Program>) {
+    thread::spawn(move || tx.send(Msg::Startup(catch(|| engine.startup_entries(&programs)).unwrap_or_default())));
+}
+
+pub fn set_startup(engine: Engine, tx: Tx, entry: StartupEntry, enabled: bool) {
+    thread::spawn(move || {
+        let result = attempt(|| engine.set_startup_enabled(&entry, enabled));
+        tx.send(Msg::StartupChanged { id: entry.id, enabled, result });
+    });
+}
+
+pub fn check_update(engine: Engine, tx: Tx, asked: bool) {
+    thread::spawn(move || tx.send(Msg::Update { asked, result: attempt(|| engine.check_update()) }));
 }
 
 #[cfg(test)]
@@ -491,6 +577,7 @@ mod tests {
         assert_eq!(catch(|| -> u8 { panic!("boom") }).unwrap_err(), "error interno: boom");
         let s = String::from("fmt");
         assert!(catch(move || -> u8 { panic!("{s}") }).unwrap_err().contains("fmt"));
+        assert_eq!(attempt(|| anyhow::bail!("no se pudo")) as Res<()>, Err("no se pudo".into()));
     }
 
     #[test]
@@ -510,9 +597,33 @@ mod tests {
         assert_eq!(sum_bytes([1, 2, 3]), 6);
     }
 
+    /// Varios programas de la demo: saltar uno no para los demás, y parar sí.
     #[test]
-    fn empty_report_is_empty() {
-        let p = Engine::demo().programs().remove(0);
-        assert!(empty_report(&p).items.is_empty());
+    fn lote_salta_y_para() {
+        let engine = Engine::demo();
+        let progs: Vec<Program> = ["7-Zip", "VLC", "WinRAR"].iter().map(|n| engine.programs().into_iter().find(|p| p.name.contains(n)).unwrap()).collect();
+        let (tx, rx) = channel();
+        let ctl = BatchControl::default();
+        batch_run(engine, Tx::new(tx, egui::Context::default()), 1, progs, false, false, ctl.clone());
+        let mut last = vec![BatchStatus::Pending; 3];
+        loop {
+            match rx.recv_timeout(Duration::from_secs(60)).expect("el lote no termina") {
+                Msg::Batch(1, BatchMsg::Item(i, s)) => {
+                    if s == BatchStatus::Uninstalling {
+                        match i {
+                            0 => ctl.skip(),
+                            2 => ctl.stop(),
+                            _ => {}
+                        }
+                    }
+                    last[i] = s;
+                }
+                Msg::Batch(1, BatchMsg::Finished) => break,
+                _ => {}
+            }
+        }
+        assert_eq!(last[0], BatchStatus::Skipped);
+        assert!(matches!(last[1], BatchStatus::Done { freed, .. } if freed > 0), "{:?}", last[1]);
+        assert_eq!(last[2], BatchStatus::Cancelled);
     }
 }

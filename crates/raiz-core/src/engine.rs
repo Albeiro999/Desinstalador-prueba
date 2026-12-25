@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use chrono::Utc;
 
 use crate::cleanup::{self, CleanOutcome, JunkGroup, JunkKind};
@@ -29,6 +29,20 @@ pub struct ExecuteOptions {
 
 /// Cuánto vale lo calculado sobre el equipo (carpetas de programas, arranque automático).
 const CACHE_TTL: Duration = Duration::from_secs(30);
+/// Lo que se espera a que otra copia de Raíz termine lo que está haciendo.
+const LOCK_WAIT: Duration = Duration::from_secs(10);
+
+/// Otra copia de Raíz está cambiando cosas.
+#[derive(Clone, Copy, Debug)]
+pub struct Busy;
+
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Raíz ya está trabajando en otra ventana. Espera a que termine.")
+    }
+}
+
+impl std::error::Error for Busy {}
 
 /// Cálculos caros que comparten todas las llamadas a [`Engine::stats`].
 #[derive(Default)]
@@ -84,7 +98,28 @@ impl Engine {
 
     /// Motor sobre el equipo real (solo Windows).
     pub fn native() -> Result<Self> {
-        Ok(Self::new(crate::sys::native_platform()?))
+        let e = Self::new(crate::sys::native_platform()?);
+        // Le devuelve los permisos a la carpeta de Raíz: el Explorador los abre si alguien
+        // entra en ella con «Continuar».
+        if e.p.sys.is_elevated() {
+            let _ = quarantine::secure_store(&e.p);
+        }
+        Ok(e)
+    }
+
+    /// Una sola Raíz cambia cosas a la vez, sea la ventana o `raiz-cli`.
+    fn lock(&self) -> Result<Box<dyn Send>> {
+        let dir = quarantine::store_dir(&self.p).ok_or_else(|| anyhow!("no hay carpeta de Raíz"))?;
+        quarantine::secure_store(&self.p)?;
+        let path = winpath::join(&dir, "raiz.lock");
+        let deadline = Instant::now() + LOCK_WAIT;
+        loop {
+            match self.p.fs.lock(&path) {
+                Ok(l) => return Ok(l),
+                Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(150)),
+                Err(_) => return Err(Busy.into()),
+            }
+        }
     }
 
     /// Motor con datos de demostración: nada toca el equipo.
@@ -217,7 +252,12 @@ impl Engine {
     }
 
     /// Ejecuta el desinstalador oficial y espera a que acabe del todo.
-    pub fn run_uninstaller(&self, prog: &Program, silent: bool, cancel: &AtomicBool) -> Result<UninstallOutcome> {
+    ///
+    /// Los programas instalados solo para un usuario se desinstalan con sus permisos, no con los
+    /// de administrador: su orden la pudo cambiar cualquier programa. Si aun así los pide, se
+    /// le dan cuando el archivo está donde solo escriben los administradores o cuando `admin`
+    /// dice que el usuario ya ha aceptado.
+    pub fn run_uninstaller(&self, prog: &Program, silent: bool, admin: bool, cancel: &AtomicBool) -> Result<UninstallOutcome> {
         if let Some(store) = &prog.store {
             self.p.sys.remove_store_app(&store.full_name)?;
             self.invalidate();
@@ -233,14 +273,19 @@ impl Engine {
             // Steam y compañía: se le pide al lanzador y se espera a que el juego desaparezca.
             Some(url) => self.p.sys.open_url(url).and_then(|()| wait::wait_for_launcher(cancel, &gone)).map(|_| None),
             None => {
-                let ctx = wait::WaitCtx { cancel, gone: &gone, own_dirs: &dirs };
-                self.p.sys.run_and_wait(&cmd.exe, &cmd.command_line, &ctx)
+                let per_user = prog.registry_key.as_ref().is_some_and(|k| k.hive == Hive::CurrentUser);
+                let run = |as_user: bool| self.p.sys.run_and_wait(&cmd.exe, &cmd.command_line, &wait::WaitCtx { cancel, gone: &gone, own_dirs: &dirs, as_user });
+                match run(per_user && !admin) {
+                    Err(e) if wait::needs_admin(&e) && per_user && !admin && self.p.sys.is_elevated() && quarantine::admin_only(&self.p, &cmd.exe) => run(false),
+                    r => r,
+                }
             }
         };
         self.invalidate();
         match result {
             Ok(code) => Ok(UninstallOutcome::Finished { exit_code: code }),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Ok(UninstallOutcome::Cancelled),
+            Err(e) if wait::needs_admin(&e) => Ok(UninstallOutcome::NeedsAdmin { exe: cmd.exe }),
             Err(e) => Err(e.into()),
         }
     }
@@ -276,8 +321,9 @@ impl Engine {
 
     fn remove(&self, kind: EventKind, name: &str, version: Option<String>, report: &ScanReport, others: &[Program], permanent: bool) -> Result<Record> {
         let selected: Vec<Leftover> = report.items.iter().filter(|i| i.selected).cloned().collect();
+        let _lock = self.lock()?;
         let record = if selected.is_empty() {
-            Record { id: String::new(), program_name: name.to_string(), created: Utc::now(), permanent, items: Vec::new(), bytes: 0, restored: false, personal: false }
+            Record { program_name: name.to_string(), created: Utc::now(), permanent, ..Default::default() }
         } else {
             quarantine::execute(&self.p, name, &selected, others, permanent)?
         };
@@ -328,7 +374,8 @@ impl Engine {
     }
 
     /// Borra los temporales marcados (para siempre) y lo apunta en el historial.
-    pub fn clean_junk(&self, groups: &[JunkGroup], cancel: &AtomicBool, progress: &dyn Fn(u64)) -> CleanOutcome {
+    pub fn clean_junk(&self, groups: &[JunkGroup], cancel: &AtomicBool, progress: &dyn Fn(u64)) -> Result<CleanOutcome> {
+        let _lock = self.lock()?;
         let out = cleanup::clean(&self.p, groups, cancel, progress);
         if out.removed > 0 {
             let when = Utc::now();
@@ -345,7 +392,7 @@ impl Engine {
                 fate: Fate::Freed,
             });
         }
-        out
+        Ok(out)
     }
 
     // ------------------------------------------------------------ Arranque, historial y avisos
@@ -382,6 +429,7 @@ impl Engine {
     }
 
     pub fn restore(&self, record_id: &str) -> Result<RestoreReport> {
+        let _lock = self.lock()?;
         let r = quarantine::restore(&self.p, record_id)?;
         self.invalidate();
         self.p.sys.notify_changes();
@@ -390,12 +438,20 @@ impl Engine {
 
     /// Vacía una entrada de la cuarentena. Devuelve los bytes liberados.
     pub fn delete_record(&self, record_id: &str) -> Result<u64> {
+        let _lock = self.lock()?;
         quarantine::delete(&self.p, record_id)
     }
 
-    /// Vacía lo que lleve más de `days` días. Devuelve los bytes liberados.
+    /// Vacía ahora lo que lleve más de `days` días. Devuelve los bytes liberados.
     pub fn purge_older_than(&self, days: u32) -> Result<u64> {
+        let _lock = self.lock()?;
         quarantine::purge_older_than(&self.p, days)
+    }
+
+    /// Avisa de lo caducado y vacía lo que ya se avisó hace un día. Para llamarlo al abrir.
+    pub fn expire(&self, days: u32) -> Result<u64> {
+        let _lock = self.lock()?;
+        quarantine::expire(&self.p, days, Utc::now())
     }
 
     pub fn quarantine_bytes(&self) -> u64 {

@@ -202,6 +202,8 @@ pub trait FileSystem: Send + Sync {
     /// Lee como mucho `max_bytes` del principio del archivo.
     fn read_file(&self, path: &str, max_bytes: usize) -> Option<Vec<u8>>;
     fn create_dir_all(&self, path: &str) -> io::Result<()>;
+    /// Crea una carpeta nueva. Falla si ya existe (así dos copias de Raíz nunca comparten una).
+    fn create_dir(&self, path: &str) -> io::Result<()>;
     fn write_file(&self, path: &str, data: &[u8]) -> io::Result<()>;
     /// Mueve un archivo o carpeta dentro de la misma unidad. La carpeta de destino debe existir.
     fn rename(&self, from: &str, to: &str) -> io::Result<()>;
@@ -225,9 +227,55 @@ pub trait FileSystem: Send + Sync {
     }
 
     /// `true` solo si el sistema responde que la ruta NO existe. Un permiso denegado, una
-    /// unidad desconectada o un error de red dan `false`: no se sabe.
+    /// unidad desconectada, un error de red o un enlace a algo que no está dan `false`: no se
+    /// sabe.
     fn missing(&self, path: &str) -> bool {
         !self.exists(path)
+    }
+
+    /// Escribe el archivo entero o nada: si se va la luz queda el de antes o el nuevo, nunca
+    /// uno a medias.
+    fn write_atomic(&self, path: &str, data: &[u8]) -> io::Result<()> {
+        self.write_file(path, data)
+    }
+
+    /// Crea (o recupera) una carpeta en la que solo pueden leer y escribir los administradores.
+    /// Si ya existía y la puso otro, la aparta y crea una nueva.
+    fn create_private_dir(&self, path: &str) -> io::Result<()> {
+        self.create_dir_all(path)
+    }
+
+    /// ¿La puso un administrador o Windows? Lo que haya dejado un usuario sin permisos en la
+    /// carpeta de Raíz no se cree.
+    fn is_trusted(&self, _path: &str) -> bool {
+        true
+    }
+
+    /// Abre un archivo solo para Raíz mientras viva lo que devuelve. Falla si otra copia de
+    /// Raíz lo tiene abierto.
+    fn lock(&self, _path: &str) -> io::Result<Box<dyn Send>> {
+        Ok(Box::new(()))
+    }
+
+    /// Lo más reciente que le ha pasado al elemento o a algo de dentro: creado, modificado o
+    /// movido. Copiar o descomprimir conserva la fecha de modificación, así que esa sola no
+    /// dice si algo es viejo. `None` si algo no se pudo leer: no se sabe.
+    fn last_touched(&self, path: &str) -> Option<SystemTime> {
+        let root = self.stat(path)?;
+        let mut newest = root.created.max(root.modified);
+        let mut stack = if root.is_dir && !root.is_link { vec![(root.path, 0usize)] } else { Vec::new() };
+        while let Some((dir, depth)) = stack.pop() {
+            if depth > 64 {
+                return None;
+            }
+            for e in self.list_dir(&dir) {
+                newest = newest.max(e.created).max(e.modified);
+                if e.is_dir && !e.is_link {
+                    stack.push((e.path, depth + 1));
+                }
+            }
+        }
+        newest
     }
 
     /// Tamaño total de una carpeta (o de un archivo). No sigue enlaces.
@@ -328,6 +376,28 @@ pub trait System: Send + Sync {
     /// Trae al frente la ventana del desinstalador que Raíz está esperando. `false` si no hay.
     fn show_uninstaller_window(&self) -> bool {
         false
+    }
+    /// ¿Algún programa tiene abierto alguno de estos archivos? `None` si no se pudo mirar.
+    fn files_in_use(&self, _files: &[String]) -> Option<bool> {
+        Some(false)
+    }
+    /// Texto guardado con la página de códigos de este Windows (accesos directos antiguos).
+    /// `None` si no se puede leer con seguridad.
+    fn decode_ansi(&self, bytes: &[u8]) -> Option<String> {
+        bytes.is_ascii().then(|| bytes.iter().map(|&b| b as char).collect())
+    }
+    /// A dónde lleva hoy un acceso directo, buscándolo como lo hace el Explorador (aunque el
+    /// programa se haya movido de carpeta). `None` si Windows tampoco lo encuentra.
+    fn resolve_shortcut(&self, _path: &str) -> Option<String> {
+        None
+    }
+    /// Nombre de este equipo, como lo guardan los accesos directos.
+    fn computer_name(&self) -> Option<String> {
+        None
+    }
+    /// Identificador (SID) del usuario del escritorio: el dueño de lo que Raíz enseña.
+    fn user_sid(&self) -> Option<String> {
+        None
     }
 }
 

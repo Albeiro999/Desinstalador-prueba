@@ -8,11 +8,10 @@ use std::io::{self, Read};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
-use std::path::PathBuf;
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, FALSE, GetLastError, HANDLE, HWND, INVALID_HANDLE_VALUE, POINT, WAIT_OBJECT_0,
@@ -24,8 +23,8 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
 use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, GetLongPathNameW, GetShortPathNameW, MOVEFILE_DELAY_UNTIL_REBOOT,
-    MoveFileExW,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FindClose, FindFirstFileW, GetLongPathNameW, GetShortPathNameW,
+    MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW, WIN32_FIND_DATAW,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
@@ -63,7 +62,8 @@ use winreg::RegKey;
 use winreg::RegValue as RawRegValue;
 use winreg::enums::*;
 
-use crate::model::{Hive, IconImage, ProcessInfo, StoreApp};
+use super::{guard, session, shell};
+use crate::model::{DiskSpace, FileInfo, Hive, IconImage, ProcessInfo, RecycleBin, StoreApp};
 use crate::platform::{FileSystem, FsEntry, KnownDirs, Platform, RegValue, Registry, System};
 use crate::wait::{self, Running, UninstallWait, WaitCtx, WaitKind};
 use crate::winpath;
@@ -72,27 +72,27 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 // ---------------------------------------------------------------- Utilidades
 
-fn to_wide(s: impl AsRef<OsStr>) -> Vec<u16> {
+pub(super) fn to_wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain(std::iter::once(0)).collect()
 }
 
-fn from_wide(buf: &[u16]) -> String {
+pub(super) fn from_wide(buf: &[u16]) -> String {
     let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
     OsString::from_wide(&buf[..end]).to_string_lossy().into_owned()
 }
 
-fn last_error() -> io::Error {
+pub(super) fn last_error() -> io::Error {
     // SAFETY: GetLastError no tiene precondiciones.
     let code = unsafe { GetLastError() };
     io::Error::from_raw_os_error(code as i32)
 }
 
 /// Handle del núcleo que se cierra al salir de ámbito.
-struct Handle(HANDLE);
+pub(super) struct Handle(pub(super) HANDLE);
 
 impl Handle {
     /// `None` si el handle es nulo o inválido.
-    fn new(h: HANDLE) -> Option<Self> {
+    pub(super) fn new(h: HANDLE) -> Option<Self> {
         if h.is_null() || h == INVALID_HANDLE_VALUE { None } else { Some(Self(h)) }
     }
 }
@@ -125,19 +125,20 @@ impl Drop for ScGuard {
 #[derive(Debug, Default)]
 pub struct WinRegistry;
 
-fn root_key(hive: Hive) -> RegKey {
-    match hive {
-        Hive::LocalMachine => RegKey::predef(HKEY_LOCAL_MACHINE),
-        Hive::CurrentUser => RegKey::predef(HKEY_CURRENT_USER),
+/// Rama y ruta de verdad. `HKCU` es siempre la de quien mira la pantalla, aunque los permisos
+/// de administrador los haya dado otra cuenta.
+fn locate(hive: Hive, path: &str) -> (RegKey, String) {
+    let path = path.trim_matches('\\');
+    match (hive, session::foreign()) {
+        (Hive::LocalMachine, _) => (RegKey::predef(HKEY_LOCAL_MACHINE), path.to_string()),
+        (Hive::CurrentUser, None) => (RegKey::predef(HKEY_CURRENT_USER), path.to_string()),
+        (Hive::CurrentUser, Some(s)) => (RegKey::predef(HKEY_USERS), format!(r"{}\{path}", s.sid).trim_end_matches('\\').to_string()),
     }
 }
 
-fn clean_reg_path(path: &str) -> &str {
-    path.trim_matches('\\')
-}
-
 fn open_key(hive: Hive, path: &str, access: u32) -> io::Result<RegKey> {
-    root_key(hive).open_subkey_with_flags(clean_reg_path(path), access | KEY_WOW64_64KEY)
+    let (root, path) = locate(hive, path);
+    root.open_subkey_with_flags(path, access | KEY_WOW64_64KEY)
 }
 
 fn reg_type_from_u32(kind: u32) -> io::Result<winreg::enums::RegType> {
@@ -192,15 +193,14 @@ impl Registry for WinRegistry {
     }
 
     fn create_key(&self, hive: Hive, path: &str) -> io::Result<()> {
-        root_key(hive)
-            .create_subkey_with_flags(clean_reg_path(path), KEY_CREATE_SUB_KEY | KEY_WOW64_64KEY)
-            .map(|_| ())
+        let (root, path) = locate(hive, path);
+        root.create_subkey_with_flags(path, KEY_CREATE_SUB_KEY | KEY_WOW64_64KEY).map(|_| ())
     }
 
     fn set_value(&self, hive: Hive, path: &str, value: &RegValue) -> io::Result<()> {
         let vtype = reg_type_from_u32(value.kind)?;
-        let (key, _) = root_key(hive)
-            .create_subkey_with_flags(clean_reg_path(path), KEY_SET_VALUE | KEY_WOW64_64KEY)?;
+        let (root, path) = locate(hive, path);
+        let (key, _) = root.create_subkey_with_flags(path, KEY_SET_VALUE | KEY_WOW64_64KEY)?;
         let raw = RawRegValue { bytes: std::borrow::Cow::Borrowed(&value.data), vtype };
         key.set_raw_value(&value.name, &raw)
     }
@@ -210,7 +210,7 @@ impl Registry for WinRegistry {
     }
 
     fn delete_key_tree(&self, hive: Hive, path: &str) -> io::Result<()> {
-        let path = clean_reg_path(path);
+        let path = path.trim_matches('\\');
         let (parent, leaf) = match path.rfind('\\') {
             Some(i) => (&path[..i], &path[i + 1..]),
             None => ("", path),
@@ -243,19 +243,6 @@ impl Registry for WinRegistry {
 #[derive(Debug, Default)]
 pub struct WinFs;
 
-/// Ruta de texto a `PathBuf`, con el prefijo `\\?\` si es muy larga.
-fn to_path(p: &str) -> PathBuf {
-    if p.len() >= 248 && !p.starts_with(r"\\?\") {
-        if let Some(rest) = p.strip_prefix(r"\\") {
-            return PathBuf::from(format!(r"\\?\UNC\{rest}"));
-        }
-        if p.as_bytes().get(1) == Some(&b':') {
-            return PathBuf::from(format!(r"\\?\{p}"));
-        }
-    }
-    PathBuf::from(p)
-}
-
 fn trim_trailing_sep(p: &str) -> &str {
     if p.len() <= 3 { p } else { p.trim_end_matches('\\') }
 }
@@ -280,7 +267,7 @@ fn join_win(dir: &str, name: &str) -> String {
 impl FileSystem for WinFs {
     fn stat(&self, path: &str) -> Option<FsEntry> {
         let path = trim_trailing_sep(path);
-        let md = std::fs::symlink_metadata(to_path(path)).ok()?;
+        let md = std::fs::symlink_metadata(guard::exact(path)).ok()?;
         let (parent, input_name) = match path.rfind('\\') {
             Some(i) => (&path[..=i], &path[i + 1..]),
             None => ("", path),
@@ -297,7 +284,7 @@ impl FileSystem for WinFs {
 
     fn list_dir(&self, path: &str) -> Vec<FsEntry> {
         let dir = trim_trailing_sep(path);
-        let Ok(rd) = std::fs::read_dir(to_path(dir)) else { return Vec::new() };
+        let Ok(rd) = std::fs::read_dir(guard::exact(dir)) else { return Vec::new() };
         rd.filter_map(Result::ok)
             .filter_map(|e| {
                 let name = e.file_name().to_string_lossy().into_owned();
@@ -309,47 +296,81 @@ impl FileSystem for WinFs {
     }
 
     fn read_file(&self, path: &str, max_bytes: usize) -> Option<Vec<u8>> {
-        let f = std::fs::File::open(to_path(path)).ok()?;
+        let f = std::fs::File::open(guard::exact(path)).ok()?;
         let mut buf = Vec::new();
         f.take(max_bytes as u64).read_to_end(&mut buf).ok()?;
         Some(buf)
     }
 
+    // Todo lo que cambia algo pasa por `guard`: ver allí por qué.
+
     fn create_dir_all(&self, path: &str) -> io::Result<()> {
-        std::fs::create_dir_all(to_path(path))
+        guard::create_dir_all(path)
+    }
+
+    fn create_dir(&self, path: &str) -> io::Result<()> {
+        guard::create_dir(path)
     }
 
     fn write_file(&self, path: &str, data: &[u8]) -> io::Result<()> {
-        std::fs::write(to_path(path), data)
+        guard::write_file(path, data)
+    }
+
+    fn write_atomic(&self, path: &str, data: &[u8]) -> io::Result<()> {
+        guard::write_atomic(path, data)
     }
 
     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
-        std::fs::rename(to_path(from), to_path(to))
+        guard::rename(from, to)
     }
 
     fn copy_file(&self, from: &str, to: &str) -> io::Result<()> {
-        std::fs::copy(to_path(from), to_path(to)).map(|_| ())
+        guard::copy_file(from, to)
     }
 
     fn remove_file(&self, path: &str) -> io::Result<()> {
-        std::fs::remove_file(to_path(path))
+        guard::remove_file(path)
     }
 
     fn remove_dir(&self, path: &str) -> io::Result<()> {
-        std::fs::remove_dir(to_path(path))
+        guard::remove_dir(path)
     }
 
     fn remove_dir_all(&self, path: &str) -> io::Result<()> {
-        std::fs::remove_dir_all(to_path(path))
+        guard::remove_dir_all(path)
+    }
+
+    fn create_private_dir(&self, path: &str) -> io::Result<()> {
+        guard::create_private_dir(path)
+    }
+
+    fn is_trusted(&self, path: &str) -> bool {
+        guard::owned_by_admin(path)
+    }
+
+    fn lock(&self, path: &str) -> io::Result<Box<dyn Send>> {
+        guard::lock(path)
+    }
+
+    fn exists(&self, path: &str) -> bool {
+        std::fs::symlink_metadata(guard::exact(trim_trailing_sep(path))).is_ok()
+    }
+
+    fn missing(&self, path: &str) -> bool {
+        guard::missing(trim_trailing_sep(path))
+    }
+
+    fn last_touched(&self, path: &str) -> Option<SystemTime> {
+        guard::last_touched(trim_trailing_sep(path))
     }
 
     fn delete_on_reboot(&self, path: &str) -> io::Result<()> {
-        let wide = to_wide(to_path(path));
+        let wide = to_wide(guard::exact(path));
         move_file_delay(&wide)
     }
 
     fn long_path(&self, path: &str) -> Option<String> {
-        let w = to_wide(to_path(path));
+        let w = to_wide(guard::exact(path));
         let mut buf = vec![0u16; 32768];
         // SAFETY: `w` termina en NUL; `buf` tiene la capacidad indicada.
         let n = unsafe { GetLongPathNameW(w.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
@@ -362,7 +383,7 @@ impl FileSystem for WinFs {
 
     fn dir_size(&self, path: &str) -> u64 {
         let root = trim_trailing_sep(path);
-        let Ok(md) = std::fs::symlink_metadata(to_path(root)) else { return 0 };
+        let Ok(md) = std::fs::symlink_metadata(guard::exact(root)) else { return 0 };
         if md.file_attributes() & FILE_ATTRIBUTE_DIRECTORY == 0 {
             return md.len();
         }
@@ -370,7 +391,7 @@ impl FileSystem for WinFs {
             return 0;
         }
         let mut total = 0u64;
-        let mut stack = vec![to_path(root)];
+        let mut stack = vec![guard::exact(root)];
         while let Some(dir) = stack.pop() {
             let Ok(rd) = std::fs::read_dir(&dir) else { continue };
             for e in rd.filter_map(Result::ok) {
@@ -390,16 +411,19 @@ impl FileSystem for WinFs {
     }
 }
 
-/// Nombre real (mayúsculas del disco) del último componente, leyendo su carpeta.
+/// Nombre real (mayúsculas del disco) del último componente.
 fn real_name(path: &str) -> Option<String> {
-    let p = to_path(path);
-    let parent = p.parent()?;
-    let wanted = p.file_name()?.to_string_lossy().to_lowercase();
-    std::fs::read_dir(parent)
-        .ok()?
-        .filter_map(Result::ok)
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .find(|n| n.to_lowercase() == wanted)
+    let w = to_wide(guard::exact(path));
+    let mut data = WIN32_FIND_DATAW::default();
+    // SAFETY: `w` termina en NUL; `data` es la estructura de salida; el buscador se cierra.
+    unsafe {
+        let h = FindFirstFileW(w.as_ptr(), &mut data);
+        if h == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        FindClose(h);
+    }
+    Some(from_wide(&data.cFileName)).filter(|n| !n.is_empty())
 }
 
 fn move_file_delay(wide: &[u16]) -> io::Result<()> {
@@ -413,7 +437,7 @@ fn move_file_delay(wide: &[u16]) -> io::Result<()> {
 #[derive(Debug, Default)]
 pub struct WinSystem;
 
-fn open_process(access: u32, pid: u32) -> Option<Handle> {
+pub(super) fn open_process(access: u32, pid: u32) -> Option<Handle> {
     // SAFETY: OpenProcess no recibe punteros; el handle se envuelve en un guard.
     Handle::new(unsafe { OpenProcess(access, FALSE, pid) })
 }
@@ -569,6 +593,12 @@ fn exit_code(h: &Handle) -> io::Result<u32> {
     if unsafe { GetExitCodeProcess(h.0, &mut code) } == 0 { Err(last_error()) } else { Ok(code) }
 }
 
+/// Programa de Windows con su ruta completa: por el nombre solo, Windows miraría antes en la
+/// carpeta de Raíz (Descargas, quizá), y lo que hubiera allí tendría permisos de administrador.
+pub(super) fn system_exe(rest: &str) -> String {
+    format!(r"{}\{rest}", known_dirs().system32)
+}
+
 fn run_hidden(program: &str, args: &[&str]) -> io::Result<std::process::Output> {
     Command::new(program).args(args).creation_flags(CREATE_NO_WINDOW).output()
 }
@@ -584,12 +614,14 @@ fn check_output(out: std::process::Output, what: &str) -> io::Result<()> {
     Err(io::Error::other(format!("{what} falló ({}): {msg}", out.status)))
 }
 
-fn powershell(script: &str) -> io::Result<std::process::Output> {
-    run_hidden("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", script])
-}
-
-fn ps_quote(s: &str) -> String {
-    s.replace('\'', "''")
+/// Ejecuta un guion fijo. Lo que venga de fuera va en `arg`, que el guion lee de
+/// `$env:RAIZ_ARG`: nunca se mezcla con las órdenes, lleve las comillas que lleve.
+fn powershell(script: &str, arg: &str) -> io::Result<std::process::Output> {
+    Command::new(system_exe(r"WindowsPowerShell\v1.0\powershell.exe"))
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .env("RAIZ_ARG", arg)
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
 }
 
 // -- Servicios
@@ -894,8 +926,8 @@ fn parse_store_apps(packages: &serde_json::Value, start_apps: &serde_json::Value
         .collect()
 }
 
-fn ps_json(script: &str) -> Option<serde_json::Value> {
-    let out = powershell(&format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8; {script}")).ok()?;
+fn ps_json(script: &str, arg: &str) -> Option<serde_json::Value> {
+    let out = powershell(&format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8; {script}"), arg).ok()?;
     if !out.status.success() {
         return None;
     }
@@ -931,7 +963,15 @@ impl System for WinSystem {
     fn run_and_wait(&self, exe: &str, command_line: &str, ctx: &WaitCtx) -> io::Result<Option<i32>> {
         // SAFETY: crea un job sin nombre ni atributos de seguridad.
         let job = Handle::new(unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) });
-        let (process, thread) = create_suspended(exe, command_line)?;
+        let (process, thread) = match session::session().filter(|_| ctx.as_user && self.is_elevated()) {
+            Some(s) => s.spawn_suspended(exe, command_line).map_err(|e| match e.raw_os_error() {
+                // Windows no sabe lanzarlo sin permisos (el servicio «Inicio de sesión
+                // secundario» está desactivado): como si los pidiera el programa.
+                Some(1058 | 1062 | 1314) => io::Error::from_raw_os_error(wait::ELEVATION_REQUIRED),
+                _ => e,
+            })?,
+            None => create_suspended(exe, command_line)?,
+        };
         // Si el proceso ya está en otro job que no lo permite, se espera solo al principal.
         let in_job = job.as_ref().map(|j| assign_to_job(j, &process)).unwrap_or(false);
         resume_thread(&thread)?;
@@ -950,6 +990,8 @@ impl System for WinSystem {
         ];
         own.extend(winpath::parent(exe).filter(|d| !winpath::is_root(d) && !general.iter().any(|g| winpath::eq(d, g))));
         let mut buf = vec![0u16; 32_768];
+        let _waiting = Waiting;
+        Waiting::set(vec![main_pid]);
         let mut policy = UninstallWait::new(WaitKind::Process, Instant::now());
         let mut gone = wait::Gone::No;
         let mut checked: Option<Instant> = None;
@@ -959,7 +1001,12 @@ impl System for WinSystem {
             }
             let main = !wait_object(&process, 200);
             let helpers = match (&job, in_job) {
-                (Some(j), true) => job_helpers(j.0, main_pid, &own, &temp, &system, &mut buf),
+                (Some(j), true) => {
+                    let mut pids = job_pids(j.0).unwrap_or_default();
+                    pids.push(main_pid);
+                    Waiting::set(pids);
+                    job_helpers(j.0, main_pid, &own, &temp, &system, &mut buf)
+                }
                 _ => 0,
             };
             let now = Instant::now();
@@ -1016,40 +1063,47 @@ impl System for WinSystem {
     }
 
     fn delete_task(&self, name: &str) -> io::Result<()> {
-        check_output(run_hidden("schtasks.exe", &["/Delete", "/TN", name, "/F"])?, "schtasks /Delete")
+        check_output(run_hidden(&system_exe("schtasks.exe"), &["/Delete", "/TN", name, "/F"])?, "schtasks /Delete")
     }
 
     fn create_task_from_xml(&self, name: &str, xml_path: &str) -> io::Result<()> {
         check_output(
-            run_hidden("schtasks.exe", &["/Create", "/TN", name, "/XML", xml_path, "/F"])?,
+            run_hidden(&system_exe("schtasks.exe"), &["/Create", "/TN", name, "/XML", xml_path, "/F"])?,
             "schtasks /Create",
         )
     }
 
     fn create_restore_point(&self, description: &str) -> io::Result<()> {
-        let script = format!(
-            "$ErrorActionPreference='Stop'; Checkpoint-Computer -Description '{}' -RestorePointType APPLICATION_UNINSTALL",
-            ps_quote(description)
-        );
-        check_output(powershell(&script)?, "Checkpoint-Computer")
+        shell::create_restore_point(description).or_else(|_| {
+            let script = "$ErrorActionPreference='Stop'; Checkpoint-Computer -Description $env:RAIZ_ARG -RestorePointType APPLICATION_UNINSTALL";
+            check_output(powershell(script, description)?, "Checkpoint-Computer")
+        })
     }
 
     fn store_apps(&self) -> Vec<StoreApp> {
+        // Las apps de quien mira la pantalla, no las de la cuenta que dio los permisos.
+        let user = session::foreign().map(|s| s.sid.as_str()).unwrap_or_default();
+        let who = if user.is_empty() { "" } else { "-User $env:RAIZ_ARG" };
         let pkgs = ps_json(
-            "@(Get-AppxPackage | Select-Object Name,PackageFullName,PackageFamilyName,Publisher,Version,InstallLocation,IsFramework,NonRemovable,SignatureKind) | ConvertTo-Json -Compress",
+            &format!("@(Get-AppxPackage {who} | Select-Object Name,PackageFullName,PackageFamilyName,Publisher,Version,InstallLocation,IsFramework,NonRemovable,SignatureKind) | ConvertTo-Json -Compress"),
+            user,
         );
         let Some(pkgs) = pkgs else { return Vec::new() };
-        let start = ps_json("@(Get-StartApps) | ConvertTo-Json -Compress").unwrap_or(serde_json::Value::Null);
+        let start = ps_json("@(Get-StartApps) | ConvertTo-Json -Compress", "").unwrap_or(serde_json::Value::Null);
         parse_store_apps(&pkgs, &start)
     }
 
     fn remove_store_app(&self, full_name: &str) -> io::Result<()> {
-        let script = format!("$ErrorActionPreference='Stop'; Remove-AppxPackage -Package '{}'", ps_quote(full_name));
-        check_output(powershell(&script)?, "Remove-AppxPackage")
+        let script = match session::foreign() {
+            // El SID solo lleva letras, cifras y guiones: lo da Windows.
+            Some(s) => format!("$ErrorActionPreference='Stop'; Remove-AppxPackage -Package $env:RAIZ_ARG -User '{}'", s.sid),
+            None => "$ErrorActionPreference='Stop'; Remove-AppxPackage -Package $env:RAIZ_ARG".to_string(),
+        };
+        check_output(powershell(&script, full_name)?, "Remove-AppxPackage")
     }
 
     fn short_path(&self, path: &str) -> Option<String> {
-        let w = to_wide(to_path(path));
+        let w = to_wide(guard::exact(path));
         let mut buf = vec![0u16; 32768];
         // SAFETY: `w` termina en NUL; `buf` tiene la capacidad indicada.
         let n = unsafe { GetShortPathNameW(w.as_ptr(), buf.as_mut_ptr(), buf.len() as u32) } as usize;
@@ -1125,6 +1179,81 @@ impl System for WinSystem {
         let n = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
         if n <= 0 { "en-US".to_string() } else { from_wide(&buf) }
     }
+
+    fn user_sid(&self) -> Option<String> {
+        session::user_sid()
+    }
+
+    fn file_info(&self, path: &str) -> Option<FileInfo> {
+        shell::file_info(path)
+    }
+
+    fn disk_space(&self, path: &str) -> Option<DiskSpace> {
+        shell::disk_space(path)
+    }
+
+    fn set_task_enabled(&self, name: &str, enabled: bool) -> io::Result<()> {
+        shell::set_task_enabled(name, enabled)
+    }
+
+    fn open_web(&self, url: &str) -> io::Result<()> {
+        shell::open_web(url)
+    }
+
+    fn show_in_explorer(&self, path: &str) -> io::Result<()> {
+        shell::show_in_explorer(path)
+    }
+
+    fn https_get(&self, host: &str, path: &str, max_bytes: usize) -> io::Result<Vec<u8>> {
+        shell::https_get(host, path, max_bytes)
+    }
+
+    fn recycle_bin(&self) -> Option<RecycleBin> {
+        shell::recycle_bin()
+    }
+
+    fn empty_recycle_bin(&self) -> io::Result<()> {
+        shell::empty_recycle_bin()
+    }
+
+    fn show_uninstaller_window(&self) -> bool {
+        let pids = WAITING.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        !pids.is_empty() && shell::bring_to_front(&pids)
+    }
+
+    fn files_in_use(&self, files: &[String]) -> Option<bool> {
+        shell::files_in_use(files)
+    }
+
+    fn decode_ansi(&self, bytes: &[u8]) -> Option<String> {
+        shell::decode_ansi(bytes)
+    }
+
+    fn resolve_shortcut(&self, path: &str) -> Option<String> {
+        shell::resolve_shortcut(path)
+    }
+
+    fn computer_name(&self) -> Option<String> {
+        shell::computer_name()
+    }
+}
+
+/// Procesos del desinstalador que se está esperando, para poder enseñar su ventana.
+static WAITING: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+/// Olvida los procesos al terminar de esperar, pase lo que pase.
+struct Waiting;
+
+impl Waiting {
+    fn set(pids: Vec<u32>) {
+        *WAITING.lock().unwrap_or_else(|e| e.into_inner()) = pids;
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        Self::set(Vec::new());
+    }
 }
 
 // ---------------------------------------------------------------- Carpetas conocidas
@@ -1133,7 +1262,7 @@ fn known_folder(id: &GUID) -> Option<String> {
     let mut out: *mut u16 = std::ptr::null_mut();
     // SAFETY: `out` recibe una cadena asignada por el sistema que se libera con CoTaskMemFree.
     unsafe {
-        let hr = SHGetKnownFolderPath(id, 0, std::ptr::null_mut(), &mut out);
+        let hr = SHGetKnownFolderPath(id, 0, session::foreign().map_or(std::ptr::null_mut(), |s| s.token()), &mut out);
         if hr < 0 || out.is_null() {
             if !out.is_null() {
                 CoTaskMemFree(out.cast());
@@ -1157,6 +1286,20 @@ fn trim_dir(s: String) -> String {
 
 fn env_var(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty()).map(trim_dir)
+}
+
+/// Variables que cambian con la cuenta.
+const USER_VARS: &[&str] = &["userprofile", "appdata", "localappdata", "temp", "tmp", "username", "homepath", "homedrive", "onedrive", "onedriveconsumer", "onedrivecommercial"];
+
+/// Carpeta temporal de quien mira la pantalla.
+fn user_temp(local_app_data: &str, user_profile: &str) -> String {
+    if session::foreign().is_none() {
+        return trim_dir(std::env::temp_dir().to_string_lossy().into_owned());
+    }
+    let own = WinRegistry.string(Hive::CurrentUser, "Environment", "TEMP").unwrap_or_default();
+    let env = HashMap::from([("userprofile".to_string(), user_profile.to_string()), ("localappdata".to_string(), local_app_data.to_string())]);
+    let own = trim_dir(crate::platform::expand_env(&own, &env));
+    if own.as_bytes().get(1) == Some(&b':') && !own.contains('%') { own } else { format!(r"{local_app_data}\Temp") }
 }
 
 fn known_dirs() -> KnownDirs {
@@ -1209,7 +1352,9 @@ fn known_dirs() -> KnownDirs {
     let common_start_menu = get(&windows_sys::Win32::UI::Shell::FOLDERID_CommonPrograms, &|| {
         format!(r"{program_data}\Microsoft\Windows\Start Menu\Programs")
     });
-    let temp = trim_dir(std::env::temp_dir().to_string_lossy().into_owned());
+    // Windows guarda a veces esta ruta con nombres cortos (C:\Users\FRANCI~1\...).
+    let temp = user_temp(&local_app_data, &user_profile);
+    let temp = if winpath::has_short_name(&temp) { WinFs.long_path(&temp).unwrap_or(temp) } else { temp };
 
     KnownDirs {
         quarantine: format!(r"{program_data}\Raiz\quarantine"),
@@ -1245,7 +1390,10 @@ fn known_dirs() -> KnownDirs {
 pub fn platform() -> anyhow::Result<Platform> {
     let dirs = known_dirs();
     let mut env: HashMap<String, String> =
-        std::env::vars().map(|(k, v)| (k.to_lowercase(), v)).collect();
+        std::env::vars_os().map(|(k, v)| (k.to_string_lossy().to_lowercase(), v.to_string_lossy().into_owned())).collect();
+    if session::foreign().is_some() {
+        env.retain(|k, _| !USER_VARS.contains(&k.as_str()));
+    }
     for (k, v) in dirs.env_map() {
         env.entry(k).or_insert(v);
     }
@@ -1354,8 +1502,8 @@ mod tests {
     #[test]
     fn long_paths_get_prefix() {
         let long = format!(r"C:\{}", "a".repeat(260));
-        assert!(to_path(&long).to_string_lossy().starts_with(r"\\?\C:\"));
-        assert_eq!(to_path(r"C:\short"), PathBuf::from(r"C:\short"));
+        assert!(guard::exact(&long).to_string_lossy().starts_with(r"\\?\C:\"));
+        assert_eq!(guard::exact(r"C:\short"), PathBuf::from(r"C:\short"));
     }
 
     #[test]
