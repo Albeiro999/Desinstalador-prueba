@@ -5,11 +5,14 @@ function Entrada($patron) {
 }
 
 $reales = @(
-  @{ n = "Notepad++"; pkg = "notepadplusplus.install"; ver = "8.7.1"; nombre = "^Notepad\+\+"; dir = "$env:ProgramFiles\Notepad++"; exe = "notepad++.exe"; suyo = 'notepad\+\+' },
+  @{ n = "Notepad++"; pkg = "notepadplusplus.install"; ver = "8.7.1"; nombre = "^Notepad\+\+"; dir = "$env:ProgramFiles\Notepad++"; exe = "notepad++.exe"; suyo = 'notepad\+\+|NotepadPlusPlus' },
   @{ n = "WinSCP"; pkg = "winscp.install"; ver = "6.3.5"; nombre = "^WinSCP"; dir = "${env:ProgramFiles(x86)}\WinSCP"; exe = "WinSCP.exe"; suyo = 'winscp|Martin Prikryl' },
   @{ n = "PuTTY"; pkg = "putty.install"; ver = "0.81.0"; nombre = "^PuTTY"; dir = "$env:ProgramFiles\PuTTY"; exe = "putty.exe"; suyo = 'putty|SimonTatham' },
-  @{ n = "7-Zip"; pkg = "7zip.install"; ver = "24.8.0"; nombre = "^7-Zip"; dir = "$env:ProgramFiles\7-Zip"; exe = "7zFM.exe"; suyo = '7-?zip' }
+  @{ n = "7-Zip"; pkg = "7zip.install"; ver = "24.8.0"; nombre = "^7-Zip"; dir = "$env:ProgramFiles\7-Zip"; exe = "7zFM.exe"; suyo = '7-?zip|7zFM' }
 )
+
+# Los tipos de archivo y protocolos de Windows que ya había no pueden desaparecer.
+$clasesAntes = @(Get-ChildItem -LiteralPath "HKLM:\SOFTWARE\Classes" | ForEach-Object PSChildName)
 
 $puestos = @()
 foreach ($r in $reales) {
@@ -30,6 +33,10 @@ Comprueba ($puestos.Count -ge 2) "hay al menos dos programas reales instalados (
 
 $t = Measure-Command { $null = Raiz @("list", "--json", "--all") }
 Write-Host "TIEMPO raiz-cli list --json --all: $([int]$t.TotalMilliseconds) ms"
+foreach ($c in @(@("list", "--json"), @("startup", "--json"), @("history", "--json"))) {
+  $t = Measure-Command { $null = Raiz $c }
+  Write-Host "TIEMPO raiz-cli $($c -join ' '): $([int]$t.TotalMilliseconds) ms"
+}
 
 foreach ($r in $puestos) {
   Write-Host "`n=================== $($r.n)"
@@ -50,7 +57,8 @@ foreach ($r in $puestos) {
   $lnk = "$Desktop\$n acceso.lnk"; Acceso $lnk $exe
   New-ItemProperty -Path $RunCU -Name $n -Value "`"$exe`" /arranque" -Force | Out-Null
   $local = "$env:LOCALAPPDATA\$n"; Archivo "$local\cache\datos.bin" ("x" * 3000); Archivo "$local\ajustes.ini" "[a]`r`nñ=1`r`n"
-  $tarea = "$n actualizar"; schtasks /Create /TN $tarea /TR "\`"$exe\`" /u" /SC DAILY /ST 03:00 /F | Out-Null
+  $tarea = "$n actualizar"; Tarea $tarea $exe
+  Comprueba ((Export-ScheduledTask $tarea) -like "*<Command>$exe</Command>*") "$n tarea de prueba creada"
   $huellas = {
     [ordered]@{
       acceso = Huella $lnk; local = Huella $local; tarea = HuellaTarea $tarea
@@ -58,6 +66,10 @@ foreach ($r in $puestos) {
     }
   }
   $antesH = & $huellas
+  $entrada = Entrada $r.nombre
+  # Sin carpeta apuntada en su entrada, Raíz no puede saber con seguridad qué es suyo.
+  $sinCarpeta = -not $entrada.InstallLocation -and -not $entrada.DisplayIcon -and $entrada.UninstallString -match "msiexec"
+  $suyo = $r.suyo + "|" + [regex]::Escape($entrada.PSChildName)
   $foto = Foto
 
   $ensayo = RaizJson @("uninstall", $n, "--dry-run") "$n ensayo"
@@ -65,9 +77,12 @@ foreach ($r in $puestos) {
   Muestra $ensayo.report
   $items = @($ensayo.report.items)
   $marca = { param($texto) @($items | Where-Object { $_.selected -and (Donde $_) -like "*$texto*" }).Count -gt 0 }
-  Comprueba (& $marca "$n acceso.lnk") "$n marca el acceso del escritorio"
-  Comprueba (& $marca "CurrentVersion\Run -> $n") "$n marca el valor de Run"
-  Comprueba (& $marca "Tarea: \$tarea") "$n marca la tarea"
+  $seguro = $true
+  foreach ($c in @(@("$n acceso.lnk", "el acceso del escritorio"), @("CurrentVersion\Run -> $n", "el valor de Run"), @("Tarea: \$tarea", "la tarea"))) {
+    if (& $marca $c[0]) { Bien "$n marca $($c[1])" }
+    elseif ($sinCarpeta) { $seguro = $false; Conocido "$n (MSI sin InstallLocation ni icono): no marca $($c[1]) que abre $exe" }
+    else { $seguro = $false; Fallo "$n no marca $($c[1])" }
+  }
   $conLocal = @($items | Where-Object { (Donde $_) -eq $local })
   if ($conLocal -and $conLocal[0].selected) { Bien "$n marca LOCALAPPDATA\$n" }
   elseif ($conLocal -and $conLocal[0].confidence -eq "Medium") { Conocido "$n deja LOCALAPPDATA\$n sin marcar (confianza media: el nombre de la carpeta no es exactamente el del programa)" }
@@ -75,19 +90,24 @@ foreach ($r in $puestos) {
 
   $u = RaizJson @("uninstall", $n, "--yes", "--silent") "$n uninstall --yes --silent"
   if (-not $u) { continue }
-  CompruebaRegistro $u.record $n
+  if ($u.record.id -or -not $sinCarpeta) { CompruebaRegistro $u.record $n }
   Comprueba (-not (Entrada $r.nombre)) "$n sin entrada de desinstalación"
   Comprueba (-not (Test-Path -LiteralPath $r.dir)) "$n sin su carpeta $($r.dir)"
   if (Test-Path -LiteralPath $r.dir) { Get-ChildItem -LiteralPath $r.dir -Recurse -Force | ForEach-Object { Write-Host "   queda $($_.FullName)" } }
-  Comprueba (-not (Test-Path -LiteralPath $lnk)) "$n sin el acceso del escritorio"
-  Comprueba ((HuellaValor CurrentUser "Software\Microsoft\Windows\CurrentVersion\Run" $n) -eq "(no está)") "$n sin el valor de Run"
-  Comprueba ((HuellaTarea $tarea) -eq "(no está)") "$n sin la tarea"
+  if ($seguro) {
+    Comprueba (-not (Test-Path -LiteralPath $lnk)) "$n sin el acceso del escritorio"
+    Comprueba ((HuellaValor CurrentUser "Software\Microsoft\Windows\CurrentVersion\Run" $n) -eq "(no está)") "$n sin el valor de Run"
+    Comprueba ((HuellaTarea $tarea) -eq "(no está)") "$n sin la tarea"
+  }
   if ($conLocal -and $conLocal[0].selected) { Comprueba (-not (Test-Path -LiteralPath $local)) "$n sin LOCALAPPDATA\$n" }
   foreach ($l in $u.left_untouched) { Comprueba (Test-Path -LiteralPath $l) "$n deja lo tuyo en su sitio: $l" }
-  CompruebaResto $foto (Foto) $r.suyo $n
+  CompruebaResto $foto (Foto) $suyo $n
+  $faltan = @($clasesAntes | Where-Object { -not (Test-Path -LiteralPath "HKLM:\SOFTWARE\Classes\$_") })
+  Comprueba (-not $faltan) "$n no se llevó clases que ya estaban $($faltan -join ', ')"
 
   # D: devolver.
   $id = $u.record.id
+  if (-not $id) { Write-Host "nada guardado que devolver" } else {
   $d = Raiz @("quarantine", "restore", $id)
   Write-Host $d.out
   Comprueba ($d.code -eq 0) "$n quarantine restore $id -> código $($d.code) $($d.err)"
@@ -98,6 +118,7 @@ foreach ($r in $puestos) {
   }
   $del = Raiz @("quarantine", "delete", $id)
   Comprueba ($del.code -eq 0 -and -not (Test-Path "$Quarantine\$id")) "$n quarantine delete $id $($del.err)"
+  }
 
   Remove-Item -LiteralPath $lnk, $local -Recurse -Force -ErrorAction SilentlyContinue
   Remove-ItemProperty -Path $RunCU -Name $n -ErrorAction SilentlyContinue

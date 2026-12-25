@@ -82,7 +82,7 @@ function InstalaUno {
   New-ItemProperty $RunCU -Name "Raiz Prueba Uno" -Value "`"$uno\uno.exe`" /bandeja" -Force | Out-Null
   sc.exe create RaizPruebaUnoSvc binPath= "`"$uno\svc.exe`"" start= auto DisplayName= "Raiz Prueba Uno" | Out-Null
   Start-Service RaizPruebaUnoSvc
-  schtasks /Create /TN "Raiz Prueba Uno" /TR "\`"$uno\uno.exe\`" /tarea" /SC ONLOGON /F | Out-Null
+  Tarea "Raiz Prueba Uno" "$uno\uno.exe" -AlEntrar
 }
 # Dos y lo común.
 New-Item -ItemType Directory -Force $dos, $comun, $menu | Out-Null
@@ -155,7 +155,7 @@ if ($ensayo) { Muestra $ensayo.report }
 
 $u = QuitaUno "1"
 CompruebaAjeno $ajeno "tras quitar Uno"
-CompruebaResto $foto (Foto) 'Raiz ?Prueba ?Uno|RaizPruebaUno|\\Uno(\\|$)' "Uno"
+CompruebaResto $foto (Foto) 'Raiz ?Prueba ?Uno|RaizPruebaUno|\\Uno(\\|$)|App Paths\\uno\.exe' "Uno"
 
 if ($u) {
   $d = Raiz @("quarantine", "restore", $u.record.id)

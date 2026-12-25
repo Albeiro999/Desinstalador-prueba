@@ -2,7 +2,7 @@
 Write-Host "`n=================== Arranque"
 $sys = "$env:ProgramFiles\Raiz Prueba\Dos\dos.exe"
 New-ItemProperty $RunCU -Name RaizArranque -Value "`"$sys`"" -Force | Out-Null
-schtasks /Create /TN RaizArranqueTarea /TR "\`"$sys\`"" /SC ONLOGON /F | Out-Null
+Tarea RaizArranqueTarea $sys -AlEntrar
 
 $all = RaizJson @("startup") "startup"
 foreach ($nombre in "Run:RaizArranque", "task:\RaizArranqueTarea") {

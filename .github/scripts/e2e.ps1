@@ -13,7 +13,7 @@ foreach ($parte in "reales", "inventado", "resto") {
   catch { Fallo "la parte '$parte' se cortó: $_ ($($_.InvocationInfo.PositionMessage))" }
 }
 
-Write-Host "`n=== RESUMEN: $script:Bien OK, $($script:Errores.Count) ERROR, $($script:Conocidos.Count) CONOCIDO"
+Write-Host "`n=== RESUMEN: $script:NumOk OK, $($script:Errores.Count) ERROR, $($script:Conocidos.Count) CONOCIDO"
 $script:Conocidos | ForEach-Object { Write-Host "CONOCIDO $_" }
 $script:Errores | ForEach-Object { Write-Host "ERROR $_" }
 exit [int]($script:Errores.Count -gt 0)

@@ -1,5 +1,5 @@
 # Utilidades: comprobaciones, llamadas a raiz-cli, huellas y fotos del equipo.
-$script:Bien = 0
+$script:NumOk = 0
 $script:Errores = [Collections.Generic.List[string]]::new()
 $script:Conocidos = [Collections.Generic.List[string]]::new()
 $script:ErrFile = Join-Path $env:RUNNER_TEMP "raiz-stderr.txt"
@@ -11,7 +11,7 @@ $RunCU = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $ApprovedCU = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 $Quarantine = "$env:ProgramData\Raiz\quarantine"
 
-function Bien($m) { $script:Bien++; Write-Host "OK $m" }
+function Bien($m) { $script:NumOk++; Write-Host "OK $m" }
 function Fallo($m) { $script:Errores.Add($m); Write-Host "ERROR $m" }
 function Conocido($m) { $script:Conocidos.Add($m); Write-Host "CONOCIDO $m" }
 function Comprueba($cond, $m) { if ($cond) { Bien $m } else { Fallo $m } }
@@ -78,6 +78,10 @@ function HuellaValor($hive, $path, $name) {
   $k = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive, "Registry64").OpenSubKey($path)
   if (-not $k -or $k.GetValueNames() -notcontains $name) { return "(no está)" }
   "$($k.GetValueKind($name))=$(@($k.GetValue($name, $null, 'DoNotExpandEnvironmentNames')) -join ',')"
+}
+function Tarea($name, $exe, [switch]$AlEntrar) {
+  $t = if ($AlEntrar) { New-ScheduledTaskTrigger -AtLogOn } else { New-ScheduledTaskTrigger -Daily -At 3am }
+  Register-ScheduledTask -TaskName $name -Action (New-ScheduledTaskAction -Execute $exe -Argument "/e2e") -Trigger $t -Force | Out-Null
 }
 function HuellaTarea($name) {
   if (-not (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue)) { return "(no está)" }
