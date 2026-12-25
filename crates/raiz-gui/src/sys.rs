@@ -24,6 +24,19 @@ pub fn system_language() -> Option<String> {
     }
 }
 
+/// Lo que se puede tardar entre los dos clics de un doble clic (Configuración → Mouse).
+pub fn double_click_secs() -> f64 {
+    #[cfg(windows)]
+    {
+        // SAFETY: no recibe nada; devuelve milisegundos.
+        f64::from(unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() }) / 1000.0
+    }
+    #[cfg(not(windows))]
+    {
+        0.5
+    }
+}
+
 /// «Mostrar animaciones en Windows» (Configuración → Accesibilidad → Efectos visuales).
 pub fn animations_enabled() -> bool {
     #[cfg(windows)]

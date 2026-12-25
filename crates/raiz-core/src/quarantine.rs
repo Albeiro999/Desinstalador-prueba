@@ -68,6 +68,13 @@ pub struct Record {
     pub other_account: bool,
 }
 
+impl Record {
+    /// Cuándo se avisó de que caducaba. Un aviso de cuando se guardaban menos días ya no vale.
+    pub fn warned(&self, days: u32) -> Option<DateTime<Utc>> {
+        self.expiry_notice.filter(|at| *at >= self.created + chrono::Duration::days(i64::from(days)))
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RestoreReport {
     pub restored: usize,
@@ -525,7 +532,7 @@ impl<'a> Guard<'a> {
     fn new(p: &'a Platform, others: &'a [Program]) -> Self {
         let other_dirs = others
             .iter()
-            .flat_map(|o| scan::declared_dirs(p, o).into_iter().map(|d| (winpath::norm(&d), o.name.clone())))
+            .flat_map(|o| scan::needed_dirs(p, o).into_iter().map(|d| (winpath::norm(&d), o.name.clone())))
             .collect();
         let other_keys =
             others.iter().map(|o| (crate::names::NameKeys::new(o.search_name(), o.publisher.as_deref()), o.name.clone())).collect();
@@ -863,6 +870,10 @@ impl Run<'_> {
                     return self.note(it, ItemStatus::Done);
                 };
                 if info.stored_password && !permanent {
+                    if !info.enabled {
+                        // Ya estaba apagada: al devolver tiene que seguir así.
+                        return self.note(it, ItemStatus::Done);
+                    }
                     if self.begin(it, 0, Backup::TaskOff) {
                         self.finish(io_status(p.sys.set_task_enabled(&info.name, false).map(|_| false)));
                     }
@@ -1205,9 +1216,7 @@ pub fn expire(p: &Platform, days: u32, now: DateTime<Utc>) -> Result<u64> {
     let mut total = 0;
     let mut failed = None;
     for r in older_than(p, days, now).into_iter().filter(|r| !r.other_account) {
-        // Un aviso dado cuando aún no había caducado (se guardaban menos días) ya no vale.
-        let due = r.created + chrono::Duration::days(i64::from(days));
-        let done = match r.expiry_notice.filter(|at| *at >= due) {
+        let done = match r.warned(days) {
             Some(at) if now - at >= chrono::Duration::hours(NOTICE_HOURS) => delete(p, &r.id),
             Some(at) if at <= now => Ok(0),
             // Sin avisar, o avisado con el reloj del equipo mal puesto: se avisa (otra vez).

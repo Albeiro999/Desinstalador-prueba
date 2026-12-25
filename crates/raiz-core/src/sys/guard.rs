@@ -302,13 +302,37 @@ pub(super) fn rename(from: &str, to: &str) -> io::Result<()> {
 pub(super) fn copy_file(from: &str, to: &str) -> io::Result<()> {
     let (_a, from) = pinned(from)?;
     let (_b, to) = pinned(to)?;
-    let (a, b) = (to_wide(from), to_wide(to));
+    let (a, b) = (to_wide(from), to_wide(&to));
     // Un enlace se copia como enlace: nunca se lee lo que tiene detrás, que podría ser algo que
     // solo ven los administradores.
     let flags = COPY_FILE_FAIL_IF_EXISTS | COPY_FILE_COPY_SYMLINK;
     // SAFETY: rutas terminadas en NUL; sin función de progreso ni cancelación.
     let ok = unsafe { CopyFileExW(a.as_ptr(), b.as_ptr(), None, std::ptr::null(), std::ptr::null_mut(), flags) };
-    if ok == 0 { Err(last_error()) } else { Ok(()) }
+    if ok == 0 { Err(last_error()) } else { settle(&to) }
+}
+
+/// Espera a que un archivo recién copiado esté de verdad en el disco: Windows lo tiene unos
+/// segundos en la memoria, y después de copiar se borra el original.
+fn settle(path: &std::path::Path) -> io::Result<()> {
+    let md = std::fs::symlink_metadata(path)?;
+    if md.file_type().is_symlink() {
+        return Ok(());
+    }
+    let read_only = md.permissions().readonly();
+    let mark = |on: bool| {
+        let mut perms = md.permissions();
+        perms.set_readonly(on);
+        std::fs::set_permissions(path, perms)
+    };
+    if read_only {
+        mark(false)?;
+    }
+    // Si su carpeta no deja escribir ni a los administradores, no hay más que hacer.
+    let done = std::fs::OpenOptions::new().write(true).open(path).map_or(Ok(()), |f| f.sync_all());
+    if read_only {
+        mark(true)?;
+    }
+    done
 }
 
 pub(super) fn remove_file(path: &str) -> io::Result<()> {
@@ -512,15 +536,24 @@ mod tests {
         write_atomic(&format!(r"{root}\a\b\c\uno.txt"), b"2").unwrap();
         assert_eq!(std::fs::read(format!(r"{root}\a\b\c\uno.txt")).unwrap(), b"2");
         assert!(!Path::new(&format!(r"{root}\a\b\c\uno.txt.tmp")).exists());
-        copy_file(&format!(r"{root}\a\b\c\uno.txt"), &format!(r"{root}\a\dos.txt")).unwrap();
+        let (uno, dos) = (format!(r"{root}\a\b\c\uno.txt"), format!(r"{root}\a\dos.txt"));
+        let read_only = |f: &str, on: bool| {
+            let mut perms = std::fs::metadata(f).unwrap().permissions();
+            perms.set_readonly(on);
+            std::fs::set_permissions(f, perms).unwrap();
+        };
+        // Asegurar la copia en el disco no le cambia ni la fecha ni el «solo lectura».
+        read_only(&uno, true);
+        copy_file(&uno, &dos).unwrap();
+        let (a, b) = (std::fs::metadata(&uno).unwrap(), std::fs::metadata(&dos).unwrap());
+        assert!(b.permissions().readonly() && a.file_attributes() == b.file_attributes() && a.modified().unwrap() == b.modified().unwrap());
+        read_only(&uno, false);
+        read_only(&dos, false);
         assert!(copy_file(&format!(r"{root}\a\b\c\uno.txt"), &format!(r"{root}\a\dos.txt")).is_err());
         rename(&format!(r"{root}\a\b"), &format!(r"{root}\z")).unwrap();
         assert!(rename(&format!(r"{root}\a\dos.txt"), &format!(r"{root}\z\c\uno.txt")).is_err());
-        let ro = format!(r"{root}\a\dos.txt");
-        let mut perms = std::fs::metadata(&ro).unwrap().permissions();
-        perms.set_readonly(true);
-        std::fs::set_permissions(&ro, perms).unwrap();
-        remove_file(&ro).unwrap();
+        read_only(&dos, true);
+        remove_file(&dos).unwrap();
         remove_dir(&format!(r"{root}\a")).unwrap();
         remove_dir_all(&format!(r"{root}\z")).unwrap();
         assert!(create_dir(&root).is_err());

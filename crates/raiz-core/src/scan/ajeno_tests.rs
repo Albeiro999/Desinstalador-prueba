@@ -44,10 +44,14 @@ impl Pc {
         self
     }
 
+    fn motor(&self) -> Engine {
+        let dirs = KnownDirs::standard("Ana");
+        Engine::new(Platform { reg: self.reg.clone(), fs: self.fs.clone(), sys: Arc::new(NullSystem::default()), env: Arc::new(dirs.env_map()), dirs, demo: true })
+    }
+
     /// Lo que Raíz encuentra al quitar `nombre` sin su desinstalador.
     fn informe(&self, nombre: &str) -> ScanReport {
-        let dirs = KnownDirs::standard("Ana");
-        let e = Engine::new(Platform { reg: self.reg.clone(), fs: self.fs.clone(), sys: Arc::new(NullSystem::default()), env: Arc::new(dirs.env_map()), dirs, demo: true });
+        let e = self.motor();
         let prog = e.programs().into_iter().find(|p| p.name == nombre).expect("instalado");
         let anchors = e.prepare(&prog);
         e.scan(&prog, &anchors, ScanMode::Forced, &|_| {})
@@ -130,6 +134,55 @@ fn el_instalador_comun_de_autodesk_no_es_de_autocad() {
     let m = pc.marcado("AutoCAD 2024 - English");
     marca(&m, "autocad 2024");
     no_marca(&m, "adodis");
+}
+
+/// El desinstalador que usan varios programas se queda mientras lo use alguno, aunque el que se
+/// quita no diga dónde está instalado o se llame como su carpeta.
+#[test]
+fn el_desinstalador_que_usan_otros_se_queda() {
+    let odis = r#""C:\Program Files\Autodesk\AdODIS\V1\Installer.exe" -q -i uninstall -m "C:\ProgramData\Autodesk\ODIS\metadata\"#;
+    let pc = Pc::new();
+    pc.programa("ACAD", &[("DisplayName", "AutoCAD 2024 - English"), ("Publisher", "Autodesk"), ("InstallLocation", r"C:\Program Files\Autodesk\AutoCAD 2024\"), ("UninstallString", &format!(r#"{odis}x\bundleManifest.xml""#))])
+        .programa("LIC", &[("DisplayName", "Autodesk Identity Manager"), ("Publisher", "Autodesk"), ("UninstallString", &format!(r#"{odis}y\bundleManifest.xml""#))])
+        .archivos(&[r"C:\Program Files\Autodesk\AdODIS\V1\Installer.exe", r"C:\Program Files\Autodesk\AutoCAD 2024\acad.exe"]);
+    no_marca(&pc.marcado("Autodesk Identity Manager"), "adodis");
+
+    let blizzard = |uid: &str| format!(r#""C:\ProgramData\Battle.net\Agent\Blizzard Uninstaller.exe" --lang=esES --uid={uid}"#);
+    let solo = Pc::new();
+    solo.programa("Battle.net", &[("DisplayName", "Battle.net"), ("Publisher", "Blizzard Entertainment"), ("InstallLocation", r"C:\Program Files (x86)\Battle.net"), ("UninstallString", &blizzard("battle.net"))])
+        .archivos(&[r"C:\ProgramData\Battle.net\Agent\Blizzard Uninstaller.exe", r"C:\Program Files (x86)\Battle.net\Battle.net.exe", r"C:\Program Files (x86)\World of Warcraft\Wow.exe"]);
+    marca(&solo.marcado("Battle.net"), r"c:\programdata\battle.net");
+    solo.programa("WoW", &[("DisplayName", "World of Warcraft"), ("Publisher", "Blizzard Entertainment"), ("InstallLocation", r"C:\Program Files (x86)\World of Warcraft"), ("UninstallString", &blizzard("wow"))]);
+    let m = solo.marcado("Battle.net");
+    marca(&m, r"c:\program files (x86)\battle.net");
+    no_marca(&m, r"programdata\battle.net");
+    no_marca(&solo.marcado("World of Warcraft"), r"programdata\battle.net");
+}
+
+/// La consola de sonido de la Store no es dueña de la carpeta del controlador, que viene de fábrica
+/// y no sale en la lista de programas.
+#[test]
+fn una_app_de_la_store_no_se_lleva_lo_de_su_fabricante() {
+    let pc = Pc::new();
+    pc.valor(HKLM, r"SOFTWARE\Dolby\DAX", "Ruta", r"C:\Program Files\Dolby\DAX.exe")
+        .archivos(&[r"C:\Program Files\Realtek\Audio\RtkAudUService64.exe", r"C:\Program Files\Dolby\DAX.exe", r"C:\Users\Ana\AppData\Roaming\Realtek Audio Console\ajustes.ini"]);
+    let app = |name: &str, publisher: Option<&str>| Program {
+        id: format!("store:{name}"),
+        name: name.into(),
+        publisher: publisher.map(Into::into),
+        source: ProgramSource::Store,
+        store: Some(StoreInfo { full_name: format!("{name}_1.0_x64__abc"), family_name: format!("{name}_abc") }),
+        ..Default::default()
+    };
+    let e = pc.motor();
+    let found = |prog: &Program| {
+        let r = e.scan(prog, &e.prepare(prog), ScanMode::Forced, &|_| {});
+        r.items.iter().filter(|i| i.confidence >= Confidence::Medium && !matches!(i.target, Target::DirIfEmpty { .. } | Target::KeyIfEmpty { .. })).map(|i| i.location().to_lowercase()).collect::<Vec<_>>()
+    };
+    for who in [Some("Realtek Semiconductor Corp."), None] {
+        assert_eq!(found(&app("Realtek Audio Console", who)), [r"c:\users\ana\appdata\roaming\realtek audio console"], "{who:?}");
+        assert!(found(&app("Dolby Access", who.map(|_| "Dolby Laboratories"))).is_empty(), "{who:?}");
+    }
 }
 
 /// Un visor añade «Editar con…» al tipo JPEG de Windows: se quita su verbo, no el tipo.

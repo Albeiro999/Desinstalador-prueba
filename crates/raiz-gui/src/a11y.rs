@@ -111,6 +111,20 @@ impl Ui {
         self.settle();
     }
 
+    /// Pulsa con el ratón, tarda en soltar y mientras tanto le tiembla la mano.
+    fn slow_click(&mut self, start: &str) {
+        let b = self.find(start)[0].bounds().expect("se ve");
+        let at = pos2((b.x0 + b.x1) as f32 / 2.0, (b.y0 + b.y1) as f32 / 2.0);
+        let button = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        self.run(vec![Event::PointerMoved(at)]);
+        self.run(vec![button(at, true)]);
+        for i in 0..30 {
+            self.run(vec![Event::PointerMoved(at + vec2((i % 3) as f32 * 4.0, 2.0))]);
+        }
+        self.run(vec![button(at + vec2(8.0, 2.0), false)]);
+        self.settle();
+    }
+
     /// Pulsa Tab hasta llegar a lo que empieza así.
     fn tab_to(&mut self, start: &str) {
         for _ in 0..300 {
@@ -272,6 +286,14 @@ fn devolver_va_antes_que_borrar_y_el_dialogo_no_pierde_el_foco() {
     ui.key(Key::Escape, Modifiers::NONE);
     assert!(ui.find("¿Vaciar todo").is_empty());
     assert_eq!(ui.focused_name(), "Vaciar todo");
+}
+
+/// Hay quien tarda en soltar el botón, y equipos en los que entre dos imágenes pasa un segundo.
+#[test]
+fn un_clic_lento_tambien_es_un_clic() {
+    let mut ui = Ui::new(Page::Home);
+    ui.slow_click("Programas");
+    assert!(ui.app.page == Page::Programs, "{}", ui.dump());
 }
 
 #[test]

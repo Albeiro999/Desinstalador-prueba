@@ -214,7 +214,12 @@ impl RaizApp {
         let ctx = &cc.egui_ctx;
         let settings = Settings::load();
         ctx.set_fonts(theme::fonts());
-        ctx.options_mut(|o| o.zoom_with_keyboard = false);
+        ctx.options_mut(|o| {
+            o.zoom_with_keyboard = false;
+            // Un pulso que tiembla también hace clic.
+            o.input_options.max_click_dist = 12.0;
+            o.input_options.max_double_click_delay = crate::sys::double_click_secs();
+        });
         let (tx, rx) = mpsc::channel();
         let shot = std::env::var("RAIZ_SCREENSHOT_VIEW").ok().filter(|s| !s.is_empty() && engine.is_demo());
         let lang = i18n::resolve(settings.language);
@@ -282,7 +287,7 @@ impl RaizApp {
         self.inv.measuring = true;
         self.inv.complete = false;
         self.inv.measured.clear();
-        worker::load_inventory(self.engine.clone(), self.tx.clone(), self.inv.load, self.settings.expiry_days());
+        worker::load_inventory(self.engine.clone(), self.tx.clone(), self.inv.load, self.settings.quarantine_days);
     }
 
     pub fn check_update(&mut self, asked: bool) {
@@ -518,7 +523,7 @@ impl RaizApp {
                 self.set_menu(ctx, true);
             }
         }
-        self.settings.quarantine_days = self.settings.quarantine_days.clamp(1, 90);
+        self.settings.quarantine_days = self.settings.quarantine_days.clamp(1, crate::settings::MAX_DAYS);
         if !ctx.input(|i| i.pointer.any_down()) {
             if self.settings.show_components != self.saved.show_components {
                 self.inv.revision += 1;
@@ -947,6 +952,12 @@ impl RaizApp {
 
 impl eframe::App for RaizApp {
     fn logic(&mut self, ctx: &Context, frame: &mut eframe::Frame) {
+        // Un clic es un clic aunque se tarde en soltar, como en todo Windows (y aunque el equipo
+        // vaya tan lento que pase un segundo entre dos imágenes). Con el dedo, mantener abre el menú.
+        let hold = if ctx.input(|i| i.any_touches()) { 0.8 } else { f64::INFINITY };
+        if ctx.options(|o| o.input_options.max_click_duration) != hold {
+            ctx.options_mut(|o| o.input_options.max_click_duration = hold);
+        }
         self.poll(ctx);
         self.sync_settings(ctx);
         let dark = ctx.global_style().visuals.dark_mode;

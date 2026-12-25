@@ -212,6 +212,7 @@ pub trait FileSystem: Send + Sync {
     fn write_file(&self, path: &str, data: &[u8]) -> io::Result<()>;
     /// Mueve un archivo o carpeta dentro de la misma unidad. La carpeta de destino debe existir.
     fn rename(&self, from: &str, to: &str) -> io::Result<()>;
+    /// Al volver, la copia ya está en el disco: si se va la luz justo después, sigue ahí.
     fn copy_file(&self, from: &str, to: &str) -> io::Result<()>;
     fn remove_file(&self, path: &str) -> io::Result<()>;
     /// Borra una carpeta vacía.

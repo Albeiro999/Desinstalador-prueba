@@ -123,6 +123,11 @@ fn tarea_con_clave() {
     assert_eq!((on(), &rec.items[0].status), (Some(false), &ItemStatus::Done));
     assert!(restore(&e.p, &rec.id).unwrap().failed.is_empty());
     assert_eq!(on(), Some(true));
+    // Si ya estaba apagada, sigue apagada al devolver lo demás.
+    e.p.sys.set_task_enabled(r"\Copia diaria", false).unwrap();
+    let rec = execute(&e.p, "Foo", std::slice::from_ref(&task), &[], false).unwrap();
+    assert!(restore(&e.p, &rec.id).unwrap().failed.is_empty());
+    assert_eq!((on(), &rec.items[0].status), (Some(false), &ItemStatus::Done));
     // Para siempre es para siempre.
     execute(&e.p, "Foo", &[task], &[], true).unwrap();
     assert_eq!(on(), None);
@@ -282,6 +287,8 @@ fn lo_caducado_avisa_antes_de_irse() {
     let t2 = t0 + day * 10;
     assert_eq!(expire(&p, 7, t2).unwrap(), 0);
     assert_eq!(notice(), Some(t2));
+    // Con más días por delante, el aviso ya no vale: ni se borra ni se dice que ha caducado.
+    assert_eq!((expire(&p, 90, t2 + day).unwrap(), list(&p)[0].warned(90), list(&p)[0].warned(7)), (0, None, Some(t2)));
     assert!(expire(&p, 7, t2 + day).unwrap() >= 100);
     assert!(list(&p).is_empty() && !fs.exists(&dir));
 }

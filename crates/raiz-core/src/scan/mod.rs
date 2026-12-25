@@ -168,8 +168,18 @@ pub fn raw_anchor_dirs(p: &Platform, prog: &Program) -> Vec<String> {
     out
 }
 
-/// Las carpetas tal y como las dice el programa. Para proteger lo de los demás se usan estas.
-pub(crate) fn declared_dirs(p: &Platform, prog: &Program) -> Vec<String> {
+/// Las carpetas tal y como las dice el programa, sin la de un desinstalador que no es suyo.
+fn declared_dirs(p: &Platform, prog: &Program) -> Vec<String> {
+    said_dirs(p, prog, false)
+}
+
+/// Las carpetas que le hacen falta a un programa: las que dice y siempre la de su desinstalador,
+/// aunque sea uno común (Adobe, Autodesk, Battle.net). Para proteger lo de los demás se usan estas.
+pub(crate) fn needed_dirs(p: &Platform, prog: &Program) -> Vec<String> {
+    said_dirs(p, prog, true)
+}
+
+fn said_dirs(p: &Platform, prog: &Program, all: bool) -> Vec<String> {
     fn push_dir(dirs: &mut Vec<String>, d: String) {
         let d = winpath::clean(&d);
         // Una ruta relativa («Portal») no es ninguna carpeta: se parecería a cualquiera.
@@ -202,7 +212,7 @@ pub(crate) fn declared_dirs(p: &Platform, prog: &Program) -> Vec<String> {
             && let Some((exe, _)) = cmdline::split_command(&expanded, &|s| cmdline::is_file(p, s))
             && !is_system_path(p, &exe)
             && let Some(dir) = winpath::parent(&exe)
-            && is_own_dir(&keys, home.as_deref(), &exe, &winpath::clean(&dir)) {
+            && (all || is_own_dir(&keys, home.as_deref(), &exe, &winpath::clean(&dir))) {
             push(&mut dirs, dir);
         }
     }
@@ -257,7 +267,7 @@ fn in_install_root(p: &Platform, path: &str) -> bool {
 pub fn other_program_dirs(p: &Platform, prog: &Program, all: &[Program]) -> Vec<(String, String)> {
     all.iter()
         .filter(|o| o.id != prog.id)
-        .flat_map(|o| declared_dirs(p, o).into_iter().map(|d| (winpath::norm(&d), o.name.clone())))
+        .flat_map(|o| needed_dirs(p, o).into_iter().map(|d| (winpath::norm(&d), o.name.clone())))
         .collect()
 }
 
@@ -421,7 +431,12 @@ struct Ctx<'a> {
 
 impl<'a> Ctx<'a> {
     fn new(p: &'a Platform, prog: &'a Program, anchors: &'a Anchors, others: &'a [Program], progress: &'a dyn Fn(ScanEvent)) -> Self {
-        let keys = NameKeys::new(prog.search_name(), prog.publisher.as_deref());
+        let mut keys = NameKeys::new(prog.search_name(), prog.publisher.as_deref());
+        if prog.is_store() {
+            // Lo suyo está en su paquete: la carpeta «Realtek» no es de «Realtek Audio Console»,
+            // sino del controlador, que no sale en la lista.
+            (keys.name_is_brand, keys.first_word) = (false, String::new());
+        }
         let other_dirs = other_program_dirs(p, prog, others);
         let mut raw = anchors.dirs.clone();
         if raw.is_empty() {

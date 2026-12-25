@@ -66,10 +66,10 @@ pub struct Settings {
     /// Preguntar una vez al día si hay una versión nueva.
     pub check_updates: bool,
     pub last_update_check: Option<DateTime<Utc>>,
-    /// El archivo está pero no se entiende cuántos días hay que guardar lo que se quita.
-    #[serde(skip)]
-    pub days_unknown: bool,
 }
+
+/// Lo más que se guarda lo que se quita.
+pub const MAX_DAYS: u32 = 90;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -85,7 +85,6 @@ impl Default for Settings {
             show_components: false,
             check_updates: true,
             last_update_check: None,
-            days_unknown: false,
         }
     }
 }
@@ -115,8 +114,8 @@ impl Settings {
         const MAX_BYTES: u64 = 1 << 20;
         let Some(path) = path.filter(|p| p.exists()) else { return Self::default() };
         let text = std::fs::metadata(&path).is_ok_and(|m| m.len() <= MAX_BYTES).then(|| std::fs::read_to_string(&path).ok()).flatten();
-        let mut s = text.and_then(|t| Self::parse(&t)).unwrap_or(Self { days_unknown: true, ..Self::default() });
-        s.quarantine_days = s.quarantine_days.clamp(1, 90);
+        let mut s = text.and_then(|t| Self::parse(&t)).unwrap_or(Self { quarantine_days: MAX_DAYS, ..Self::default() });
+        s.quarantine_days = s.quarantine_days.clamp(1, MAX_DAYS);
         s
     }
 
@@ -125,6 +124,7 @@ impl Settings {
     fn parse(text: &str) -> Option<Self> {
         let read: serde_json::Map<String, serde_json::Value> = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
         let mut good = serde_json::Map::new();
+        // Si no se sabe cuántos días hay que guardar lo que se quita, los que más.
         let mut days_unknown = false;
         for (name, value) in read {
             good.insert(name.clone(), value);
@@ -133,12 +133,7 @@ impl Settings {
                 days_unknown |= name == "quarantine_days";
             }
         }
-        serde_json::from_value(good.into()).ok().map(|s| Self { days_unknown, ..s })
-    }
-
-    /// Los días que se guarda lo que se quita antes de borrarlo solo: si no se sabe, los que más.
-    pub fn expiry_days(&self) -> u32 {
-        if self.days_unknown { 90 } else { self.quarantine_days }
+        serde_json::from_value::<Self>(good.into()).ok().map(|s| if days_unknown { Self { quarantine_days: MAX_DAYS, ..s } } else { s })
     }
 
     pub fn load() -> Self {
@@ -188,11 +183,13 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let f = d.join("settings.json");
         // Sin saber cuántos días se querían, no se vacía nada antes de los que más se pueden pedir.
-        let unknown = Settings { days_unknown: true, ..Settings::default() };
-        assert!(unknown.expiry_days() == 90 && Settings::default().expiry_days() == 7);
+        let unknown = Settings { quarantine_days: 90, ..Settings::default() };
         for bad in [&b"{"[..], b"", b"\xff\xfe\x00garbage", b"[1,2]", b"null", b"{\"quarantine_days\":\"mucho\"}"] {
             std::fs::write(&f, bad).unwrap();
             assert_eq!(Settings::load_from(Some(f.clone())), unknown);
+            // Y siguen siendo esos después de guardar otra cosa y volver a abrir.
+            assert!(Settings { last_update_check: Some(Utc::now()), ..Settings::load_from(Some(f.clone())) }.save_to(Some(f.clone())));
+            assert_eq!(Settings::load_from(Some(f.clone())).quarantine_days, 90);
         }
         // Un directorio donde se espera el archivo tampoco debe fallar.
         assert_eq!(Settings::load_from(Some(d.clone())), unknown);
