@@ -15,10 +15,9 @@ pub fn system_language() -> Option<String> {
     #[cfg(not(windows))]
     {
         for var in ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"] {
-            if let Ok(v) = std::env::var(var) {
-                if !v.is_empty() && v != "C" && v != "POSIX" {
-                    return Some(v);
-                }
+            if let Ok(v) = std::env::var(var)
+                && !v.is_empty() && v != "C" && v != "POSIX" {
+                return Some(v);
             }
         }
         None

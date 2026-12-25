@@ -331,11 +331,10 @@ impl RaizApp {
             Act::Close => {
                 wz.cancel.store(true, Ordering::SeqCst);
                 // Salir de la revisión es dejarlo todo como está, pero el programa ya no está: se apunta.
-                if wz.step == Step::Review && wz.mode == Mode::Normal && !wz.executing {
-                    if let Some(mut r) = wz.report.take() {
-                        r.items.iter_mut().for_each(|i| i.selected = false);
-                        worker::wiz_execute(engine, tx, 0, wz.prog.clone(), r, ExecuteOptions { permanent, forced: false });
-                    }
+                if wz.step == Step::Review && wz.mode == Mode::Normal && !wz.executing
+                    && let Some(mut r) = wz.report.take() {
+                    r.items.iter_mut().for_each(|i| i.selected = false);
+                    worker::wiz_execute(engine, tx, 0, wz.prog.clone(), r, ExecuteOptions { permanent, forced: false });
                 }
                 let changed = wz.changed;
                 self.wizard = None;

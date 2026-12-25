@@ -36,6 +36,10 @@ SourceDir=..
 OutputBaseFilename=Raiz-instalador
 SetupIconFile=crates\raiz-gui\assets\raiz.ico
 WizardStyle=modern dynamic
+; Dibujos de tools\arte, uno por tamaño de pantalla.
+WizardImageFile=installer\arte\claro-202.png,installer\arte\claro-336.png,installer\arte\claro-534.png
+WizardImageFileDynamicDark=installer\arte\oscuro-202.png,installer\arte\oscuro-336.png,installer\arte\oscuro-534.png
+WizardSmallImageFile=installer\arte\icono-58.png,installer\arte\icono-97.png,installer\arte\icono-159.png
 Compression=lzma2/max
 SolidCompression=yes
 ShowLanguageDialog=auto
@@ -112,6 +116,17 @@ begin
     Log('No se pudo borrar del todo: ' + Dir);
 end;
 
+// Solo los archivos que escribe Raíz: en esas carpetas manda cada usuario, y esto corre como administrador.
+procedure DeleteSettings(const Roaming, Local: String);
+begin
+  DeleteFile(Roaming + '\Raiz\settings.json');
+  DeleteFile(Roaming + '\Raiz\settings.json.tmp');
+  RemoveDir(Roaming + '\Raiz');
+  DeleteFile(Local + '\Raiz\raiz.log');
+  DeleteFile(Local + '\Raiz\raiz.old.log');
+  RemoveDir(Local + '\Raiz');
+end;
+
 // Raíz pudo usarse con otra cuenta de administrador: se miran todas las del equipo.
 procedure DeleteProfileData;
 var
@@ -119,8 +134,7 @@ var
   Profile: String;
   I: Integer;
 begin
-  DeleteData(ExpandConstant('{userappdata}\Raiz'));
-  DeleteData(ExpandConstant('{localappdata}\Raiz'));
+  DeleteSettings(ExpandConstant('{userappdata}'), ExpandConstant('{localappdata}'));
   if not RegGetSubkeyNames(HKLM, 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList', Profiles) then
     Exit;
   for I := 0 to GetArrayLength(Profiles) - 1 do
@@ -128,10 +142,7 @@ begin
     if ((Pos('S-1-5-21-', Profiles[I]) = 1) or (Pos('S-1-12-1-', Profiles[I]) = 1)) and
       RegQueryStringValue(HKLM, 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\' + Profiles[I], 'ProfileImagePath', Profile) and
       (Profile <> '') then
-    begin
-      DeleteData(Profile + '\AppData\Roaming\Raiz');
-      DeleteData(Profile + '\AppData\Local\Raiz');
-    end;
+      DeleteSettings(Profile + '\AppData\Roaming', Profile + '\AppData\Local');
 end;
 
 // Sin la página de confirmación, el botón de las tareas ya instala y debe decirlo.

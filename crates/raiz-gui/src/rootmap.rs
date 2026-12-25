@@ -142,7 +142,7 @@ impl RootMap {
         let u = 0.20 + 0.78 * (0.5 + n as f32 * 0.618_034).fract();
         let s = u * main.len();
         let from = main.at(s);
-        let side = if n % 2 == 0 { 1.0 } else { -1.0 };
+        let side = if n.is_multiple_of(2) { 1.0 } else { -1.0 };
         let crowd = 1.0 / (1.0 + n as f32 * 0.025);
         let len = self.size.x.min(self.size.y) * rng.range(0.085, 0.165) * crowd;
         let mut ang = main.angle_at(s) + side * rng.range(0.75, 1.25);

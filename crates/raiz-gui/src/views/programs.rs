@@ -424,15 +424,14 @@ impl RaizApp {
 
         let biggest = st.order.iter().filter_map(|id| self.inv.get(id)).filter_map(|q| self.inv.size(q)).max().unwrap_or(1).max(1);
         let mut scroll = ScrollArea::vertical().id_salt("filas").auto_shrink([false, false]);
-        if std::mem::take(&mut st.scroll_to) {
-            if let Some(i) = st.selected.as_ref().and_then(|s| st.order.iter().position(|x| x == s)) {
-                let top = i as f32 * ROW;
-                let offset = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
-                if top < offset {
-                    scroll = scroll.vertical_scroll_offset((top - ROW * 0.5).max(0.0));
-                } else if top + ROW > offset + view.height() {
-                    scroll = scroll.vertical_scroll_offset(top + ROW * 1.5 - view.height());
-                }
+        if std::mem::take(&mut st.scroll_to)
+            && let Some(i) = st.selected.as_ref().and_then(|s| st.order.iter().position(|x| x == s)) {
+            let top = i as f32 * ROW;
+            let offset = ui.data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+            if top < offset {
+                scroll = scroll.vertical_scroll_offset((top - ROW * 0.5).max(0.0));
+            } else if top + ROW > offset + view.height() {
+                scroll = scroll.vertical_scroll_offset(top + ROW * 1.5 - view.height());
             }
         }
         ui.spacing_mut().item_spacing.y = 0.0;

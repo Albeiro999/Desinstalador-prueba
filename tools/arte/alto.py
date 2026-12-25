@@ -39,6 +39,8 @@ def svg(c, seed=11):
     add(f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}"><defs>')
     add(f'<linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">{stops(c["sky"])}</linearGradient><linearGradient id="soil" x1="0" y1="0" x2="0" y2="1">{stops(c["soil"])}</linearGradient>')
     add(f'<linearGradient id="root" x1="0" y1="0" x2="0" y2="1">{stops(c["root"])}</linearGradient>')
+    # El tallo se vuelve raíz poco a poco al entrar en la tierra.
+    add(f'<linearGradient id="stem" gradientUnits="userSpaceOnUse" x1="0" y1="{G - 34}" x2="0" y2="{G + 1}"><stop offset="0" stop-color="#4B8424"/><stop offset="1" stop-color="{c["root"][0][1] if isinstance(c["root"][0], tuple) else c["root"][0]}"/></linearGradient>')
     add('<linearGradient id="l1" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#5E9E2C"/><stop offset="1" stop-color="#93CC4B"/></linearGradient><linearGradient id="d1" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#2F6A1B"/><stop offset="1" stop-color="#4F9029"/></linearGradient>')
     add('<linearGradient id="l2" x1="1" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#5E9E2C"/><stop offset="1" stop-color="#8AC544"/></linearGradient><linearGradient id="d2" x1="1" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#2F6A1B"/><stop offset="1" stop-color="#478726"/></linearGradient>')
     add(f'<radialGradient id="halo"><stop offset="0" stop-color="{c["halo"][0]}" stop-opacity="{c["halo"][1]}"/><stop offset="1" stop-color="{c["halo"][0]}" stop-opacity="0"/></radialGradient>')
@@ -64,7 +66,7 @@ def svg(c, seed=11):
     # Brote: el del icono, más grande.
     k, cx, base = 1.95, W / 2, G - 6
     P = lambda x, y: (cx + (x - 128) * k, base + (y - 134) * k)
-    add(f'<path d="{ribbon(bez(P(128, 138), P(128, 116), P(132, 92), P(127, 62), 40), 26, 15)}" fill="#4B8424"/>')
+    add(f'<path d="{ribbon(bez(P(128, 138), P(128, 116), P(132, 92), P(127, 62), 40), 26, 15)}" fill="url(#stem)"/>')
     for n, (root, tip, bend, fat) in enumerate([(P(126, 64), P(219, -6), .10, .265), (P(129, 72), P(40, 22), -.10, .27)], 1):
         up, down, mid = leaf(root, tip, bend, fat)
         if n == 2: up, down = down, up

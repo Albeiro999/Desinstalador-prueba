@@ -159,24 +159,25 @@ $kept = Join-Path $quarantine "prueba\archivo.txt"
 New-Item -ItemType Directory -Force (Split-Path $kept), $userData[0], $userData[1] | Out-Null
 Set-Content $kept "guardado"
 Set-Content (Join-Path $userData[0] "settings.json") "{}"
-# Una ruta de más de 260 letras también se tiene que ir.
-$deep = Join-Path $userData[1] ((@("carpeta-con-un-nombre-bastante-largo-" + "x" * 30) * 4) -join "\")
-New-Item -ItemType Directory -Force $deep | Out-Null
-Set-Content (Join-Path $deep "hondo.txt") "x"
 $sid = "S-1-5-21-1-2-3-999"
 $profileKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid"
 $otherData = Join-Path $temp "otra-cuenta\AppData\Local\Raiz"
 New-Item -ItemType Directory -Force $otherData | Out-Null
+"raiz.log", "raiz.old.log", "ajeno.txt" | ForEach-Object { Set-Content (Join-Path $otherData $_) "x" }
 New-Item -Path $profileKey -Force | Out-Null
 Set-ItemProperty $profileKey ProfileImagePath (Join-Path $temp "otra-cuenta")
 try { Uninstall "desinstalar-guardando" } finally { Remove-Item $profileKey -Recurse -Force }
 Check (Test-Path $kept) "lo guardado por si acaso sigue"
-Check (-not (Test-Path $otherData)) "no quedan los datos de otra cuenta"
+Check ((Get-ChildItem $otherData).Name -eq "ajeno.txt") "de otra cuenta se va lo de Raíz y sigue lo que no lo es"
 Check-Gone $parentsBefore
 
 Install "instalar-de-nuevo" @()
 Check-Installed
 Remove-Item (Join-Path $quarantine "*") -Recurse -Force
+# Una ruta de más de 260 letras también se tiene que ir.
+$deep = Join-Path $store ((@("carpeta-con-un-nombre-bastante-largo-" + "x" * 30) * 4) -join "\")
+New-Item -ItemType Directory -Force $deep | Out-Null
+Set-Content (Join-Path $deep "hondo.txt") "x"
 # Un enlace dentro de la carpeta de Raíz no puede hacer que se borre lo que hay al otro lado.
 $outside = Join-Path $temp "ajeno"
 New-Item -ItemType Directory -Force $outside, $quarantine | Out-Null

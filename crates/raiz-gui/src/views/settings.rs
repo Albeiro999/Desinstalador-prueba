@@ -189,13 +189,11 @@ impl RaizApp {
                     open = Some(format!("https://github.com/{REPO}{path}"));
                 }
             }
-            if let Some(log) = crate::crash::log_path().filter(|_| !self.engine.is_demo()) {
-                if kit::link(ui, lang.pick("Archivo de registro", "Log file")).on_hover_text(lang.pick("Lo que Raíz ha ido haciendo. Sirve para contar un fallo.", "What Raíz has been doing. Useful to report a problem.")).clicked() {
-                    if let Err(e) = self.engine.p.sys.show_in_explorer(&log.to_string_lossy()) {
-                        let ctx = ui.ctx().clone();
-                        self.toast(&ctx, ToastKind::Error, e.to_string());
-                    }
-                }
+            if let Some(log) = crate::crash::log_path().filter(|_| !self.engine.is_demo())
+                && kit::link(ui, lang.pick("Archivo de registro", "Log file")).on_hover_text(lang.pick("Lo que Raíz ha ido haciendo. Sirve para contar un fallo.", "What Raíz has been doing. Useful to report a problem.")).clicked()
+                && let Err(e) = self.engine.p.sys.show_in_explorer(&log.to_string_lossy()) {
+                let ctx = ui.ctx().clone();
+                self.toast(&ctx, ToastKind::Error, e.to_string());
             }
         });
         if let Some(url) = open {
