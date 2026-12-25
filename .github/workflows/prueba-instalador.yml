@@ -1,0 +1,30 @@
+name: Prueba instalador
+on:
+  push:
+    branches: [v1-instalador-2]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        parte: [ventanas, casos]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          name: raiz-windows-x64
+          path: target/release
+          run-id: 51844093424
+          github-token: ${{ github.token }}
+      - shell: pwsh
+        run: ./.github/ventanas.ps1 -Part ${{ matrix.parte }}
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: capturas-${{ matrix.parte }}
+          path: capturas/
