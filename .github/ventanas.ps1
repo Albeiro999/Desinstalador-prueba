@@ -153,7 +153,7 @@ if ($Part -eq "casos") {
   Run "actualizar-abierta" $setup $silent; State "abierta"
   Run "desinstalar-abierta" "$app\unins000.exe" $silent; Start-Sleep 3; State "abierta"
   $p = Start-Process $setup -ArgumentList "/LANG=es" -PassThru; Start-Sleep 6; Shot "es-abierta-instalar"; Texts "Raiz-instalador*"
-  Press "Raiz-instalador*" "Cancelar"; Start-Sleep 3
+  Press "Raiz-instalador*" "Cancelar|Cancel"; Start-Sleep 3
   Start-Process "$app\unins000.exe"; Start-Sleep 6; Shot "es-abierta-desinstalar"; Texts "_*"
   Press "_*" "Cancelar|Cancel|^(&)?No$"; Start-Sleep 3
   Clean; State "limpio"

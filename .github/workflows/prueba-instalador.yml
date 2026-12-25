@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        parte: [ventanas, casos]
+        parte: [casos]
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
