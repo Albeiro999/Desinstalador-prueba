@@ -86,6 +86,7 @@ foreach ($r in $puestos) {
   if (-not $ensayo) { continue }
   Muestra $ensayo.report
   $items = @($ensayo.report.items)
+  $marca = { param($texto) @($items | Where-Object { $_.selected -and (Donde $_) -like "*$texto*" }).Count -gt 0 }
   # WinSCP trae una carpeta «PuTTY»: con los dos puestos, lo suyo tiene que seguir siendo suyo.
   if ($n -eq "WinSCP") { Comprueba (& $marca "Programs\WinSCP.lnk") "WinSCP marca su acceso del menú Inicio" }
   foreach ($c in @(@("$n acceso.lnk", "el acceso del escritorio"), @("CurrentVersion\Run -> $n", "el valor de Run"), @("Tarea: \$tarea", "la tarea"))) {
