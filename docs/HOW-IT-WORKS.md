@@ -45,7 +45,7 @@ The same name isn't always enough. `Google\Chrome` doesn't belong to “Chrome R
 - **Windows**, its folders and its keys.
 - **What another installed program uses.** It stays, and Raíz tells you which program needs it.
 - **Shared folders**, such as audio plug-in folders, or a maker's folder with more programs inside.
-- **Your user folder** and what hangs from it: Documents, Downloads, OneDrive or your projects.
+- **Your folders.** Your user folder, Documents, Downloads, OneDrive and AppData are never removed. Inside them it only offers the program's own folder and, if that is in Documents, unticked.
 - **What is yours.** Saved games, bookmarks, passwords, mail, messages, wallets and documents get their own section, unticked. If you choose to remove them, they are kept until you delete them yourself.
 - **What it can't read.** A denied permission, a missing drive or an odd path mean “unknown”, and the unknown is never offered.
 
@@ -77,7 +77,9 @@ Two things can't be undone: temporary files from **Clean-up**, and anything you 
 
 **Temporary files.** A closed list of places. In temporary folders, only what hasn't changed in 7 days, isn't in use and isn't named by anything that still has to run. If a document turns up, it is set apart and left unticked.
 
-**Startup.** It uses the same switches as Task Manager, so turning something off here shows there too, and you can turn it back on.
+**Startup.** It uses the same switches as Windows: what you turn off here also shows as off in Task Manager (or in Task Scheduler, if it is a task), and you can turn it back on. A program that is already open stays open until you close it. Services are only shown.
+
+**Size.** Raíz measures the program's folder. If it doesn't know where that is, it uses what its installer declared.
 
 **Last used.** It comes from what Windows notes when you open a program. If Windows doesn't know, Raíz says “No data” and doesn't count it as forgotten.
 

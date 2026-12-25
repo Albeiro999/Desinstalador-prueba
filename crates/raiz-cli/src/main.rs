@@ -672,8 +672,8 @@ fn print_outcome(cx: &Ctx, report: &ScanReport, record: Option<&Record>) {
             say!(cx, "{}", cx.t(format!("Borrado del todo: {}. No se puede deshacer.", cx.size(r.bytes)), format!("Deleted for good: {}. It can't be undone.", cx.size(r.bytes))));
         } else {
             say!(cx, "{}", cx.t(
-                format!("Guardado por si acaso: {}. Aún ocupa sitio en el disco hasta que lo vacíes (raiz-cli quarantine purge).", cx.size(r.bytes)),
-                format!("Kept just in case: {}. It still takes up disk space until you empty it (raiz-cli quarantine purge).", cx.size(r.bytes)),
+                format!("Guardado por si acaso: {}. Aún ocupa sitio en el disco. Para vaciarlo ya: raiz-cli quarantine delete {}", cx.size(r.bytes), r.id),
+                format!("Kept just in case: {}. It still takes up disk space. To empty it now: raiz-cli quarantine delete {}", cx.size(r.bytes), r.id),
             ));
             say!(cx, "{}", cx.t(
                 format!("Para devolverlo: raiz-cli quarantine restore {}  (el programa en sí no vuelve: habría que instalarlo otra vez).", r.id),
@@ -981,8 +981,8 @@ fn cmd_history(cx: &Ctx, json: bool) -> Result<()> {
     say!(cx, "\n{}", cx.t(format!("Liberado en total: {}.", cx.size(freed)), format!("Freed in total: {}.", cx.size(freed))));
     if kept > 0 {
         say!(cx, "{}", cx.t(
-            format!("Guardado por si acaso ahora: {}. Se libera al vaciarlo (raiz-cli quarantine purge).", cx.size(kept)),
-            format!("Kept just in case right now: {}. It is freed when you empty it (raiz-cli quarantine purge).", cx.size(kept)),
+            format!("Guardado por si acaso ahora: {}. Para verlo: raiz-cli quarantine list. Para vaciar algo: raiz-cli quarantine delete <id>", cx.size(kept)),
+            format!("Kept just in case right now: {}. To see it: raiz-cli quarantine list. To empty something: raiz-cli quarantine delete <id>", cx.size(kept)),
         ));
     }
     Ok(())
@@ -1070,8 +1070,9 @@ mod tests {
         let freed = out.lines().find(|l| l.starts_with("Liberado por el desinstalador: 250 MB")).expect("liberado");
         assert!(freed.ends_with('.'));
         let kept = out.lines().find(|l| l.starts_with("Guardado por si acaso: 300 MB")).expect("guardado");
-        assert!(kept.contains("Aún ocupa"));
         let id = e.history()[0].record.clone().unwrap();
+        // `purge` solo vacía lo que lleva días guardado: recién quitado no haría nada.
+        assert!(kept.contains("Aún ocupa") && kept.ends_with(&format!("raiz-cli quarantine delete {id}")), "{kept}");
         assert!(out.contains(&format!("raiz-cli quarantine restore {id}")));
         let h = ok(&e, Lang::Es, &["history"]);
         assert!(h.contains("Desinstalado") && h.contains("Liberado 250 MB") && h.contains("Guardado por si acaso 300 MB"), "{h}");

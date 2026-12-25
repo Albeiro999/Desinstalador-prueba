@@ -52,7 +52,7 @@ Encuentra las sobras de programas que ya no están, aunque no los quitaras con R
 <td>
 
 **Apagas lo que arranca solo**<br>
-Lo que se abre con Windows, con un interruptor para cada cosa. Lo que es mejor dejar encendido, te lo dice.
+Los programas que se abren con Windows, con un interruptor para cada uno. Si alguno es mejor dejarlo encendido, te lo dice.
 
 </td>
 </tr>
@@ -74,7 +74,7 @@ Y además:
 ## Por qué puedes fiarte
 
 - **Pruebas, no parecidos.** Cada cosa que encuentra trae escrito por qué es de ese programa. Solo se marca sola la que está demostrada.
-- **Se puede deshacer.** Lo que quita se guarda 7 días (o los que elijas) y lo devuelves con un botón, aunque se vaya la luz a mitad de camino. Solo los archivos temporales se borran para siempre, y te avisa antes.
+- **Se puede deshacer.** Lo que quita se guarda 7 días (o los que elijas) y lo devuelves con un botón, aunque se vaya la luz a mitad de camino. Los archivos temporales sí se borran para siempre, y te avisa antes.
 - **Lo tuyo no se toca.** Partidas guardadas, marcadores, contraseñas y documentos se enseñan aparte y nunca se marcan solos.
 - **Ni Windows ni otros programas.** Lo que usa otro programa se queda, y te dice cuál es.
 - **Sin anuncios, sin cuentas y sin espiarte.** Raíz solo se conecta para preguntar a GitHub si hay una versión nueva, y lo puedes apagar.
@@ -92,9 +92,9 @@ Y además:
 
 ## Preguntas
 
-**¿Libera memoria?** Sitio en el disco, sí. Memoria RAM, solo si el programa estaba abierto o arrancaba con Windows: al quitarlo, o al apagarlo en **Arranque**, deja de gastarla.
+**¿Libera memoria?** Sitio en el disco, sí. Memoria RAM, solo si el programa estaba abierto o arrancaba con Windows: al quitarlo deja de gastarla, y si lo apagas en **Arranque**, desde la próxima vez que enciendas el equipo.
 
-**¿Cuándo se libera el espacio?** Lo que borra el desinstalador del programa, al momento. Los restos que guarda Raíz por si acaso, cuando la abras pasados 7 días. O antes, si los vacías en **Historial**.
+**¿Cuándo se libera el espacio?** Lo que borra el desinstalador del programa, al momento. Los restos que guarda Raíz por si acaso, pasados 7 días: te avisa al abrirla y los borra la siguiente vez que la abras, con un día de margen. O antes, si los vacías en **Historial**.
 
 **¿Puedo recuperar un programa que quité?** Sus ajustes y sus archivos, sí, desde **Historial**. El programa en sí hay que instalarlo otra vez.
 

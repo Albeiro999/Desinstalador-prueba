@@ -43,7 +43,7 @@ Un nombre igual no siempre basta. `Google\Chrome` no es de «Chrome Remote Deskt
 - **Windows**, sus carpetas y sus claves.
 - **Lo que usa otro programa instalado.** Se queda en su sitio y Raíz te dice cuál es.
 - **Las carpetas compartidas**, como las de complementos de audio, o la de un fabricante con más programas dentro.
-- **Tu carpeta de usuario** y lo que cuelga de ella: Documentos, Descargas, OneDrive o tus proyectos.
+- **Tus carpetas.** La de usuario, Documentos, Descargas, OneDrive o AppData nunca se quitan. Dentro solo propone la del propio programa y, si está en Documentos, sin marcar.
 - **Lo tuyo.** Partidas guardadas, marcadores, contraseñas, correo, mensajes, carteras y documentos salen en su propia sección, sin marcar. Si decides quitarlos se guardan hasta que los borres tú.
 - **Lo que no puede leer.** Un permiso denegado, un disco que no está o una ruta rara significan «no se sabe», y entonces no se propone.
 
@@ -75,7 +75,9 @@ Hay dos cosas que no se pueden deshacer: los archivos temporales de **Limpieza**
 
 **Archivos temporales.** Una lista cerrada de sitios. En las carpetas temporales solo entra lo que lleva 7 días sin cambios, no está en uso y no lo nombra nada que tenga que ejecutarse. Si aparece un documento, va aparte y sin marcar.
 
-**Arranque.** Usa los mismos interruptores que el Administrador de tareas, así que apagar algo aquí se ve también allí y se puede volver a encender.
+**Arranque.** Usa los mismos interruptores que Windows: lo que apagues aquí sale apagado también en el Administrador de tareas (o en el Programador de tareas, si es una tarea) y se puede volver a encender. El programa que ya esté abierto sigue abierto hasta que lo cierres. Los servicios solo se enseñan.
+
+**Lo que ocupa.** Raíz mide la carpeta del programa. Si no sabe dónde está, usa lo que declaró su instalador.
 
 **Último uso.** Sale de lo que Windows apunta cuando abres un programa. Si Windows no lo sabe, Raíz pone «Sin datos» y no lo cuenta como olvidado.
 
