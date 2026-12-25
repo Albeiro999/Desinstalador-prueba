@@ -2,18 +2,23 @@
 ;   ISCC.exe "/DAppVersion=1.2.3" "/DBinDir=target\release" "/Odist" installer\raiz.iss
 
 #define Repo "https://github.com/Albeiro999/Desinstalador-prueba"
+#define AppGuid "A9C71637-4777-479D-A9A1-D8D85AA96070"
+; Las dos marcas que pone Raíz: la segunda se ve desde otra sesión de Windows.
+#define Mutexes "RaizEnMarcha,Global\RaizEnMarcha"
+; Windows solo admite números en los datos de versión: «1.0.0-beta.1» se queda en «1.0.0».
+#define NumVersion Pos("-", AppVersion) ? Copy(AppVersion, 1, Pos("-", AppVersion) - 1) : AppVersion
 
 [Setup]
 ; No cambiar nunca: es como Windows reconoce que Raíz ya está instalado.
-AppId={{A9C71637-4777-479D-A9A1-D8D85AA96070}
+AppId={{{#AppGuid}}
 AppName=Raíz
 AppVersion={#AppVersion}
 AppPublisher=Raíz
 AppPublisherURL={#Repo}
 AppSupportURL={#Repo}/issues
 AppUpdatesURL={#Repo}/releases
-AppMutex=RaizEnMarcha
-VersionInfoVersion={#AppVersion}
+AppMutex={#Mutexes}
+VersionInfoVersion={#NumVersion}
 VersionInfoProductName=Raíz
 VersionInfoProductTextVersion={#AppVersion}
 VersionInfoCompany=Raíz
@@ -88,6 +93,33 @@ Root: HKLM; Subkey: "Software\Classes\lnkfile\shell\Raiz"; Flags: deletekey dont
 Filename: "{app}\raiz.exe"; Description: "{cm:LaunchProgram,Raíz}"; Flags: postinstall nowait skipifsilent runascurrentuser
 
 [Code]
+var
+  MenuSynced: Boolean;
+
+// En silencio nadie puede contestar «cierra Raíz»: se sale con código 1 sin tocar nada.
+function InitializeSetup: Boolean;
+begin
+  Result := not (WizardSilent and CheckForMutexes('{#Mutexes}'));
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  Result := not (UninstallSilent and CheckForMutexes('{#Mutexes}'));
+end;
+
+// El menú también se pone y se quita desde los ajustes de Raíz: al actualizar manda cómo esté ahora.
+procedure SyncMenuTask;
+begin
+  MenuSynced := True;
+  if not RegKeyExists(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{{#AppGuid}}_is1') or
+    (ExpandConstant('{param:TASKS}{param:MERGETASKS}') <> '') then
+    Exit;
+  if RegKeyExists(HKLM, 'Software\Classes\exefile\shell\Raiz') then
+    WizardSelectTasks('menu')
+  else
+    WizardSelectTasks('!menu');
+end;
+
 function HasContent(const Dir: String): Boolean;
 var
   Item: TFindRec;
@@ -148,8 +180,11 @@ end;
 // Sin la página de confirmación, el botón de las tareas ya instala y debe decirlo.
 procedure CurPageChanged(CurPageID: Integer);
 begin
-  if CurPageID = wpSelectTasks then
-    WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
+  if CurPageID <> wpSelectTasks then
+    Exit;
+  WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
+  if not MenuSynced then
+    SyncMenuTask;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

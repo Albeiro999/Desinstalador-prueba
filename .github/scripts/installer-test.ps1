@@ -32,7 +32,7 @@ function Try-Check($what, [scriptblock]$test) {
 function Run($file, [string[]]$arguments, $seconds = 300) {
   $p = Start-Process -FilePath $file -ArgumentList $arguments -PassThru
   $null = $p.Handle  # sin esto, ExitCode puede quedar vacío
-  if (-not $p.WaitForExit($seconds * 1000)) { $p.Kill(); return "sin terminar" }
+  if (-not $p.WaitForExit($seconds * 1000)) { taskkill /T /F /PID $p.Id | Out-Null; return "sin terminar" }
   return $p.ExitCode
 }
 
@@ -99,6 +99,20 @@ function Check-Installed {
   }
 }
 
+# Con Raíz abierta, en silencio no se toca nada y se sale con código 1, sin ventanas que nadie vaya a cerrar.
+function Check-Open {
+  foreach ($name in "RaizEnMarcha", "Global\RaizEnMarcha") {
+    $mutex = New-Object System.Threading.Mutex($false, $name)
+    try {
+      foreach ($file in $Setup, $uninstaller) {
+        $code = Run $file @("/VERYSILENT", "/NORESTART") 60
+        Check ($code -eq 1) "con $name, $(Split-Path $file -Leaf) sale con código 1 ($code)"
+      }
+      Check (Test-Path $exe) "con $name no se ha quitado nada"
+    } finally { $mutex.Dispose() }
+  }
+}
+
 # El menú nuevo no puede convertirse en lo que pasa al hacer doble clic en un acceso directo.
 function Check-DoubleClick {
   Try-Check "un acceso directo se sigue abriendo como siempre" {
@@ -146,6 +160,12 @@ Try-Check "raiz-cli.exe list ve a Raíz" {
   $LASTEXITCODE -eq 0 -and (($json -join "`n" | ConvertFrom-Json).program.name -contains "Raíz")
 }
 
+Check-Open
+# Quitado desde los ajustes de Raíz, actualizar no lo vuelve a poner; puesto, lo deja.
+Remove-Item $menus -Recurse -ErrorAction SilentlyContinue
+Install "reinstalar-quitado-en-ajustes" @()
+Check-Menu $false
+Install "reinstalar-con-menu" @("/MERGETASKS=`"menu`"")
 Install "reinstalar" @()
 Check-Installed
 Check-Menu $true
