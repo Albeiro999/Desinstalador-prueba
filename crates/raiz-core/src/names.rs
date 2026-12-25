@@ -49,17 +49,9 @@ fn is_version_token(t: &str) -> bool {
 }
 
 /// Nombre de programa limpio: sin versión, arquitectura ni idioma. `Mozilla Firefox (x64 es-ES) 128.0` → `mozilla firefox`.
-/// «release» solo sobra delante de un número (`PuTTY release 0.81`).
 pub fn program_key(name: &str) -> String {
     // Los números de versión con puntos se pierden al normalizar, así que se filtran antes.
-    let mut words = name.split_whitespace().peekable();
-    let mut filtered = Vec::new();
-    while let Some(t) = words.next() {
-        let before_version = t.eq_ignore_ascii_case("release") && words.peek().is_some_and(|n| is_version_token(n));
-        if !before_version && !is_version_token(t) {
-            filtered.push(t);
-        }
-    }
+    let filtered: Vec<&str> = name.split_whitespace().filter(|t| !is_version_token(t)).collect();
     let norm = normalize(&filtered.join(" "));
     let tokens: Vec<&str> = norm
         .split(' ')
@@ -206,8 +198,6 @@ mod tests {
         assert_eq!(program_key("Mozilla Firefox (x64 es-ES) 128.0"), "mozilla firefox");
         assert_eq!(program_key("7-Zip 24.08 (x64)"), "7 zip");
         assert_eq!(program_key("Python 3.12.1 (64-bit)"), "python");
-        assert_eq!(program_key("PuTTY release 0.81 (64-bit)"), "putty");
-        assert_eq!(program_key("Press Release"), "press release");
         assert_eq!(publisher_key("Zoom Video Communications, Inc."), "zoom video communications");
         assert_eq!(publisher_key("Spotify AB"), "spotify");
     }
