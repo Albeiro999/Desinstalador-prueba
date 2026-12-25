@@ -14,7 +14,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh run download (Get-Content .github/ejecucion.txt).Trim() -R $env:GITHUB_REPOSITORY -n raiz-windows-x64 -D nueva
-          ./.github/scripts/ventana-real.ps1 -Exe (Resolve-Path nueva\raiz.exe)
+          python -m pip install -q uiautomation pywin32 pillow
+          $env:PYTHONUTF8 = 1
+          python -u .github/scripts/ventana_real.py (Resolve-Path nueva\raiz.exe) capturas
       - uses: actions/upload-artifact@v6
         if: always()
         with:
