@@ -19,6 +19,10 @@ use Hive::{CurrentUser as HKCU, LocalMachine as HKLM};
 
 /// Diferencia máxima (segundos) para considerar que algo se creó «a la vez» que el programa.
 const TIME_WINDOW_SECS: i64 = 600;
+/// Con esta diferencia como mucho parece del mismo instalador. Más allá, lo pudo crear cualquiera.
+const SAME_MOMENT_SECS: i64 = 120;
+
+mod traces;
 
 /// Órdenes de un solo uso. Las de siempre están en [`startup::RUN_KEYS`], con su interruptor.
 const RUN_ONCE: &[(Hive, &str)] = &[
@@ -121,11 +125,56 @@ fn web_app_dir(p: &Platform, prog: &Program) -> Option<String> {
     (!winpath::has_short_name(&dir) && !is_system_path(p, &dir)).then_some(dir)
 }
 
+/// Ejecuta guiones de otros: su carpeta no es la del programa cuyo desinstalador abre.
+fn is_interpreter(exe: &str) -> bool {
+    let name = winpath::file_name(exe).to_ascii_lowercase();
+    ["java", "javaw", "python", "pythonw", "py", "pyw", "node", "ruby", "rubyw", "perl", "wperl", "php", "dotnet", "mono", "autohotkey", "wish", "tclsh"]
+        .contains(&name.strip_suffix(".exe").unwrap_or(&name))
+}
+
+/// ¿La carpeta del desinstalador (o del icono) es del programa? No si es la de un intérprete, ni
+/// si el programa dice estar en otro sitio y esta no lleva su nombre (el desinstalador común de
+/// Adobe o de Autodesk). Una carpeta `{GUID}` es de un solo producto.
+fn is_own_dir(keys: &NameKeys, home: Option<&str>, exe: &str, dir: &str) -> bool {
+    let named = dir.split('\\').any(|s| keys.product_match(s) >= NameMatch::ExactShort);
+    let guid = winpath::file_name(dir).starts_with('{');
+    let near = home.is_none_or(|h| winpath::is_within(dir, h) || winpath::is_within(h, dir));
+    named || (!is_interpreter(exe) && (guid || near))
+}
+
 /// Carpetas candidatas del programa (sin validar): instalación, carpeta del desinstalador y del icono.
+/// Si lo declarado es la carpeta del fabricante y el producto está dentro, es la de dentro.
 pub fn raw_anchor_dirs(p: &Platform, prog: &Program) -> Vec<String> {
+    let keys = NameKeys::new(&prog.name, prog.publisher.as_deref());
+    let d = &p.dirs;
+    let roots = [&d.program_files, &d.program_files_x86, &d.local_app_data, &d.app_data, &d.program_data];
+    let mut out: Vec<String> = Vec::new();
+    for dir in declared_dirs(p, prog) {
+        let leaf = winpath::file_name(&dir);
+        let of_vendor = winpath::parent(&dir).is_some_and(|par| roots.iter().any(|r| winpath::eq(r, &par)))
+            && keys.vendor_match(&leaf)
+            && names::compact(&names::program_key(&leaf)) != keys.full;
+        let inside: Vec<String> = if of_vendor {
+            p.fs.list_dir(&dir).into_iter().filter(|e| e.is_dir && !e.is_link && keys.product_match(&e.name) >= NameMatch::ExactShort).map(|e| winpath::clean(&e.path)).collect()
+        } else {
+            Vec::new()
+        };
+        for x in if inside.is_empty() { vec![dir] } else { inside } {
+            if !out.iter().any(|o| winpath::eq(o, &x)) {
+                out.push(x);
+            }
+        }
+    }
+    out
+}
+
+/// Las carpetas tal y como las dice el programa. Para proteger lo de los demás se usan estas.
+pub(crate) fn declared_dirs(p: &Platform, prog: &Program) -> Vec<String> {
     fn push_dir(dirs: &mut Vec<String>, d: String) {
         let d = winpath::clean(&d);
-        if winpath::depth(&d) >= 1 && !dirs.iter().any(|x| winpath::eq(x, &d)) {
+        // Una ruta relativa («Portal») no es ninguna carpeta: se parecería a cualquiera.
+        let absolute = d.as_bytes().get(1..3) == Some(b":\\") || d.starts_with("\\\\");
+        if absolute && winpath::depth(&d) >= 1 && !dirs.iter().any(|x| winpath::eq(x, &d)) {
             dirs.push(d);
         }
     }
@@ -143,14 +192,17 @@ pub fn raw_anchor_dirs(p: &Platform, prog: &Program) -> Vec<String> {
     if let Some(loc) = prog.install_location.as_deref().filter(|s| !s.trim().is_empty()) {
         push(&mut dirs, p.expand_path(loc));
     }
+    let keys = NameKeys::new(&prog.name, prog.publisher.as_deref());
+    let home = dirs.first().cloned();
     let cmd = prog.uninstall_string.as_ref().or(prog.quiet_uninstall_string.as_ref());
     if let Some(cmd) = cmd {
         let expanded = p.expand(cmd);
         // Juegos desinstalados por su lanzador (steam://...): el ejecutable es del lanzador.
         if !expanded.contains("://")
-            && let Some((exe, _)) = cmdline::split_command(&expanded, &|s| p.fs.exists(s))
+            && let Some((exe, _)) = cmdline::split_command(&expanded, &|s| cmdline::is_file(p, s))
             && !is_system_path(p, &exe)
-            && let Some(dir) = winpath::parent(&exe) {
+            && let Some(dir) = winpath::parent(&exe)
+            && is_own_dir(&keys, home.as_deref(), &exe, &winpath::clean(&dir)) {
             push(&mut dirs, dir);
         }
     }
@@ -159,7 +211,8 @@ pub fn raw_anchor_dirs(p: &Platform, prog: &Program) -> Vec<String> {
         let path = strip_icon_index(&p.expand(icon));
         let ext = winpath::extension(&path).unwrap_or_default();
         if ["exe", "dll", "ico"].contains(&ext.as_str()) && !is_system_path(p, &path)
-            && let Some(dir) = winpath::parent(&path) {
+            && let Some(dir) = winpath::parent(&path)
+            && is_own_dir(&keys, None, &path, &winpath::clean(&dir)) {
             push(&mut dirs, dir);
         }
     }
@@ -177,7 +230,6 @@ pub fn raw_anchor_dirs(p: &Platform, prog: &Program) -> Vec<String> {
     // pero solo si está donde se instalan los programas o se llama como el programa
     // (`C:\Users\Ana\proyecto\bin` no convierte el proyecto en carpeta del programa).
     let generic_leaf = ["bin", "uninstall", "uninst", "uninstaller", "_uninstall", "x64", "x86", "program"];
-    let keys = NameKeys::new(&prog.name, prog.publisher.as_deref());
     let parents: Vec<String> = dirs
         .iter()
         .filter(|d| generic_leaf.contains(&winpath::file_name(d).to_lowercase().as_str()))
@@ -205,7 +257,7 @@ fn in_install_root(p: &Platform, path: &str) -> bool {
 pub fn other_program_dirs(p: &Platform, prog: &Program, all: &[Program]) -> Vec<(String, String)> {
     all.iter()
         .filter(|o| o.id != prog.id)
-        .flat_map(|o| raw_anchor_dirs(p, o).into_iter().map(|d| (winpath::norm(&d), o.name.clone())))
+        .flat_map(|o| declared_dirs(p, o).into_iter().map(|d| (winpath::norm(&d), o.name.clone())))
         .collect()
 }
 
@@ -254,6 +306,7 @@ pub fn prepare(p: &Platform, prog: &Program) -> Anchors {
         size_before: 0,
         guests: Vec::new(),
         startup: startup_states(p, &dirs),
+        exes: traces::executables(p, &dirs, 5_000).0,
         dirs,
         aliases,
     }
@@ -361,6 +414,9 @@ struct Ctx<'a> {
     vendor_dirs: Vec<String>,
     vendor_keys: Vec<(Hive, String)>,
     start_menu_dirs: Vec<String>,
+    /// CLSID y ProgID (en minúsculas) del programa.
+    clsids: HashSet<String>,
+    progids: HashSet<String>,
 }
 
 impl<'a> Ctx<'a> {
@@ -404,6 +460,8 @@ impl<'a> Ctx<'a> {
             vendor_dirs: Vec::new(),
             vendor_keys: Vec::new(),
             start_menu_dirs: Vec::new(),
+            clsids: HashSet::new(),
+            progids: HashSet::new(),
         }
     }
 
@@ -442,15 +500,33 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    /// Dentro de la carpeta del fabricante: ¿basta el nombre para marcarlo? El nombre entero sí; la
+    /// primera palabra sola (`Google\Chrome` al quitar Chrome Remote Desktop) solo si así se llama
+    /// además una carpeta del programa (`VideoLAN\VLC`).
+    fn vendor_child_confidence(&self, name: &str) -> Confidence {
+        let f = names::compact(&names::program_key(name));
+        let own = self.dirs.iter().any(|d| names::compact(&names::program_key(&winpath::file_name(d))) == f);
+        if own || self.keys.whole_match(name) { Confidence::High } else { Confidence::Medium }
+    }
+
     /// Otro programa instalado con un nombre que encaja igual o mejor con esta carpeta/clave.
-    fn name_owner(&self, name: &str, ours: NameMatch) -> Option<String> {
+    /// `siblings` son los nombres que tiene al lado: si la beta instalada tiene ahí la suya
+    /// (`Google\Chrome Beta`), la otra (`Google\Chrome`) no es de ella.
+    fn name_owner(&self, name: &str, ours: NameMatch, siblings: &dyn Fn() -> Vec<String>) -> Option<String> {
+        let has_its_own = |k: &NameKeys| {
+            k.preview && !self.keys.preview && !names::is_preview(name) && siblings().iter().any(|s| names::is_preview(s) && k.product_match(s) >= NameMatch::ExactShort)
+        };
         self.other_keys
             .iter()
             .find(|(k, _)| {
                 let theirs = k.product_match(name);
-                theirs >= NameMatch::ExactShort && theirs >= ours
+                theirs >= NameMatch::ExactShort && theirs >= ours && !has_its_own(k)
             })
             .map(|(_, n)| n.clone())
+    }
+
+    fn names_beside(&self, path: &str) -> Vec<String> {
+        winpath::parent(path).map(|d| self.p.fs.list_dir(&d).into_iter().map(|e| e.name).collect()).unwrap_or_default()
     }
 
     /// ¿Otro programa instalado es del mismo fabricante que esta carpeta?
@@ -538,7 +614,7 @@ impl<'a> Ctx<'a> {
         }
         let m = self.keys.product_match(name);
         if m > NameMatch::None {
-            if let Some(owner) = self.name_owner(name, m) {
+            if let Some(owner) = self.name_owner(name, m, &|| self.names_beside(&e.path)) {
                 self.exclude(e.path.clone(), ExcludeReason::SharedWith { program: owner });
                 return;
             }
@@ -565,13 +641,14 @@ impl<'a> Ctx<'a> {
             }
             let cm = self.keys.product_match(&c.name);
             if cm >= NameMatch::ExactShort {
-                if let Some(owner) = self.name_owner(&c.name, cm) {
+                if let Some(owner) = self.name_owner(&c.name, cm, &|| self.names_beside(&c.path)) {
                     self.exclude(c.path.clone(), ExcludeReason::SharedWith { program: owner });
                     continue;
                 }
                 let kind = if c.is_dir { LeftoverKind::Folder } else { LeftoverKind::File };
                 let ev = Evidence::VendorAndProduct { vendor: vendor.clone(), product: c.name.clone() };
-                self.add(kind, Target::Path { path: c.path.clone(), is_dir: c.is_dir }, Confidence::High.min(cap), ev);
+                let conf = self.vendor_child_confidence(&c.name).min(cap);
+                self.add(kind, Target::Path { path: c.path.clone(), is_dir: c.is_dir }, conf, ev);
                 found += 1;
             } else if cm == NameMatch::Partial && c.is_dir {
                 self.add(LeftoverKind::Folder, Target::Path { path: c.path.clone(), is_dir: true }, Confidence::Low, Evidence::PartialName { name: c.name.clone() });
@@ -641,7 +718,8 @@ impl<'a> Ctx<'a> {
                 if !names::is_distinctive(&key) || self.keys.vendor_match(&e.name) {
                     continue;
                 }
-                self.add(LeftoverKind::Folder, Target::Path { path: e.path.clone(), is_dir: true }, Confidence::Medium, Evidence::CreatedWithInstall { delta_secs: delta });
+                let conf = if delta.abs() <= SAME_MOMENT_SECS { Confidence::Medium } else { Confidence::Low };
+                self.add(LeftoverKind::Folder, Target::Path { path: e.path.clone(), is_dir: true }, conf, Evidence::CreatedWithInstall { delta_secs: delta });
             }
         }
     }
@@ -696,9 +774,13 @@ impl<'a> Ctx<'a> {
     fn consider_shortcut(&mut self, e: &FsEntry, msi: Option<&str>) {
         let Some(link) = lnk::read(self.p, &e.path) else { return };
         let target = Target::Path { path: e.path.clone(), is_dir: false };
+        // Si abre otro programa que está ahí, la carpeta de trabajo o el icono no bastan.
+        let opens: Vec<String> = [&link.target, &link.env_target].into_iter().flatten().map(|t| self.p.expand_path(t)).collect();
+        let other = opens.iter().any(|t| !self.in_anchor(t) && !is_system_path(self.p, t) && !is_interpreter(t) && cmdline::is_file(self.p, t));
         for path in link.paths() {
             if self.in_anchor(&path) {
-                self.add(LeftoverKind::Shortcut, target, Confidence::High, Evidence::ShortcutTarget { target: path });
+                let conf = if other { Confidence::Medium } else { Confidence::High };
+                self.add(LeftoverKind::Shortcut, target, conf, Evidence::ShortcutTarget { target: path });
                 return;
             }
         }
@@ -712,7 +794,7 @@ impl<'a> Ctx<'a> {
         let stem = winpath::file_name(&e.name);
         let stem = stem.strip_suffix(".lnk").or_else(|| stem.strip_suffix(".LNK")).unwrap_or(&stem).to_string();
         let m = self.keys.product_match(&stem);
-        if m >= NameMatch::ExactShort && self.name_owner(&stem, m).is_none()
+        if m >= NameMatch::ExactShort && self.name_owner(&stem, m, &|| self.names_beside(&e.path)).is_none()
             && let Some(t) = link.target.as_ref().or(link.env_target.as_ref()) {
             let t = self.p.expand_path(t);
             if !self.p.fs.exists(&t) {
@@ -732,7 +814,7 @@ impl<'a> Ctx<'a> {
                 let path = format!(r"{base}\{sub}");
                 let m = self.keys.product_match(&sub);
                 if m > NameMatch::None {
-                    if let Some(owner) = self.name_owner(&sub, m) {
+                    if let Some(owner) = self.name_owner(&sub, m, &|| self.p.reg.subkeys(hive, base)) {
                         self.exclude(format!(r"{}\{path}", hive.short()), ExcludeReason::SharedWith { program: owner });
                         continue;
                     }
@@ -752,16 +834,17 @@ impl<'a> Ctx<'a> {
                     let cm = self.keys.product_match(&child);
                     let cpath = format!(r"{path}\{child}");
                     if cm >= NameMatch::ExactShort {
-                        if let Some(owner) = self.name_owner(&child, cm) {
+                        if let Some(owner) = self.name_owner(&child, cm, &|| self.p.reg.subkeys(hive, &path)) {
                             self.exclude(format!(r"{}\{cpath}", hive.short()), ExcludeReason::SharedWith { program: owner });
                             continue;
                         }
                         let ev = Evidence::VendorAndProduct { vendor: sub.clone(), product: child.clone() };
-                        self.add(LeftoverKind::RegistryKey, Target::RegKey { hive, path: cpath }, Confidence::High, ev);
+                        let conf = self.vendor_child_confidence(&child);
+                        self.add(LeftoverKind::RegistryKey, Target::RegKey { hive, path: cpath }, conf, ev);
                         found += 1;
                     } else if cm == NameMatch::Partial {
                         self.add(LeftoverKind::RegistryKey, Target::RegKey { hive, path: cpath }, Confidence::Low, Evidence::PartialName { name: child.clone() });
-                    } else if self.key_tree_refs(hive, &cpath, 3) {
+                    } else if self.key_tree_refs(hive, &cpath, 3) && !self.key_tree_names_others(hive, &cpath, 3) {
                         let ev = Evidence::ReferencesInstallDir { data: format!(r"{}\{cpath}", hive.short()) };
                         self.add(LeftoverKind::RegistryKey, Target::RegKey { hive, path: cpath }, Confidence::High, ev);
                         found += 1;
@@ -779,6 +862,19 @@ impl<'a> Ctx<'a> {
 
     /// ¿Algún valor de la clave (o de sus subclaves, hasta `depth`) apunta al programa?
     fn key_tree_refs(&self, hive: Hive, path: &str, depth: usize) -> bool {
+        self.key_tree_any(hive, path, depth, &|s| self.refs(s))
+    }
+
+    /// ¿Nombra además la carpeta de otro programa? Entonces es de varios (`Acme\Comun`).
+    fn key_tree_names_others(&self, hive: Hive, path: &str, depth: usize) -> bool {
+        self.key_tree_any(hive, path, depth, &|s| {
+            let t = winpath::norm_text(&self.p.expand(s));
+            // Lo que contiene al programa (Steam, para un juego suyo) no cuenta.
+            self.other_dirs.iter().any(|(d, _)| !self.dir_norms.iter().any(|a| winpath::within_norm(a, d)) && winpath::text_references(&t, d))
+        })
+    }
+
+    fn key_tree_any(&self, hive: Hive, path: &str, depth: usize, hit: &dyn Fn(&str) -> bool) -> bool {
         let mut stack = vec![(path.to_string(), 0usize)];
         let mut visited = 0;
         while let Some((k, d)) = stack.pop() {
@@ -786,7 +882,7 @@ impl<'a> Ctx<'a> {
             if visited > 300 {
                 break;
             }
-            if self.p.reg.values(hive, &k).iter().any(|v| v.as_string().is_some_and(|s| self.refs(&s))) {
+            if self.p.reg.values(hive, &k).iter().any(|v| v.as_string().is_some_and(|s| hit(&s))) {
                 return true;
             }
             if d < depth {
@@ -856,7 +952,13 @@ impl<'a> Ctx<'a> {
                 if !seen.insert((*hive, format!("{exe}|{value}").to_lowercase())) {
                     continue;
                 }
-                if let Some(s) = self.p.reg.values(*hive, &kp).iter().filter_map(|v| v.as_string()).find(|s| self.refs(s)) {
+                // Manda el ejecutable; el valor `Path` de otro programa puede pasar por nuestra carpeta.
+                let own = if value.trim().is_empty() {
+                    self.p.reg.values(*hive, &kp).iter().filter_map(|v| v.as_string()).find(|s| self.refs(s))
+                } else {
+                    Some(value.clone()).filter(|s| self.refs(s))
+                };
+                if let Some(s) = own {
                     self.add(LeftoverKind::RegistryKey, Target::RegKey { hive: *hive, path: kp }, Confidence::High, Evidence::ReferencesInstallDir { data: s });
                 }
             }
@@ -919,6 +1021,26 @@ impl<'a> Ctx<'a> {
         None
     }
 
+    /// Verbos de una clase que abren el programa, y si la clase entera es suya. No lo es si quien
+    /// la abre es otro (`jpegfile`, `Python.File`): entonces solo se quita lo que se le añadió.
+    fn class_verbs(&self, hive: Hive, kp: &str) -> (Vec<String>, bool) {
+        let shell = format!(r"{kp}\shell");
+        let (mut ours, mut open, mut foreign) = (Vec::new(), None, false);
+        for verb in self.p.reg.subkeys(hive, &shell) {
+            let Some(cmd) = self.p.reg.string(hive, &format!(r"{shell}\{verb}\command"), "").filter(|c| !c.trim().is_empty()) else { continue };
+            let mine = self.refs(&cmd);
+            if verb.eq_ignore_ascii_case("open") {
+                open = Some(mine);
+            }
+            if mine {
+                ours.push(verb);
+            } else {
+                foreign = true;
+            }
+        }
+        (ours, open.unwrap_or(!foreign))
+    }
+
     fn scan_classes(&mut self) {
         let mut clsids: HashSet<String> = HashSet::new();
         let mut progids: HashSet<String> = HashSet::new();
@@ -947,19 +1069,22 @@ impl<'a> Ctx<'a> {
             let tb = format!(r"{base}\TypeLib");
             for g in self.p.reg.subkeys(hive, &tb) {
                 let gp = format!(r"{tb}\{g}");
-                let mut hit = false;
-                'outer: for ver in self.p.reg.subkeys(hive, &gp) {
+                // Varias versiones de un programa comparten GUID: solo si todas son suyas.
+                let (mut mine, mut foreign) = (false, false);
+                for ver in self.p.reg.subkeys(hive, &gp) {
                     for lcid in self.p.reg.subkeys(hive, &format!(r"{gp}\{ver}")) {
                         for plat in ["win32", "win64"] {
-                            if let Some(s) = self.p.reg.string(hive, &format!(r"{gp}\{ver}\{lcid}\{plat}"), "")
-                                && self.refs(&s) {
-                                hit = true;
-                                break 'outer;
+                            if let Some(s) = self.p.reg.string(hive, &format!(r"{gp}\{ver}\{lcid}\{plat}"), "") {
+                                if self.refs(&s) {
+                                    mine = true;
+                                } else {
+                                    foreign = true;
+                                }
                             }
                         }
                     }
                 }
-                if hit {
+                if mine && !foreign {
                     self.add(LeftoverKind::ComObject, Target::RegKey { hive, path: gp }, Confidence::High, Evidence::ClsidOfProgram { clsid: g.clone() });
                 }
             }
@@ -973,10 +1098,18 @@ impl<'a> Ctx<'a> {
                     continue;
                 }
                 let kp = format!(r"{base}\{top}");
-                if let Some(s) = self.class_key_refs(hive, &kp) {
-                    progids.insert(top.to_lowercase());
-                    let _ = s;
-                    self.add(LeftoverKind::FileAssociation, Target::RegKey { hive, path: kp }, Confidence::High, Evidence::ProgIdOfProgram { progid: top.clone() });
+                if self.class_key_refs(hive, &kp).is_some() {
+                    let (verbs, whole) = self.class_verbs(hive, &kp);
+                    let ev = Evidence::ProgIdOfProgram { progid: top.clone() };
+                    if whole && !safety::is_protected_key(hive, &kp) {
+                        progids.insert(top.to_lowercase());
+                        self.add(LeftoverKind::FileAssociation, Target::RegKey { hive, path: kp }, Confidence::High, ev);
+                    } else {
+                        for verb in verbs {
+                            let path = format!(r"{kp}\shell\{verb}");
+                            self.add(LeftoverKind::ShellExtension, Target::RegKey { hive, path }, Confidence::High, ev.clone());
+                        }
+                    }
                 }
             }
             let ab = format!(r"{base}\Applications");
@@ -1046,6 +1179,8 @@ impl<'a> Ctx<'a> {
                 self.add(LeftoverKind::ShellExtension, t, Confidence::High, Evidence::ClsidOfProgram { clsid: v.name.clone() });
             }
         }
+        self.clsids = clsids;
+        self.progids = progids;
     }
 
     // -------------------------------------------------------------- Servicios y tareas
@@ -1148,18 +1283,18 @@ impl<'a> Ctx<'a> {
         for dir in empty_dirs {
             self.add(LeftoverKind::Folder, Target::DirIfEmpty { path: dir }, Confidence::High, Evidence::EmptyAfterCleanup);
         }
-        let key_items: Vec<(Hive, String)> = self
+        let key_items: Vec<(Hive, String, Confidence)> = self
             .items
             .iter()
             .filter_map(|it| match &it.target {
-                Target::RegKey { hive, path } => Some((*hive, path.to_lowercase())),
+                Target::RegKey { hive, path } => Some((*hive, path.to_lowercase(), it.confidence)),
                 _ => None,
             })
             .collect();
         for (hive, path) in self.vendor_keys.clone() {
             let subs = self.p.reg.subkeys(hive, &path);
             let no_values = self.p.reg.values(hive, &path).is_empty();
-            let all_found = subs.iter().all(|s| key_items.contains(&(hive, format!(r"{path}\{s}").to_lowercase())));
+            let all_found = subs.iter().map(|s| format!(r"{path}\{s}").to_lowercase()).all(|s| key_items.iter().any(|(h, k, _)| *h == hive && *k == s));
             if !subs.is_empty() && no_values && all_found {
                 self.add(LeftoverKind::RegistryKey, Target::KeyIfEmpty { hive, path }, Confidence::High, Evidence::EmptyAfterCleanup);
             }
@@ -1170,16 +1305,15 @@ impl<'a> Ctx<'a> {
             for v in self.p.reg.values(hive, path) {
                 let Some(data) = v.as_string() else { continue };
                 let dl = data.to_lowercase();
-                let hit = key_items.iter().any(|(h, k)| {
-                    *h == hive && {
-                        let rel = k.split_once('\\').map(|x| x.1).unwrap_or(k);
-                        let dl_rel = dl.split_once('\\').map(|x| x.1).unwrap_or(&dl);
-                        dl_rel.starts_with(rel)
-                    }
+                // La clave o algo de dentro (`Acme\Foo`, no `Acme\Foo Beta`), con su misma seguridad.
+                let dl_rel = dl.split_once('\\').map(|x| x.1).unwrap_or(&dl);
+                let hit = key_items.iter().filter(|(h, k, _)| {
+                    let rel = k.split_once('\\').map(|x| x.1).unwrap_or(k);
+                    *h == hive && winpath::within_norm(dl_rel, rel)
                 });
-                if hit {
+                if let Some(conf) = hit.map(|(_, _, c)| *c).max() {
                     let t = Target::RegValue { hive, path: path.into(), name: v.name.clone() };
-                    self.add(LeftoverKind::RegistryValue, t, Confidence::High, Evidence::ReferencesInstallDir { data });
+                    self.add(LeftoverKind::RegistryValue, t, conf, Evidence::ReferencesInstallDir { data });
                 }
             }
         }
@@ -1248,7 +1382,7 @@ impl<'a> Ctx<'a> {
             .prog
             .uninstall_string
             .as_ref()
-            .and_then(|c| cmdline::split_command(&self.p.expand(c), &|s| self.p.fs.exists(s)))
+            .and_then(|c| cmdline::split_command(&self.p.expand(c), &|s| cmdline::is_file(self.p, s)))
             .is_some_and(|(exe, _)| self.p.fs.exists(&exe) && !is_system_path(self.p, &exe));
         let dir_has_files = self.dirs.first().is_some_and(|d| !self.p.fs.list_dir(d).is_empty());
         exe_exists || dir_has_files || self.prog.msi_product_code.is_some()
@@ -1330,6 +1464,7 @@ pub fn scan(
     ctx.scan_registry_refs();
     stage(ScanStage::Classes);
     ctx.scan_classes();
+    ctx.scan_traces();
     stage(ScanStage::Services);
     ctx.scan_services();
     stage(ScanStage::Tasks);
@@ -1341,6 +1476,9 @@ pub fn scan(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod ajeno_tests;
 
 #[cfg(test)]
 mod anchor_tests {

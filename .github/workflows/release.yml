@@ -61,7 +61,7 @@ jobs:
         shell: pwsh
         run: |
           $carpeta = New-Item -ItemType Directory -Path portable\Raiz
-          Copy-Item target\release\raiz.exe, target\release\raiz-cli.exe, README.md, LICENSE, LICENCIAS-DE-TERCEROS.txt -Destination $carpeta
+          Copy-Item target\release\raiz.exe, target\release\raiz-cli.exe, installer\LEEME.txt, LICENSE, LICENCIAS-DE-TERCEROS.txt -Destination $carpeta
           Compress-Archive -Path $carpeta -DestinationPath dist\Raiz-portable.zip
           $sumas = Get-Item dist\Raiz-instalador.exe, dist\Raiz-portable.zip | ForEach-Object { "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $($_.Name)`n" }
           Set-Content -Path dist\SHA256SUMS.txt -Value ($sumas -join "") -NoNewline -Encoding utf8NoBOM

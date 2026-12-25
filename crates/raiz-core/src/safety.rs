@@ -16,6 +16,14 @@ const WINDOWS_PROGRAM_DIRS: &[&str] = &[
     "microsoft.net", "msbuild", "dotnet", "package cache",
 ];
 
+/// Carpetas de primer nivel en los datos de programa y de usuario que crea Windows, o donde guardan
+/// cosas muchos programas a la vez. Lo de dentro sí se puede quitar, con pruebas.
+const WINDOWS_DATA_DIRS: &[&str] = &[
+    "comms", "connecteddevicesplatform", "crashdumps", "d3dscache", "elevateddiagnostics", "package cache", "packages",
+    "peerdistrepub", "placeholdertilelogofolder", "programs", "publishers", "regid.1991-06.com.microsoft",
+    "softwaredistribution", "ssh", "usoprivate", "usoshared", "virtualstore", "windowsholographicdevices",
+];
+
 /// Carpetas raíz que nunca se borran enteras (sí cosas dentro de ellas, con pruebas).
 fn root_dirs(d: &KnownDirs) -> Vec<&str> {
     vec![
@@ -72,6 +80,9 @@ pub fn is_protected_path_dirs(d: &KnownDirs, path: &str) -> bool {
     if winpath::has_short_name(&n) {
         return true;
     }
+    if is_error_report(d, &n) {
+        return false;
+    }
     // Perfiles: C:\Users\Quien y lo que cuelga directamente de él (Documentos, OneDrive,
     // proyectos...) nunca se tocan enteros. Las carpetas «.algo» sí: son configuración.
     if let Some(segs) = profile_segments(d, &n)
@@ -111,7 +122,11 @@ pub fn is_protected_path_dirs(d: &KnownDirs, path: &str) -> bool {
         if base.is_empty() {
             continue;
         }
-        let ms = format!("{}\\microsoft", norm(base));
+        let base = norm(base);
+        if n.strip_prefix(&format!("{base}\\")).is_some_and(|name| WINDOWS_DATA_DIRS.contains(&name)) {
+            return true;
+        }
+        let ms = format!("{base}\\microsoft");
         if n == ms {
             return true;
         }
@@ -140,8 +155,18 @@ pub fn is_protected_path_dirs(d: &KnownDirs, path: &str) -> bool {
             return true;
         }
     }
-    // Paquetes de Microsoft Store: los gestiona Windows.
-    !d.local_app_data.is_empty() && n == format!("{}\\packages", norm(&d.local_app_data))
+    false
+}
+
+/// ¿Es la carpeta de UN informe de cuelgue (`...\WER\ReportArchive\AppCrash_x`)? Es lo único
+/// de las carpetas de Windows en los datos de programa que se puede quitar.
+fn is_error_report(d: &KnownDirs, n: &str) -> bool {
+    [&d.program_data, &d.local_app_data].iter().filter(|b| !b.is_empty()).any(|base| {
+        ["reportarchive", "reportqueue"].iter().any(|queue| {
+            n.strip_prefix(&format!("{}\\microsoft\\windows\\wer\\{queue}\\", norm(base)))
+                .is_some_and(|leaf| !leaf.contains('\\') && (leaf.starts_with("appcrash_") || leaf.starts_with("apphang_")))
+        })
+    })
 }
 
 fn is_inside_start_menu(d: &KnownDirs, n: &str) -> bool {
@@ -162,13 +187,16 @@ const SHARED_SOFTWARE_KEYS: &[&str] = &[
     "mozilla", "javasoft", "oracle", "python", "apple inc.", "apple computer, inc.", "openssh", "wow6432node",
 ];
 
-pub fn is_protected_key(_hive: Hive, path: &str) -> bool {
+pub fn is_protected_key(hive: Hive, path: &str) -> bool {
     let p = path.trim_matches('\\').to_lowercase();
     if p.is_empty() {
         return true;
     }
     let parts: Vec<&str> = p.split('\\').collect();
     let n = parts.len();
+    if is_trace_key(hive, &parts) {
+        return false;
+    }
     // Nada de una o dos piezas: SOFTWARE, SYSTEM, Software\Microsoft, Software\Classes...
     if n < 2 {
         return true;
@@ -219,6 +247,29 @@ pub fn is_protected_key(_hive: Hive, path: &str) -> bool {
     }
 }
 
+/// Los rastros que están donde si no no se toca nada: una clave concreta, del nivel exacto.
+fn is_trace_key(hive: Hive, parts: &[&str]) -> bool {
+    match (hive, parts) {
+        (Hive::CurrentUser, ["control panel", "notifyiconsettings", id]) => id.chars().all(|c| c.is_ascii_digit()),
+        (Hive::CurrentUser, ["system", "gameconfigstore", "children", _]) => true,
+        (Hive::LocalMachine, ["system", "currentcontrolset", "services", "eventlog", _, _]) => true,
+        (_, ["software", rest @ ..]) => {
+            let rest = rest.strip_prefix(&["wow6432node"]).unwrap_or(rest);
+            match rest {
+                ["microsoft", "windows", "currentversion", "capabilityaccessmanager", "consentstore", _, "nonpackaged", exe] => exe.contains('#'),
+                ["microsoft", "windows", "currentversion", "explorer", "desktop" | "mycomputer", "namespace", clsid] => clsid.starts_with('{'),
+                ["microsoft", "windows", "currentversion", "explorer", "autoplayhandlers", "handlers", _] => true,
+                ["microsoft", "windows", "windows error reporting", "localdumps", exe] => exe.ends_with(".exe"),
+                ["microsoft", "radar", "heapleakdetection", "diagnosedapplications", exe] => exe.ends_with(".exe"),
+                ["microsoft", "tracing", key] => key.ends_with("_rasapi32") || key.ends_with("_rasmancs"),
+                ["microsoft", "edge", "nativemessaginghosts", _] => true,
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
 /// Claves dentro de `Classes` (lo que se ve como HKCR).
 fn is_protected_class_key(rest: &[&str]) -> bool {
     let Some(&top) = rest.first() else { return true };
@@ -227,7 +278,7 @@ fn is_protected_class_key(rest: &[&str]) -> bool {
         "cmdfile", "comfile", "regfile", "msi.package", "inffile", "txtfile", "htmlfile", "http", "https", "mailto",
         "clsid", "interface", "typelib", "appid", "installer", "local settings", "wow6432node", "systemfileassociations",
         "unknown", "applications", "mime", "protocols", "directshow", "media type", "mediafoundation", "shell",
-        "launcher.systemsettings", "microsoft.website", "ms-settings",
+        "launcher.systemsettings", "microsoft.website", "ms-settings", "jpegfile", "pngfile", "giffile", "paint.picture",
     ];
     const SYSTEM_EXTENSIONS: &[&str] = &[
         ".exe", ".dll", ".lnk", ".bat", ".cmd", ".com", ".reg", ".msi", ".inf", ".sys", ".txt", ".url", ".scr",
@@ -287,6 +338,13 @@ pub fn validate_anchor(p: &Platform, dir: &str, prog: &Program, other_dirs: &[(S
     if ["programs", "common", "shared", "bin", "temp", "games", "apps", "tools"].contains(&name.as_str()) {
         return Err("demasiado general".into());
     }
+    // La carpeta común de complementos (`Common Files\VST3`, `obs-plugins\64bit`) es de todos.
+    if ["vst", "vst2", "vst3", "vstplugins", "plug-ins", "plugins", "addons", "extensions", "obs-plugins"].contains(&name.as_str()) {
+        return Err("demasiado general".into());
+    }
+    if ["64bit", "32bit", "x64", "x86", "data", "mods"].contains(&name.as_str()) && other_dirs.iter().any(|(on, _)| n != *on && winpath::within_norm(&n, on)) {
+        return Err("demasiado general".into());
+    }
     for (on, other_name) in other_dirs {
         // La carpeta contiene la de otro programa (carpeta del fabricante, biblioteca de juegos)
         // o es la misma.
@@ -331,7 +389,7 @@ mod tests {
             r"C:\ProgramData\Raiz\quarantine\x", r"C:\Users\Ana\AppData\Local\Raiz\raiz.log", r"C:\Users\Ana\AppData\Roaming\Raiz", r"C:\Users\Ana\AppData\Local\Packages", r"D:\", r"\\server\share",
             r"C:\Program Files\Foo\..\..\Windows", r"C:\Windows.\System32", r"C:\PROGRA~1\WINDOW~1",
             r"C:\PROGRA~1\COMMON~1", r"C:\Users\Bob", r"C:\Users\Ana\OneDrive", r"C:\Users\Ana\source",
-            r"C:\Users\Bob\Documents",
+            r"C:\Users\Bob\Documents", r"C:\Users\Ana\AppData\Local\D3DSCache", r"C:\ProgramData\Package Cache", r"C:\Users\Ana\AppData\Local\VirtualStore",
         ] {
             assert!(is_protected_path_dirs(&d, p), "debería estar protegida: {p}");
         }
@@ -340,9 +398,32 @@ mod tests {
             r"C:\Users\Ana\AppData\Roaming\Mozilla\Firefox", r"C:\ProgramData\SearchBoost",
             r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Firefox.lnk",
             r"C:\Users\Ana\AppData\Local\Packages\Microsoft.MicrosoftSolitaireCollection_8wekyb3d8bbwe",
-            r"D:\Juegos\Hollow Grove",
+            r"D:\Juegos\Hollow Grove", r"C:\Users\Ana\AppData\Local\Programs\Cosa", r"C:\ProgramData\Package Cache\{5a1b}",
         ] {
             assert!(!is_protected_path_dirs(&d, p), "no debería estar protegida: {p}");
+        }
+    }
+
+    #[test]
+    fn los_rastros_permiten_solo_la_clave_exacta() {
+        use Hive::*;
+        for (h, k) in [
+            (CurrentUser, r"Control Panel\NotifyIconSettings"),
+            (CurrentUser, r"Control Panel\NotifyIconSettings\x"),
+            (LocalMachine, r"Control Panel\NotifyIconSettings\1"),
+            (CurrentUser, r"System\GameConfigStore\Children"),
+            (LocalMachine, r"SYSTEM\CurrentControlSet\Services\EventLog\Application"),
+            (LocalMachine, r"SOFTWARE\Microsoft\Tracing"),
+            (CurrentUser, r"Software\Microsoft\Edge\NativeMessagingHosts"),
+            (LocalMachine, r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged"),
+            (LocalMachine, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe"),
+            (LocalMachine, r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps"),
+        ] {
+            assert!(is_protected_key(h, k), "debería estar protegida: {k}");
+        }
+        let d = dirs();
+        for p in [r"C:\ProgramData\Microsoft\Windows\WER\ReportArchive", r"C:\ProgramData\Microsoft\Windows\WER\ReportArchive\Kernel_1", r"C:\ProgramData\Microsoft\Windows\WER\ReportArchive\AppCrash_a\x"] {
+            assert!(is_protected_path_dirs(&d, p), "debería estar protegida: {p}");
         }
     }
 

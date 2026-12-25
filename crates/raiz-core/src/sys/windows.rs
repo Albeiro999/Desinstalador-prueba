@@ -295,6 +295,18 @@ impl FileSystem for WinFs {
             .collect()
     }
 
+    fn try_list_dir(&self, path: &str) -> io::Result<Vec<FsEntry>> {
+        let dir = trim_trailing_sep(path);
+        std::fs::read_dir(guard::exact(dir))?
+            .map(|e| {
+                let e = e?;
+                let name = e.file_name().to_string_lossy().into_owned();
+                let md = e.metadata()?;
+                Ok(entry_from_meta(join_win(dir, &name), name, &md))
+            })
+            .collect()
+    }
+
     fn read_file(&self, path: &str, max_bytes: usize) -> Option<Vec<u8>> {
         let f = std::fs::File::open(guard::exact(path)).ok()?;
         let mut buf = Vec::new();

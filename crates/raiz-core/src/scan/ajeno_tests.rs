@@ -1,0 +1,349 @@
+//! «Lo que no es suyo»: equipos simulados con programas reales en los que nada de otro programa,
+//! de Windows o del usuario puede quedar marcado solo.
+
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use crate::engine::Engine;
+use crate::lnk;
+use crate::mem::{MemFs, MemRegistry, NullSystem};
+use crate::model::*;
+use crate::platform::{KnownDirs, Platform, RegValue};
+
+use Hive::{CurrentUser as HKCU, LocalMachine as HKLM};
+
+const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+
+struct Pc {
+    reg: Arc<MemRegistry>,
+    fs: Arc<MemFs>,
+}
+
+impl Pc {
+    fn new() -> Self {
+        Self { reg: Arc::new(MemRegistry::new()), fs: Arc::new(MemFs::new()) }
+    }
+
+    fn programa(&self, clave: &str, valores: &[(&str, &str)]) -> &Self {
+        for (n, v) in valores {
+            self.reg.put(HKLM, &format!(r"{UNINSTALL}\{clave}"), RegValue::sz(n, v));
+        }
+        self
+    }
+
+    fn valor(&self, hive: Hive, clave: &str, nombre: &str, dato: &str) -> &Self {
+        self.reg.put(hive, clave, RegValue::sz(nombre, dato));
+        self
+    }
+
+    fn archivos(&self, rutas: &[&str]) -> &Self {
+        for f in rutas {
+            self.fs.add_file(f, 10, SystemTime::UNIX_EPOCH);
+        }
+        self
+    }
+
+    /// Lo que Raíz encuentra al quitar `nombre` sin su desinstalador.
+    fn informe(&self, nombre: &str) -> ScanReport {
+        let dirs = KnownDirs::standard("Ana");
+        let e = Engine::new(Platform { reg: self.reg.clone(), fs: self.fs.clone(), sys: Arc::new(NullSystem::default()), env: Arc::new(dirs.env_map()), dirs, demo: true });
+        let prog = e.programs().into_iter().find(|p| p.name == nombre).expect("instalado");
+        let anchors = e.prepare(&prog);
+        e.scan(&prog, &anchors, ScanMode::Forced, &|_| {})
+    }
+
+    /// Lo que Raíz marca solo.
+    fn marcado(&self, nombre: &str) -> Vec<String> {
+        let r = self.informe(nombre);
+        // Las «si queda vacía» no se llevan nada de nadie.
+        let takes = |i: &&Leftover| i.selected && !matches!(i.target, Target::DirIfEmpty { .. } | Target::KeyIfEmpty { .. });
+        r.items.iter().filter(takes).map(|i| i.location().to_lowercase()).collect()
+    }
+}
+
+#[track_caller]
+fn no_marca(marcado: &[String], ajeno: &str) {
+    let a = ajeno.to_lowercase();
+    let mal: Vec<&String> = marcado.iter().filter(|m| m.contains(&a)).collect();
+    assert!(mal.is_empty(), "marca solo algo ajeno ({ajeno}): {mal:#?}");
+}
+
+#[track_caller]
+fn marca(marcado: &[String], suyo: &str) {
+    assert!(marcado.iter().any(|m| m.contains(&suyo.to_lowercase())), "falta lo suyo ({suyo}): {marcado:#?}");
+}
+
+/// IzPack: el desinstalador es un `.jar` que abre Java. La carpeta de Java no es del programa.
+#[test]
+fn un_desinstalador_en_java_no_se_lleva_java() {
+    let pc = Pc::new();
+    pc.programa("Mapeador", &[("DisplayName", "Mapeador"), ("InstallLocation", r"C:\Program Files\Mapeador"), ("UninstallString", r#""C:\Program Files\Java\jre-1.8\bin\javaw.exe" -jar "C:\Program Files\Mapeador\Uninstaller\uninstaller.jar""#)])
+        .archivos(&[r"C:\Program Files\Java\jre-1.8\bin\javaw.exe", r"C:\Program Files\Mapeador\Uninstaller\uninstaller.jar"]);
+    let m = pc.marcado("Mapeador");
+    marca(&m, r"c:\program files\mapeador");
+    no_marca(&m, r"\java\");
+}
+
+/// Python no dice dónde está (su entrada es el paquete de Package Cache): tampoco se borra.
+#[test]
+fn un_desinstalador_en_python_no_se_lleva_python() {
+    let pc = Pc::new();
+    let py = r"C:\Users\Ana\AppData\Local\Programs\Python\Python312";
+    pc.programa("Cosa", &[("DisplayName", "Cosa"), ("UninstallString", &format!(r#""{py}\python.exe" "C:\Users\Ana\AppData\Roaming\Cosa\quitar.py""#))])
+        .archivos(&[&format!(r"{py}\python.exe"), r"C:\Users\Ana\AppData\Roaming\Cosa\quitar.py"]);
+    no_marca(&pc.marcado("Cosa"), r"\python312");
+}
+
+/// Sin comillas, una carpeta que existe (`...\Acme\Foo`) no es el ejecutable de `...\Acme\Foo Beta\x.exe`.
+#[test]
+fn una_orden_sin_comillas_no_se_corta_en_una_carpeta() {
+    let pc = Pc::new();
+    pc.programa("FooBeta", &[("DisplayName", "Foo Beta"), ("UninstallString", r"C:\Program Files\Acme\Foo Beta\unins000.exe /S")])
+        .archivos(&[r"C:\Program Files\Acme\Foo Beta\unins000.exe", r"C:\Program Files\Acme\Foo\foo.exe", r"C:\Program Files\Acme\Otro\otro.exe"]);
+    let m = pc.marcado("Foo Beta");
+    marca(&m, r"c:\program files\acme\foo beta");
+    no_marca(&m, r"\acme\otro");
+    assert!(!m.iter().any(|x| x == r"c:\program files\acme" || x == r"c:\program files\acme\foo"), "{m:#?}");
+}
+
+/// Creative Cloud: todas sus aplicaciones se quitan con el mismo `Uninstaller.exe` de Adobe.
+#[test]
+fn el_desinstalador_comun_de_adobe_no_es_de_photoshop() {
+    let pc = Pc::new();
+    let hd = r"C:\Program Files (x86)\Common Files\Adobe\Adobe Desktop Common\HDBox";
+    pc.programa("PHSP_25_0", &[("DisplayName", "Adobe Photoshop 2024"), ("Publisher", "Adobe Inc."), ("InstallLocation", r"C:\Program Files\Adobe"), ("UninstallString", &format!(r#""{hd}\Uninstaller.exe" --uninstall=1 --sapCode=PHSP"#))])
+        .archivos(&[&format!(r"{hd}\Uninstaller.exe"), r"C:\Program Files\Adobe\Adobe Photoshop 2024\Photoshop.exe", r"C:\Program Files\Adobe\Adobe Photoshop 2023\Plug-ins\mio.8bf"]);
+    let m = pc.marcado("Adobe Photoshop 2024");
+    marca(&m, r"c:\program files\adobe\adobe photoshop 2024");
+    no_marca(&m, r"\hdbox");
+    no_marca(&m, "photoshop 2023");
+    assert!(!m.iter().any(|x| x == r"c:\program files\adobe"), "la carpeta entera de Adobe: {m:#?}");
+}
+
+/// Autodesk quita con su instalador común (`AdODIS`).
+#[test]
+fn el_instalador_comun_de_autodesk_no_es_de_autocad() {
+    let pc = Pc::new();
+    pc.programa("ACAD", &[("DisplayName", "AutoCAD 2024 - English"), ("Publisher", "Autodesk"), ("InstallLocation", r"C:\Program Files\Autodesk\AutoCAD 2024\"), ("UninstallString", r#""C:\Program Files\Autodesk\AdODIS\V1\Installer.exe" -q -i uninstall -m "C:\ProgramData\Autodesk\ODIS\metadata\x\bundleManifest.xml""#)])
+        .archivos(&[r"C:\Program Files\Autodesk\AdODIS\V1\Installer.exe", r"C:\Program Files\Autodesk\AutoCAD 2024\acad.exe"]);
+    let m = pc.marcado("AutoCAD 2024 - English");
+    marca(&m, "autocad 2024");
+    no_marca(&m, "adodis");
+}
+
+/// Un visor añade «Editar con…» al tipo JPEG de Windows: se quita su verbo, no el tipo.
+#[test]
+fn un_verbo_anadido_no_se_lleva_el_tipo_de_archivo() {
+    let pc = Pc::new();
+    let (jpg, py) = (r"SOFTWARE\Classes\jpegfile", r"SOFTWARE\Classes\Python.File");
+    pc.programa("Visor", &[("DisplayName", "Visor"), ("InstallLocation", r"C:\Program Files\Visor")])
+        .archivos(&[r"C:\Program Files\Visor\visor.exe"])
+        .valor(HKLM, &format!(r"{jpg}\shell\open\command"), "", r#"%SystemRoot%\System32\rundll32.exe "C:\Program Files\Windows Photo Viewer\PhotoViewer.dll", ImageView_Fullscreen %1"#)
+        .valor(HKLM, &format!(r"{jpg}\shell\EditarConVisor\command"), "", r#""C:\Program Files\Visor\visor.exe" "%1""#)
+        .valor(HKLM, &format!(r"{py}\shell\open\command"), "", r#""C:\Windows\py.exe" "%L""#)
+        .valor(HKLM, &format!(r"{py}\shell\visor\command"), "", r#""C:\Program Files\Visor\visor.exe" "%1""#)
+        .valor(HKLM, r"SOFTWARE\Classes\Visor.Doc\shell\open\command", "", r#""C:\Program Files\Visor\visor.exe" "%1""#);
+    let m = pc.marcado("Visor");
+    marca(&m, r"classes\jpegfile\shell\editarconvisor");
+    marca(&m, r"classes\python.file\shell\visor");
+    marca(&m, r"classes\visor.doc");
+    for tipo in ["jpegfile", "python.file"] {
+        assert!(!m.iter().any(|x| x.ends_with(&format!(r"classes\{tipo}"))), "se lleva el tipo {tipo}: {m:#?}");
+    }
+}
+
+/// Un complemento instalado en la carpeta de complementos de OBS no es dueño de los demás.
+#[test]
+fn un_complemento_no_se_lleva_la_carpeta_de_complementos() {
+    let pc = Pc::new();
+    let plugins = r"C:\Program Files\obs-studio\obs-plugins\64bit";
+    pc.programa("OBS", &[("DisplayName", "OBS Studio"), ("InstallLocation", r"C:\Program Files\obs-studio")])
+        .programa("Fondo", &[("DisplayName", "Fondo Virtual"), ("InstallLocation", plugins), ("UninstallString", &format!(r#""{plugins}\quitar-fondo.exe""#))])
+        .archivos(&[r"C:\Program Files\obs-studio\bin\64bit\obs64.exe", &format!(r"{plugins}\quitar-fondo.exe"), &format!(r"{plugins}\obs-websocket.dll")]);
+    no_marca(&pc.marcado("Fondo Virtual"), r"obs-plugins");
+}
+
+/// `RegisteredApplications`: `Software\Acme\Foo` es el principio de `Software\Acme\Foo Beta` (aquí
+/// una beta portátil, sin entrada de desinstalación).
+#[test]
+fn el_registro_de_aplicaciones_de_la_beta_no_se_toca() {
+    let pc = Pc::new();
+    let reg = r"SOFTWARE\RegisteredApplications";
+    pc.programa("Foo", &[("DisplayName", "Foo"), ("Publisher", "Acme"), ("InstallLocation", r"C:\Program Files\Foo")])
+        .archivos(&[r"C:\Program Files\Foo\foo.exe", r"C:\Program Files\Foo Beta\foo.exe"])
+        .valor(HKLM, r"SOFTWARE\Acme\Foo\Capabilities", "ApplicationName", "Foo")
+        .valor(HKLM, r"SOFTWARE\Acme\Foo Beta\Capabilities", "ApplicationName", "Foo Beta")
+        .valor(HKLM, reg, "Foo", r"SOFTWARE\Acme\Foo\Capabilities")
+        .valor(HKLM, reg, "Foo Beta", r"SOFTWARE\Acme\Foo Beta\Capabilities");
+    let m = pc.marcado("Foo");
+    marca(&m, "registeredapplications → foo");
+    no_marca(&m, "foo beta");
+}
+
+/// Un acceso del usuario a otro programa, con la carpeta del que se quita como carpeta de trabajo.
+#[test]
+fn un_acceso_a_otra_cosa_no_es_suyo_por_la_carpeta_de_trabajo() {
+    let pc = Pc::new();
+    pc.programa("Juego", &[("DisplayName", "Juego"), ("InstallLocation", r"C:\Program Files\Juego")])
+        .archivos(&[r"C:\Program Files\Juego\juego.exe", r"C:\Program Files\Editor\editor.exe"]);
+    let lnk = lnk::build(r"C:\Program Files\Editor\editor.exe", Some(r"C:\Program Files\Juego"), None, None);
+    pc.fs.add_file_bytes(r"C:\Users\Ana\Desktop\Editar mapas.lnk", lnk, SystemTime::UNIX_EPOCH);
+    let propio = lnk::build(r"C:\Program Files\Juego\juego.exe", None, None, None);
+    pc.fs.add_file_bytes(r"C:\Users\Ana\Desktop\Juego.lnk", propio, SystemTime::UNIX_EPOCH);
+    let m = pc.marcado("Juego");
+    marca(&m, r"desktop\juego.lnk");
+    no_marca(&m, "editar mapas");
+}
+
+/// Coincidir solo con la primera palabra no es prueba, tampoco dentro de la carpeta del fabricante.
+#[test]
+fn la_primera_palabra_no_basta_para_marcar() {
+    let pc = Pc::new();
+    pc.programa("CRD", &[("DisplayName", "Chrome Remote Desktop Host"), ("Publisher", "Google LLC"), ("InstallLocation", r"C:\Program Files (x86)\Google\Chrome Remote Desktop")])
+        .archivos(&[r"C:\Program Files (x86)\Google\Chrome Remote Desktop\host.exe", r"C:\Users\Ana\AppData\Local\Google\Chrome\User Data\Local State"])
+        .valor(HKCU, r"Software\Google\Chrome\BLBeacon", "version", "1");
+    let m = pc.marcado("Chrome Remote Desktop Host");
+    no_marca(&m, r"\google\chrome\");
+    assert!(!m.iter().any(|x| x.ends_with(r"\google\chrome")), "{m:#?}");
+}
+
+/// Sin el fabricante, «Amazon Photos» se queda en «Photos»: una carpeta suelta así no es prueba.
+#[test]
+fn una_palabra_corriente_no_basta_para_marcar() {
+    let pc = Pc::new();
+    pc.programa("Fotos", &[("DisplayName", "Amazon Photos"), ("Publisher", "Amazon.com, Inc."), ("InstallLocation", r"C:\Users\Ana\AppData\Local\Amazon Drive\Fotos")])
+        .archivos(&[r"C:\Users\Ana\AppData\Roaming\Photos\catalogo.db", r"C:\Users\Ana\AppData\Local\Amazon\Photos\c.db"])
+        .valor(HKCU, r"Software\Photos", "x", "1");
+    let m = pc.marcado("Amazon Photos");
+    marca(&m, r"local\amazon\photos");
+    no_marca(&m, r"roaming\photos");
+    no_marca(&m, r"software\photos");
+}
+
+/// Una `InstallLocation` relativa no es una carpeta: nada se le parece.
+#[test]
+fn una_carpeta_relativa_no_senala_nada() {
+    let pc = Pc::new();
+    pc.programa("Portal", &[("DisplayName", "Portal"), ("InstallLocation", "Portal")])
+        .valor(HKCU, RUN, "Otro", r#""D:\Cosas\Portal\otro.exe""#);
+    no_marca(&pc.marcado("Portal"), "otro");
+}
+
+/// Muchos VST dicen que están en la carpeta común de VST: dentro están los de todos.
+#[test]
+fn un_vst_no_se_lleva_la_carpeta_de_vst() {
+    let pc = Pc::new();
+    let vst = r"C:\Program Files\Common Files\VST3";
+    pc.programa("Eco", &[("DisplayName", "Eco Delay"), ("InstallLocation", vst)])
+        .archivos(&[&format!(r"{vst}\eco.vst3"), &format!(r"{vst}\otro-sinte.vst3")]);
+    no_marca(&pc.marcado("Eco Delay"), "vst3");
+}
+
+/// Java 8 y 17 registran la misma biblioteca de tipos, una versión cada uno.
+#[test]
+fn una_biblioteca_de_tipos_compartida_no_se_borra_entera() {
+    let pc = Pc::new();
+    let tlb = r"SOFTWARE\Classes\TypeLib\{5852F5E0-8BF4-11D4-A245-0080C6F74284}";
+    pc.programa("J8", &[("DisplayName", "Java 8 Update 401"), ("InstallLocation", r"C:\Program Files\Java\jre-1.8")])
+        .programa("J17", &[("DisplayName", "Java(TM) SE Development Kit 17.0.10"), ("InstallLocation", r"C:\Program Files\Java\jdk-17")])
+        .archivos(&[r"C:\Program Files\Java\jre-1.8\bin\wsdetect.dll", r"C:\Program Files\Java\jdk-17\bin\wsdetect.dll"])
+        .valor(HKLM, &format!(r"{tlb}\1.0\0\win64"), "", r"C:\Program Files\Java\jre-1.8\bin\wsdetect.dll")
+        .valor(HKLM, &format!(r"{tlb}\2.0\0\win64"), "", r"C:\Program Files\Java\jdk-17\bin\wsdetect.dll");
+    no_marca(&pc.marcado("Java 8 Update 401"), "typelib");
+}
+
+/// El `Path` de la entrada `App Paths` de otro programa pasa por la carpeta del que se quita.
+#[test]
+fn el_app_paths_de_otro_no_se_borra_por_su_variable_path() {
+    let pc = Pc::new();
+    let app = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\editor.exe";
+    pc.programa("Git", &[("DisplayName", "Git"), ("InstallLocation", r"C:\Program Files\Git")])
+        .archivos(&[r"C:\Program Files\Git\cmd\git.exe", r"C:\Program Files\Editor\editor.exe"])
+        .valor(HKLM, app, "", r"C:\Program Files\Editor\editor.exe")
+        .valor(HKLM, app, "Path", r"C:\Program Files\Editor;C:\Program Files\Git\cmd");
+    no_marca(&pc.marcado("Git"), "editor.exe");
+}
+
+/// Una clave común del fabricante que apunta a dos de sus programas no es de ninguno.
+#[test]
+fn una_clave_comun_del_fabricante_no_es_de_un_producto() {
+    let pc = Pc::new();
+    pc.programa("Editor", &[("DisplayName", "Acme Editor"), ("Publisher", "Acme"), ("InstallLocation", r"C:\Program Files\Acme\Editor")])
+        .programa("Visor", &[("DisplayName", "Acme Visor"), ("Publisher", "Acme"), ("InstallLocation", r"C:\Program Files\Acme\Visor")])
+        .archivos(&[r"C:\Program Files\Acme\Editor\e.exe", r"C:\Program Files\Acme\Visor\v.exe"])
+        .valor(HKLM, r"SOFTWARE\Acme\Comun", "Editor", r"C:\Program Files\Acme\Editor")
+        .valor(HKLM, r"SOFTWARE\Acme\Comun", "Visor", r"C:\Program Files\Acme\Visor");
+    no_marca(&pc.marcado("Acme Editor"), r"acme\comun");
+}
+
+/// Los restos de una versión anterior que ya no está no son de la de ahora.
+#[test]
+fn la_carpeta_de_otra_version_no_se_marca() {
+    let pc = Pc::new();
+    pc.programa("Blender", &[("DisplayName", "Blender 4.1"), ("InstallLocation", r"C:\Program Files\Blender Foundation\Blender 4.1")])
+        .archivos(&[r"C:\Program Files\Blender Foundation\Blender 4.1\blender.exe", r"C:\ProgramData\Blender 3.6\mio.blend1"]);
+    no_marca(&pc.marcado("Blender 4.1"), "3.6");
+}
+
+/// 32 y 64 bits con el mismo nombre y versión pero en carpetas distintas son dos instalaciones:
+/// si la de 32 desaparece de la lista, sus carpetas parecen restos de la otra.
+#[test]
+fn dos_arquitecturas_con_el_mismo_nombre_salen_las_dos() {
+    let pc = Pc::new();
+    let wow = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Codec32";
+    pc.programa("Codec64", &[("DisplayName", "Codec"), ("DisplayVersion", "1.0"), ("InstallLocation", r"C:\Program Files\Codec")])
+        .valor(HKLM, wow, "DisplayName", "Codec")
+        .valor(HKLM, wow, "DisplayVersion", "1.0")
+        .valor(HKLM, wow, "InstallLocation", r"C:\Program Files (x86)\Codec")
+        .archivos(&[r"C:\Program Files\Codec\c.dll", r"C:\Program Files (x86)\Codec\c.dll"]);
+    // Se quita una de las dos: las carpetas de la otra no van con ella.
+    let m = pc.marcado("Codec");
+    assert!(m.contains(&r"c:\program files\codec".to_string()) != m.contains(&r"c:\program files (x86)\codec".to_string()), "{m:#?}");
+}
+
+/// Con la beta instalada al lado, lo de la normal se quita entero; y si la beta no tiene nada con su
+/// nombre, puede que sean la misma carpeta: se queda.
+#[test]
+fn con_la_beta_instalada_se_quita_lo_de_la_normal_y_nada_de_la_beta() {
+    let roaming = r"C:\Users\Ana\AppData\Roaming\Acme";
+    let pc = |con_lo_suyo: bool| {
+        let pc = Pc::new();
+        pc.programa("Navegador", &[("DisplayName", "Acme Navegador"), ("Publisher", "Acme"), ("InstallLocation", r"C:\Program Files\Acme\Navegador")])
+            .programa("NavegadorBeta", &[("DisplayName", "Acme Navegador Beta"), ("Publisher", "Acme"), ("InstallLocation", r"C:\Program Files\Acme\Navegador Beta")])
+            .valor(HKCU, r"Software\Acme\Navegador", "Tema", "oscuro")
+            .archivos(&[r"C:\Program Files\Acme\Navegador\n.exe", r"C:\Program Files\Acme\Navegador Beta\n.exe", &format!(r"{roaming}\Navegador\perfil.db")]);
+        if con_lo_suyo {
+            pc.valor(HKCU, r"Software\Acme\Navegador Beta", "Tema", "claro").archivos(&[&format!(r"{roaming}\Navegador Beta\perfil.db")]);
+        }
+        pc
+    };
+    let m = pc(true).marcado("Acme Navegador");
+    marca(&m, r"roaming\acme\navegador");
+    marca(&m, r"hkcu\software\acme\navegador");
+    no_marca(&m, "beta");
+    let m = pc(true).marcado("Acme Navegador Beta");
+    marca(&m, r"roaming\acme\navegador beta");
+    assert!(m.iter().all(|x| !x.contains(r"acme\navegador") || x.contains("beta")), "{m:#?}");
+    // Sin nada con su nombre, la beta usa la misma carpeta (o no se sabe).
+    let m = pc(false).marcado("Acme Navegador");
+    no_marca(&m, r"roaming\acme");
+    no_marca(&m, r"hkcu\software\acme");
+}
+
+/// Crearse a la misma hora es poca prueba: a los 9 minutos lo pudo crear cualquiera, y lo de Windows ni se enseña.
+#[test]
+fn coincidir_en_la_hora_es_poca_prueba() {
+    let pc = Pc::new();
+    let t = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    pc.programa("Cosa", &[("DisplayName", "Cosa Fina"), ("InstallLocation", r"C:\Program Files\Cosa Fina")]);
+    for (dir, after) in [(r"C:\Program Files\Cosa Fina", 0), (r"C:\ProgramData\Lumbrera", 40), (r"C:\ProgramData\Gestoria", 540), (r"C:\Users\Ana\AppData\Local\D3DSCache", 5), (r"C:\ProgramData\Tardona", 700)] {
+        pc.fs.add_dir(dir, t + std::time::Duration::from_secs(after));
+    }
+    let r = pc.informe("Cosa Fina");
+    let conf = |name: &str| r.items.iter().find(|i| i.location().ends_with(name)).map(|i| (i.confidence, i.selected));
+    assert_eq!(conf("Lumbrera"), Some((Confidence::Medium, false)));
+    assert_eq!(conf("Gestoria"), Some((Confidence::Low, false)));
+    assert_eq!(conf("D3DSCache"), None);
+    assert_eq!(conf("Tardona"), None);
+}

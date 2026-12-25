@@ -1,0 +1,35 @@
+RAÍZ
+Quita los programas de raíz: el programa y todo lo que dejó por el equipo.
+
+Abre raiz.exe. No hay que instalar nada.
+
+- Windows pide permiso de administrador: sin él no se pueden quitar programas.
+- Si dice que «protegió su PC», pulsa «Más información» y luego «Ejecutar de todas formas».
+- raiz-cli.exe hace lo mismo desde una terminal. Empieza por: raiz-cli --help
+
+Para quitar Raíz:
+1. En Historial, devuelve o vacía lo que quede guardado por si acaso.
+2. En Ajustes, apaga «Desinstalar con Raíz» si lo encendiste.
+3. Borra esta carpeta y las carpetas Raiz de %APPDATA%, %LOCALAPPDATA% y %PROGRAMDATA%.
+
+Ayuda y versiones nuevas: https://github.com/Albeiro999/Desinstalador-prueba
+
+
+------------------------------------------------------------------------------
+
+
+RAÍZ ("root" in Spanish)
+Removes a program and everything it left around your PC.
+
+Open raiz.exe. There is nothing to install.
+
+- Windows asks for administrator permission: without it, programs cannot be removed.
+- If it says it "protected your PC", click "More info" and then "Run anyway".
+- raiz-cli.exe does the same from a terminal. Start with: raiz-cli --help
+
+To remove Raíz:
+1. In History, put back or empty whatever is still kept just in case.
+2. In Settings, turn off "Uninstall with Raíz" if you turned it on.
+3. Delete this folder and the Raiz folders in %APPDATA%, %LOCALAPPDATA% and %PROGRAMDATA%.
+
+Help and new versions: https://github.com/Albeiro999/Desinstalador-prueba

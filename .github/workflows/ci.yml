@@ -96,3 +96,7 @@ jobs:
       - name: Pruebas con programas reales
         shell: pwsh
         run: ./.github/scripts/e2e.ps1 -Cli target\release\raiz-cli.exe
+      - name: Lo que guardó la 0.1.2 se puede devolver
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: ./.github/scripts/de-la-0.1.ps1 -Cli target\release\raiz-cli.exe

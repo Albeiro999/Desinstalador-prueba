@@ -142,6 +142,15 @@ pub fn load(p: &Platform) -> Vec<HistoryEvent> {
     events
 }
 
+/// Guarda el estado de cada cosa mientras su entrada aún se puede leer.
+pub(crate) fn persist(p: &Platform) -> io::Result<()> {
+    let dir = dir(p).ok_or(io::ErrorKind::NotFound)?;
+    let path = winpath::join(&dir, FILE);
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let data = serde_json::to_vec_pretty(&merged(p, read(p, &path)?)).map_err(io::Error::other)?;
+    p.fs.write_atomic(&path, &data)
+}
+
 /// Apunta algo que se acaba de quitar. Un archivo ilegible se aparta y se empieza de nuevo.
 pub fn add(p: &Platform, event: HistoryEvent) -> io::Result<()> {
     let dir = dir(p).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, crate::quarantine::NO_STORE))?;
