@@ -93,6 +93,11 @@ for pagina in ["Inicio", "Programas", "Limpieza", "Arranque", "Historial", "Ajus
     time.sleep(3.5)
     foto(h, "real-" + pagina)
     oye(h, 40)
+    if pagina == "Programas":
+        for filtro in ["De la Store", "Componentes", "Todos"]:
+            if pulsar(h, filtro):
+                time.sleep(1.5)
+                foto(h, "real-filtro-" + filtro.replace(" ", "-"))
 p.kill()
 for nombre, tema, idioma, vista in [("oscuro-inicio", "dark", "es", "home"), ("claro-asistente", "light", "es", "wizard"), ("oscuro-hecho", "dark", "en", "wizard-done")]:
     p, h = abrir(["--demo"], tema, idioma, {"RAIZ_SCREENSHOT_VIEW": vista})
