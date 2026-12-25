@@ -376,6 +376,22 @@ fn path_entry_keeps_kind_and_position() {
 }
 
 #[test]
+fn path_con_huecos_vuelve_identico() {
+    let (p, reg, _fs) = mem_platform();
+    let env = r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
+    let before = r"C:\A;;C:\Foo\bin;C:\Bar;";
+    reg.put(Hive::LocalMachine, env, RegValue::expand_sz("Path", before));
+    let item = leftover(
+        LeftoverKind::PathEntry,
+        Target::PathEntry { hive: Hive::LocalMachine, path: env.into(), name: "Path".into(), entry: r"C:\Foo\bin".into() },
+    );
+    let rec = execute(&p, "Foo", &[item], &[], false).unwrap();
+    assert_eq!(reg.string(Hive::LocalMachine, env, "Path").unwrap(), r"C:\A;;C:\Bar;");
+    restore(&p, &rec.id).unwrap();
+    assert_eq!(reg.string(Hive::LocalMachine, env, "Path").unwrap(), before);
+}
+
+#[test]
 fn empty_containers_only_when_empty() {
     let (p, reg, fs) = mem_platform();
     let now = SystemTime::now();

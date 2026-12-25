@@ -915,8 +915,8 @@ fn restore_one(p: &Platform, guard: &Guard, dir: &str, e: &Entry, same_user: boo
             let v = p.reg.value(*hive, path, name).unwrap_or_else(|| RegValue::expand_sz(name, ""));
             let current = v.as_string().unwrap_or_default();
             let want = winpath::norm(&p.expand(entry));
-            let mut parts: Vec<String> =
-                current.split(';').filter(|s| !s.trim().is_empty()).map(str::to_string).collect();
+            // Los huecos («;;» o «;» al final) se conservan: cuentan para la posición y para dejarlo igual.
+            let mut parts: Vec<String> = if current.is_empty() { Vec::new() } else { current.split(';').map(str::to_string).collect() };
             if !parts.iter().any(|x| winpath::norm(&p.expand(x.trim())) == want) {
                 parts.insert((*index).min(parts.len()), entry.clone());
                 p.reg.set_value(*hive, path, &string_value(&v, &parts.join(";"))).map_err(|e| e.to_string())?;
