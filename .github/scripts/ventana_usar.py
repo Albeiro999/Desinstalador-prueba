@@ -105,6 +105,13 @@ def espera(*que, seg=60, tipo=None, exacto=False):
 
 def pulsa(*que, seg=30, tipo=None, exacto=False):
     x = espera(*que, seg=seg, tipo=tipo, exacto=exacto)
+    # Una persona espera a que la pantalla se quede quieta antes de pulsar.
+    for _ in range(12):
+        time.sleep(0.45)
+        y = busca(*que, tipo=tipo, exacto=exacto)
+        if x and y and (x[1].left, x[1].top, x[1].right, x[1].bottom) == (y[1].left, y[1].top, y[1].right, y[1].bottom):
+            break
+        x = y
     if not x:
         comprueba(f"está «{que[0]}»", False)
         return False
@@ -172,22 +179,22 @@ def toca(*que, **k):
 def ficha(n):
     """Busca un programa y abre su desinstalación con el ratón."""
     escribe(n)
-    time.sleep(1)
-    if not busca("Desinstalar " + n, tipo="ButtonControl"):
-        toca(n, tipo="ListItemControl", seg=15)
-    toca("Desinstalar " + n, tipo="ButtonControl", seg=15)
-    if not espera("Sin preguntas", "Desinstalar", seg=60):
+    toca(n, tipo="ListItemControl", seg=20)
+    time.sleep(0.6)
+    foto("0-ficha-" + "".join(c for c in n if c.isalnum()))
+    toca("Desinstalar", exacto=True, tipo="ButtonControl", seg=20)
+    if not espera("Sin preguntas", seg=90):
         raise Falta("la primera pantalla")
 
 
 def restos(n, foto_n):
-    x = espera("Quitar ", "Terminar sin quitar nada", "Volver a intentarlo", seg=200, tipo="ButtonControl")
+    x = espera("Quitar 1", "Quitar 2", "Quitar 3", "Quitar 4", "Quitar 5", "Quitar 6", "Quitar 7", "Quitar 8", "Quitar 9", "Terminar sin quitar nada", "Volver a intentarlo", seg=200, tipo="ButtonControl")
     foto(foto_n + "-restos")
-    di("restos:", x and x[0], "|", [t for t, *_ in nodos() if t][:50])
+    di("restos:", x and x[0], "|", [t for t, *_ in nodos() if t][6:60])
     if not x:
         raise Falta("los restos")
     comprueba(f"{n} ya no está en la lista de Windows", not en_lista(n))
-    toca("Quitar ", "Terminar sin quitar nada", tipo="ButtonControl")
+    toca(x[0], exacto=True, tipo="ButtonControl")
     if not espera("Listo", seg=90, exacto=True, tipo="ButtonControl"):
         raise Falta("el final")
     time.sleep(2)
