@@ -902,6 +902,11 @@ fn vlc(c: &Ctx, out: &mut Vec<Official>) {
     c.sz(LM, r"SOFTWARE\VideoLAN\VLC", "InstallDir", &dir);
     c.sz(LM, r"SOFTWARE\VideoLAN\VLC", "Version", "3.0.21");
     let ap = c.app_path("vlc.exe", &exe, &dir);
+    // Lo que Windows apunta aparte y el desinstalador no toca.
+    c.sz(CU, r"Software\Microsoft\DirectX\UserGpuPreferences", &exe, "GpuPreference=2;");
+    c.sz(CU, r"Control Panel\NotifyIconSettings\1372646215931423401", "ExecutablePath", r"{6D809377-6AF0-444B-8957-A3773F02200E}\VideoLAN\VLC\vlc.exe");
+    let crash = format!(r"{}\Microsoft\Windows\WER\ReportArchive\AppCrash_vlc.exe_5d0c1a7e", d.program_data);
+    c.text(&format!(r"{crash}\Report.wer"), &format!("Version=1\r\nEventType=APPCRASH\r\nAppPath={exe}\r\n"), t2);
     c.lnk(&format!(r"{}\VideoLAN\VLC media player.lnk", d.common_start_menu), &exe, "", &dir, t2);
     let un = c.uninstall(&Entry {
         branch: Branch::Hklm64,
@@ -1820,6 +1825,19 @@ mod tests {
         // Lo que más pesa y lleva meses sin abrirse se nota.
         let hollow = all.iter().position(|p| p.name.starts_with("Hollow Grove")).unwrap();
         assert!(days[hollow].is_some_and(|d| d > 180));
+    }
+
+    #[test]
+    fn vlc_deja_rastros_que_raiz_encuentra() {
+        let e = crate::engine::Engine::demo();
+        let prog = e.programs().into_iter().find(|p| p.name.starts_with("VLC")).unwrap();
+        let anchors = e.prepare(&prog);
+        e.run_uninstaller(&prog, false, false, &AtomicBool::new(false)).unwrap();
+        let r = e.scan(&prog, &anchors, crate::model::ScanMode::AfterUninstall, &|_| {});
+        let found: Vec<String> = r.items.iter().map(|i| i.location()).collect();
+        for part in ["UserGpuPreferences", "NotifyIconSettings", "AppCrash_vlc.exe"] {
+            assert!(found.iter().any(|l| l.contains(part)), "{part}: {found:?}");
+        }
     }
 
     #[test]

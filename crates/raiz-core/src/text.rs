@@ -257,6 +257,7 @@ pub fn evidence_text(lang: Lang, e: &Evidence) -> String {
         StoreFamily { family } => lang.fill("Son los datos de la app de la Store ({}).", "It is the Store app's data ({}).", &[family]),
         FirewallRule { rule, app } => lang.fill("Es la regla «{}», para un archivo suyo: {}", "It is the rule “{}”, for one of its files: {}", &[rule, app]),
         UsageTrace { data } => lang.fill("Windows apuntó que se usó: {}", "Windows noted it was used: {}", &[data]),
+        ExeName { exe } => lang.fill("Lleva el nombre de un archivo suyo: {}", "It carries the name of one of its files: {}", &[exe]),
         MissingTarget { path } => lang.fill("Apunta a algo que ya no existe: {}", "It points to something that is gone: {}", &[path]),
         GhostProgram { name, exe } => lang.fill("Windows recuerda «{}» en {}, y ya no está.", "Windows remembers “{}” at {}, and it is gone.", &[name, exe]),
         Untouched { days } => lang.fill("Nada ha cambiado dentro desde hace {} días.", "Nothing inside has changed for {} days.", &[days]),

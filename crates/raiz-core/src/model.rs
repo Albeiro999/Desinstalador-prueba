@@ -233,6 +233,8 @@ pub enum Evidence {
     FirewallRule { rule: String, app: String },
     /// Rastro de uso de Windows (MuiCache, compatibilidad...) que nombra al programa.
     UsageTrace { data: String },
+    /// Solo lleva el nombre de uno de sus ejecutables.
+    ExeName { exe: String },
     /// Apunta a un archivo o carpeta que ya no existe.
     MissingTarget { path: String },
     /// Windows recuerda un programa que se ejecutó desde aquí y que ya no está.
@@ -382,6 +384,9 @@ pub struct Anchors {
     /// Los desinstaladores quitan la orden y se dejan esto.
     #[serde(default)]
     pub startup: Vec<(Hive, String, String)>,
+    /// Ejecutables que había en `dirs`: algunos rastros solo llevan su nombre.
+    #[serde(default)]
+    pub exes: Vec<String>,
 }
 
 /// Un proceso en ejecución.
