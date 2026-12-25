@@ -50,16 +50,15 @@ fn files(p: &Platform, product: &str) -> Vec<String> {
             // Tras los componentes puede venir `\x02` y la característica de la que cuelga.
             let text = feature.as_string().unwrap_or_default();
             let tokens = text.split('\u{2}').next().unwrap_or_default().as_bytes();
-            for component in tokens.chunks_exact(20).filter_map(unpack) {
+            for component in tokens.as_chunks::<20>().0.iter().filter_map(|c| unpack(c)) {
                 if out.len() >= MAX_COMPONENTS {
                     return out;
                 }
                 let owners = p.reg.values(Hive::LocalMachine, &format!(r"{base}\Components\{component}"));
                 // Lo que comparten varios productos no dice dónde está este.
-                if let [only] = &owners[..] {
-                    if only.name.eq_ignore_ascii_case(product) {
-                        out.extend(only.as_string().and_then(|s| file(&s)));
-                    }
+                if let [only] = &owners[..]
+                    && only.name.eq_ignore_ascii_case(product) {
+                    out.extend(only.as_string().and_then(|s| file(&s)));
                 }
             }
         }
