@@ -96,6 +96,8 @@ pub struct ListState {
     over: bool,
     pub want_search: bool,
     want_focus: bool,
+    /// Se está moviendo con el teclado: solo entonces se enseña el foco.
+    keys: bool,
     scroll_to: bool,
 }
 
@@ -210,7 +212,8 @@ struct Cols {
 }
 
 impl Cols {
-    fn new(r: Rect) -> Self {
+    /// Con la ficha abierta el botón está en ella: se deja ese sitio al nombre.
+    fn new(r: Rect, card: bool) -> Self {
         let w = r.width();
         let mut x = r.right() - 14.0;
         let mut take = |on: bool, w: f32| {
@@ -219,7 +222,7 @@ impl Cols {
                 x
             })
         };
-        let act = take(w > 560.0, 122.0);
+        let act = take(w > 560.0 && !card, 122.0);
         let installed = take(w > 850.0, 112.0);
         let used = take(w > 470.0, 130.0);
         let size = take(true, 128.0).unwrap_or_default();
@@ -382,7 +385,8 @@ impl RaizApp {
     fn table(&mut self, ui: &mut Ui, st: &mut ListState, act: &mut Option<Act>) {
         let (p, lang) = (Palette::of(ui), self.lang);
         let area = ui.available_rect_before_wrap();
-        let cols = Cols::new(area);
+        let card = st.selected.is_some();
+        let cols = Cols::new(area, card);
         self.table_head(ui, st, &cols, &p);
         if st.order.is_empty() {
             return match (self.inv.loaded, st.query.is_empty()) {
@@ -409,6 +413,10 @@ impl RaizApp {
         if std::mem::take(&mut st.want_focus) {
             list.request_focus();
         }
+        if list.gained_focus() && ui.input(|i| i.key_pressed(Key::Tab)) {
+            st.keys = true;
+        }
+        let ring = list.has_focus() && st.keys;
         if list.has_focus() {
             ui.memory_mut(|m| m.set_focus_lock_filter(id, EventFilter { vertical_arrows: true, ..Default::default() }));
             self.list_keys(ui, st, (view.height() / ROW) as isize, act);
@@ -433,16 +441,16 @@ impl RaizApp {
             for pid in &order[range] {
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
                 if let Some(q) = self.inv.get(pid) {
-                    let cols = Cols::new(Rect::from_x_y_ranges(area.x_range(), rect.y_range()));
-                    self.row(ui, st, q, rect, &cols, biggest, list.has_focus(), act);
+                    let cols = Cols::new(Rect::from_x_y_ranges(area.x_range(), rect.y_range()), card);
+                    self.row(ui, st, q, rect, &cols, biggest, ring, act);
                 }
             }
         });
         st.order = order;
-        ui.data_mut(|d| d.insert_temp(id, out.state.offset.y));
+        ui.data_mut(|d| d.insert_temp(id, out.state.clamped_offset().y));
         st.over = ui.rect_contains_pointer(view);
         // La lista se difumina al llegar a la barra de abajo.
-        if out.state.offset.y + view.height() < out.content_size.y - 4.0 {
+        if out.state.clamped_offset().y + view.height() < out.content_size.y - 4.0 {
             fade(ui, Rect::from_min_max(pos2(view.left() - 6.0, view.bottom() - 26.0), pos2(view.right(), view.bottom())), p.bg);
         }
     }
@@ -451,6 +459,7 @@ impl RaizApp {
         for (key, by) in [(Key::ArrowDown, 1), (Key::ArrowUp, -1), (Key::PageDown, page.max(1)), (Key::PageUp, -page.max(1)), (Key::Home, isize::MIN), (Key::End, isize::MAX)] {
             if ui.input_mut(|i| i.consume_key(Modifiers::NONE, key)) {
                 st.step(by);
+                st.keys = true;
             }
         }
         let Some(id) = st.selected.clone() else { return };
@@ -613,6 +622,7 @@ impl RaizApp {
         } else if resp.clicked() && !pressed {
             st.selected = Some(q.id.clone());
             st.want_focus = true;
+            st.keys = false;
         }
         self.row_menu(&resp, q, act);
     }
@@ -656,11 +666,9 @@ impl RaizApp {
         let (top, _) = ui.allocate_exact_size(vec2(ui.available_width(), 176.0), Sense::hover());
         self.portrait(ui, top, q);
         let x = Rect::from_center_size(pos2(top.right() - 26.0, top.top() + 26.0), vec2(34.0, 34.0));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(x), |ui| {
-            if kit::icon_btn(ui, icons::X, lang.pick("Cerrar la ficha (Esc)", "Close (Esc)"), true).clicked() {
-                *act = Some(Act::Close);
-            }
-        });
+        if kit::icon_btn(&mut ui.new_child(egui::UiBuilder::new().max_rect(x)), icons::X, lang.pick("Cerrar la ficha (Esc)", "Close (Esc)"), true).clicked() {
+            *act = Some(Act::Close);
+        }
         ScrollArea::vertical().id_salt(("ficha", &q.id)).auto_shrink([false, false]).show(ui, |ui| {
             Frame::new().inner_margin(Margin { left: 22, right: 22, top: 14, bottom: 22 }).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;

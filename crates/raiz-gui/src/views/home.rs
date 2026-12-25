@@ -6,13 +6,13 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
-use egui::epaint::{Mesh, Vertex};
+use egui::epaint::Mesh;
 use egui::text::LayoutJob;
 use egui::{Align, Align2, Color32, CursorIcon, Rect, Response, RichText, Role, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use raiz_core::model::Program;
 
 use crate::app::{IDLE_DAYS, Inventory, Page, RaizApp, plant_seed};
-use crate::garden::{Ground, Plant, Roots, Vigor};
+use crate::garden::{Ground, Plant, Plot, Roots, Vigor, disc, sky};
 use crate::i18n::{Lang, fmt_ago, fmt_size};
 use crate::theme::{self, Palette, Soil};
 use crate::views::programs::Filter;
@@ -60,7 +60,7 @@ pub struct HomeState {
     slots: Vec<Slot>,
     /// Hay que volver a elegir qué plantas salen.
     choose: bool,
-    ground: Option<(Ground, bool, Arc<Mesh>, Arc<Mesh>)>,
+    plot: Plot,
 }
 
 impl HomeState {
@@ -144,7 +144,9 @@ impl RaizApp {
         let k = (room / depth(deepest).max(300.0)).clamp(0.5, 1.7);
 
         // ---- Cielo y tierra
-        sky(ui, r, surface, &p);
+        let mut air = Mesh::default();
+        sky(&mut air, r, surface, p.bg, p.horizon());
+        ui.painter().add(Shape::mesh(air));
         let glide = |id: egui::Id, v: f32| if still { v } else { ui.ctx().animate_value_with_time(id, v, 0.7) };
         let id = egui::Id::unique("jardin");
         let xs: Vec<f32> = st.slots.iter().enumerate().map(|(i, slot)| glide(id.with(("x", &slot.id)), start + col * (i as f32 + 0.5))).collect();
@@ -155,14 +157,8 @@ impl RaizApp {
             mounds: xs.clone(),
             seed: 11,
         };
-        if st.ground.as_ref().is_none_or(|(g, dark, ..)| *g != ground || *dark != p.dark) {
-            let (mut soil, mut grass) = (Mesh::default(), Mesh::default());
-            ground.paint(&mut soil, &s, f);
-            ground.grass(&mut grass, &s, f);
-            st.ground = Some((ground, p.dark, Arc::new(soil), Arc::new(grass)));
-        }
-        let Some((ground, _, soil_mesh, grass)) = &st.ground else { return None };
-        ui.painter().add(Shape::Mesh(soil_mesh.clone()));
+        let (soil, grass) = st.plot.meshes(&ground, p.dark, f);
+        ui.painter().add(Shape::Mesh(soil));
         for ((_, name), y) in MARKS.iter().zip(&ground.bounds) {
             if *y < floor - 24.0 {
                 ui.painter().text(pos2(r.left() + 26.0, y - 5.0), Align2::LEFT_BOTTOM, name, theme::strong(12.0), s.dim);
@@ -212,7 +208,7 @@ impl RaizApp {
                 go = Some(Go::Program(prog.id.clone()));
             }
         }
-        ui.painter().add(Shape::Mesh(grass.clone()));
+        ui.painter().add(Shape::Mesh(grass));
         for (x, foot, deep, grow, lit, prog, size) in texts {
             let c = pos2(x, foot.y + 18.0);
             let a = (grow * 3.0).min(1.0);
@@ -370,18 +366,6 @@ struct Finding {
     go: Go,
 }
 
-/// El aire, algo más claro junto al horizonte.
-fn sky(ui: &Ui, r: Rect, surface: f32, p: &Palette) {
-    let glow = p.bg.lerp_to_gamma(p.accent, if p.dark { 0.055 } else { 0.10 });
-    let mut m = Mesh::default();
-    for (y, c) in [(r.top(), p.bg), (surface + 14.0, glow)] {
-        m.vertices.push(Vertex::untextured(pos2(r.left(), y), c));
-        m.vertices.push(Vertex::untextured(pos2(r.right(), y), c));
-    }
-    m.indices = vec![0, 1, 2, 2, 1, 3];
-    ui.painter().add(Shape::mesh(m));
-}
-
 fn draw(seed: u64, d: &Pose, s: &Soil, p: &Palette) -> Mesh {
     let mut m = Mesh::default();
     let warm = |c: Color32| c.lerp_to_gamma(p.accent.lerp_to_gamma(s.tip, 0.5), 0.45 * d.lit);
@@ -398,6 +382,11 @@ fn name_under(ui: &Ui, top: egui::Pos2, width: f32, name: &str, size: Option<&st
     job.halign = Align::Center;
     let g = ui.painter().layout_job(job);
     let h = g.size().y;
+    // Un poco de tierra detrás: las líneas de las capas no cruzan las letras.
+    let mut back = Mesh::default();
+    let c = s.layers[1].lerp_to_gamma(s.layers[2], 0.7).gamma_multiply(0.92 * alpha);
+    disc(&mut back, top + vec2(0.0, h / 2.0 + 8.0), vec2(g.size().x / 2.0 + 20.0, h / 2.0 + 20.0), 0.0, c, c.gamma_multiply(0.0), 1.0);
+    ui.painter().add(Shape::mesh(back));
     ui.painter().add(egui::epaint::TextShape::new(top, g, s.text).with_opacity_factor(alpha));
     if let Some(size) = size {
         ui.painter().text(top + vec2(0.0, h + 1.0), Align2::CENTER_TOP, size, theme::body(12.0), s.dim.gamma_multiply(alpha));

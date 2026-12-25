@@ -7,12 +7,11 @@ mod garden;
 mod i18n;
 mod icons;
 mod kit;
-mod sample;
+mod rootmap;
 mod settings;
 mod sys;
 mod theme;
 mod views;
-mod widgets;
 mod worker;
 
 use raiz_core::Engine;
@@ -71,13 +70,12 @@ fn main() -> std::process::ExitCode {
     };
     crash::log(&format!("Motor listo ({}).", if engine.is_demo() { "demo" } else { "equipo real" }));
 
-    let lang = i18n::Lang::resolve(settings::Settings::load().language);
     #[allow(unused_mut)]
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(i18n::t(lang, i18n::Key::WindowTitle))
-            .with_inner_size([1200.0, 780.0])
-            .with_min_inner_size([980.0, 640.0])
+            .with_title("Raíz")
+            .with_inner_size([1240.0, 800.0])
+            .with_min_inner_size([900.0, 620.0])
             .with_icon(window_icon()),
         ..Default::default()
     };

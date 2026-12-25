@@ -105,6 +105,11 @@ impl Palette {
         c.gamma_multiply(if self.dark { 0.15 } else { 0.11 })
     }
 
+    /// Color del aire junto al horizonte.
+    pub fn horizon(&self) -> Color32 {
+        self.bg.lerp_to_gamma(self.accent, if self.dark { 0.055 } else { 0.10 })
+    }
+
     pub fn press(&self) -> Color32 {
         if self.dark { hex(0x46382D) } else { hex(0xDFE7D4) }
     }

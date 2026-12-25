@@ -34,6 +34,10 @@ impl Tx {
     pub fn new(tx: Sender<Msg>, ctx: egui::Context) -> Self {
         Self { tx, ctx }
     }
+    /// Hora de la interfaz, en segundos.
+    pub fn now(&self) -> f64 {
+        self.ctx.input(|i| i.time)
+    }
     pub fn send(&self, m: Msg) {
         let _ = self.tx.send(m);
         self.ctx.request_repaint();

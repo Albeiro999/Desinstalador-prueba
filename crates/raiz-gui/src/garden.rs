@@ -4,6 +4,8 @@
 //! mismo dibujo. Una raíz, un tallo y una hoja son lo mismo: una cinta de ancho variable.
 //! Las mallas llevan su propio suavizado de bordes porque epaint solo suaviza sus formas.
 
+use std::sync::Arc;
+
 use egui::epaint::{Mesh, Vertex};
 use egui::{Color32, Pos2, Rect, Vec2, lerp, pos2, vec2};
 
@@ -766,6 +768,36 @@ impl Ground {
             x += rng.range(6.0, 22.0);
         }
     }
+}
+
+/// Tierra y hierba ya dibujadas: solo se rehacen si cambian sus medidas o el tema.
+#[derive(Default)]
+pub struct Plot(Option<(Ground, bool, Arc<Mesh>, Arc<Mesh>)>);
+
+impl Plot {
+    /// (tierra, hierba): la hierba va por encima de las plantas.
+    pub fn meshes(&mut self, ground: &Ground, dark: bool, feather: f32) -> (Arc<Mesh>, Arc<Mesh>) {
+        if let Some((_, _, a, b)) = self.0.as_ref().filter(|(g, d, ..)| g == ground && *d == dark) {
+            return (a.clone(), b.clone());
+        }
+        let soil = Soil::get(dark);
+        let (mut a, mut b) = (Mesh::default(), Mesh::default());
+        ground.paint(&mut a, &soil, feather);
+        ground.grass(&mut b, &soil, feather);
+        let (a, b) = (Arc::new(a), Arc::new(b));
+        self.0 = Some((ground.clone(), dark, a.clone(), b.clone()));
+        (a, b)
+    }
+}
+
+/// El aire que hay encima, algo más claro junto al horizonte.
+pub fn sky(mesh: &mut Mesh, r: Rect, surface: f32, top: Color32, horizon: Color32) {
+    let base = mesh.vertices.len() as u32;
+    for (y, c) in [(r.top(), top), (surface + 14.0, horizon)] {
+        mesh.vertices.push(Vertex::untextured(pos2(r.left(), y), c));
+        mesh.vertices.push(Vertex::untextured(pos2(r.right(), y), c));
+    }
+    mesh.indices.extend([0, 1, 2, 2, 1, 3].map(|i| base + i));
 }
 
 #[cfg(test)]

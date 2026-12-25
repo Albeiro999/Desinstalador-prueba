@@ -1,0 +1,983 @@
+//! Asistente de desinstalación. A la izquierda, la planta y sus raíces, que aparecen según se
+//! encuentran los restos y salen de la tierra al quitarlos; a la derecha, los pasos.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use egui::epaint::Mesh;
+use egui::text::LayoutJob;
+use egui::{Align, Align2, CentralPanel, Color32, Context, Frame, Key, Layout, Margin, Panel, Pos2, Rect, Response, RichText, Role, ScrollArea, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2};
+use raiz_core::engine::ExecuteOptions;
+use raiz_core::model::*;
+use raiz_core::quarantine::{ItemStatus, Record};
+
+use crate::app::{Confirm, RaizApp, ToastKind, plant_seed};
+use crate::garden::{Ground, Plant, Plot, Roots, Vigor, disc, sky};
+use crate::i18n::{self, Category, Lang, fmt_size, stage_label};
+use crate::kit;
+use crate::rootmap::{RootMap, TwigLook, crumbs};
+use crate::settings::Settings;
+use crate::theme::{self, Palette, Soil};
+use crate::views::review::{self, By, ReviewState};
+use crate::worker::{self, RunOpts, WizMsg, WizNote};
+use crate::icons;
+
+const STAGES: [ScanStage; 7] = [ScanStage::Files, ScanStage::Shortcuts, ScanStage::Registry, ScanStage::Classes, ScanStage::Services, ScanStage::Tasks, ScanStage::Finishing];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    /// Su desinstalador y luego los restos.
+    Normal,
+    /// Sin su desinstalador.
+    Forced,
+    /// Solo mirar qué tiene repartido por el equipo.
+    Look,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Step {
+    Prepare,
+    RestorePoint,
+    Uninstall,
+    Scan,
+    Review,
+    /// El desinstalador acabó, pero el programa sigue ahí.
+    StillThere,
+    Done,
+}
+
+pub enum DoneState {
+    Idle,
+    Working,
+    Restored(usize),
+    Emptied(u64),
+}
+
+pub struct Wizard {
+    pub id: u64,
+    pub prog: Program,
+    mode: Mode,
+    step: Step,
+    /// Cuándo empezó el paso (segundos de la interfaz).
+    since: f64,
+    anchors: Option<Anchors>,
+    blockers: Vec<ProcessInfo>,
+    closing: bool,
+    can_silent: bool,
+    silent: bool,
+    /// Programa que hace la desinstalación por él (Steam...).
+    launcher: Option<String>,
+    restore_point: bool,
+    cancel: Arc<AtomicBool>,
+    note: Option<WizNote>,
+    stage: Option<ScanStage>,
+    report: Option<ScanReport>,
+    review: ReviewState,
+    executing: bool,
+    exec_error: Option<String>,
+    record: Option<Record>,
+    done: DoneState,
+    /// Se llegó a hacer algo: al salir hay que volver a mirar los programas.
+    changed: bool,
+    // ---- Dibujo
+    roots: RootMap,
+    vigor: Vigor,
+    /// Hondura de la raíz de antes de buscar: lo que ocupa.
+    depth: f32,
+    last_born: f64,
+    plot: Plot,
+    /// Lo señalado en la lista o en el dibujo: sus raíces se iluminan.
+    lit: Vec<String>,
+    /// Lo que se ha quitado y cuándo se dio el tirón.
+    pulled: Option<(f64, HashSet<String>)>,
+}
+
+impl Wizard {
+    fn new(id: u64, prog: Program, settings: &Settings, mode: Mode, vigor: Vigor, now: f64) -> Self {
+        Self {
+            id,
+            mode,
+            step: if mode == Mode::Normal { Step::Prepare } else { Step::Scan },
+            since: now,
+            anchors: None,
+            blockers: Vec::new(),
+            closing: false,
+            can_silent: false,
+            silent: false,
+            launcher: None,
+            restore_point: settings.restore_point,
+            cancel: Arc::new(AtomicBool::new(false)),
+            note: None,
+            stage: None,
+            report: None,
+            review: ReviewState::default(),
+            executing: false,
+            exec_error: None,
+            record: None,
+            done: DoneState::Idle,
+            changed: false,
+            roots: RootMap::new(plant_seed(&prog)),
+            vigor,
+            depth: how_deep(prog.estimated_size.unwrap_or(0)),
+            last_born: 0.0,
+            plot: Plot::default(),
+            lit: Vec::new(),
+            pulled: None,
+            prog,
+        }
+    }
+
+    /// ¿Se cortaría algo si se cierra ahora?
+    pub fn busy(&self) -> bool {
+        self.executing || matches!(self.step, Step::RestorePoint | Step::Uninstall) || matches!(self.done, DoneState::Working)
+    }
+
+    fn go(&mut self, step: Step, now: f64) {
+        if self.step != step {
+            self.step = step;
+            self.since = now;
+        }
+    }
+
+    /// Una raíz nueva, un poco después de la anterior: salen de una en una.
+    fn sprout(&mut self, cat: Category, key: &str, now: f64) {
+        let born = now.max(self.last_born + 0.014);
+        let before = self.roots.len();
+        self.roots.add(cat, key, born);
+        if self.roots.len() > before {
+            self.last_born = born;
+        }
+    }
+
+    fn selected(&self) -> (usize, u64) {
+        self.report.as_ref().map_or((0, 0), |r| (r.selected_count(), r.selected_bytes()))
+    }
+}
+
+/// Lo que pide el usuario.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Act {
+    Close,
+    Run,
+    Kill,
+    ShowWindow,
+    /// «Ya terminó»: se deja de esperar y se busca.
+    Skip,
+    Force,
+    Execute,
+    Undo,
+    Empty,
+    Uninstall,
+}
+
+impl RaizApp {
+    pub fn start_wizard(&mut self, prog: Program, mode: Mode) {
+        // Sin desinstalador no hay nada que preguntar: directo a buscar.
+        let mode = if prog.is_broken && mode == Mode::Normal { Mode::Forced } else { mode };
+        let id = self.next_id();
+        let now = self.tx.now();
+        let mut wz = Wizard::new(id, prog.clone(), &self.settings, mode, self.inv.vigor(&prog), now);
+        if let Some(b) = self.inv.size(&prog) {
+            wz.depth = how_deep(b);
+        }
+        self.wizard = Some(wz);
+        worker::wiz_prepare(self.engine.clone(), self.tx.clone(), id, prog, mode != Mode::Normal);
+    }
+
+    pub fn on_wiz_msg(&mut self, ctx: &Context, wid: u64, msg: WizMsg) {
+        let lang = self.lang;
+        let now = ctx.input(|i| i.time);
+        let select_medium = self.settings.select_medium;
+        let Some(wz) = self.wizard.as_mut().filter(|w| w.id == wid) else { return };
+        let mut toast: Option<(ToastKind, String)> = None;
+        let mut reload = false;
+        let mut next: Option<Act> = None;
+        match msg {
+            WizMsg::Prepared { anchors, blockers, can_silent, launcher } => {
+                wz.anchors = Some(anchors);
+                wz.blockers = blockers;
+                wz.can_silent = can_silent;
+                wz.launcher = launcher;
+            }
+            WizMsg::Blockers { list, error } => {
+                wz.closing = false;
+                wz.blockers = list;
+                if let Some(e) = error.filter(|_| !wz.blockers.is_empty()) {
+                    toast = Some((ToastKind::Error, lang.fill("No se pudo cerrar: {}", "Couldn't close it: {}", &[&i18n::reason(lang, &e)])));
+                }
+            }
+            WizMsg::RestorePoint => wz.go(Step::RestorePoint, now),
+            // Sin punto de restauración se sigue: lo que quita Raíz se puede devolver igual.
+            WizMsg::RestorePointFailed(e) => {
+                toast = Some((ToastKind::Info, lang.fill("Windows no dejó crear el punto de restauración ({}). Se sigue sin él.", "Windows did not allow the restore point ({}). Carrying on without it.", &[&i18n::reason(lang, &e)])));
+            }
+            WizMsg::Uninstalling => wz.go(Step::Uninstall, now),
+            WizMsg::NeedsAdmin { exe } => self.confirm = Some(Confirm::NeedsAdmin { exe }),
+            WizMsg::Note(n) => wz.note = Some(n),
+            WizMsg::Scanning => {
+                wz.go(Step::Scan, now);
+                wz.stage = None;
+                wz.changed |= wz.mode != Mode::Look;
+            }
+            WizMsg::Stage(s) => wz.stage = Some(s),
+            WizMsg::Found { kind, location } => wz.sprout(Category::of_kind(kind), &location, now),
+            WizMsg::Report(mut r) => {
+                if select_medium {
+                    for it in r.items.iter_mut().filter(|i| i.confidence == Confidence::Medium && i.personal.is_none()) {
+                        it.selected = true;
+                    }
+                }
+                let here: HashMap<String, Category> = r.items.iter().map(|i| (i.location(), Category::of(i))).collect();
+                wz.roots.retain(|k, cat| here.get(k) == Some(&cat));
+                for it in &r.items {
+                    wz.sprout(Category::of(it), &it.location(), now);
+                }
+                let empty = r.items.is_empty();
+                if r.still_installed && wz.mode == Mode::Normal {
+                    wz.go(Step::StillThere, now);
+                } else {
+                    wz.go(Step::Review, now);
+                    if r.items.iter().any(|i| i.personal.is_some()) {
+                        wz.review.open("Personal");
+                    }
+                    // Nada que revisar: se apunta en el historial y listo.
+                    if empty && wz.mode != Mode::Look {
+                        next = Some(Act::Execute);
+                    }
+                }
+                wz.report = Some(*r);
+            }
+            WizMsg::Executed(res) => {
+                wz.executing = false;
+                match res {
+                    Ok(rec) => {
+                        let gone: HashSet<String> = rec.items.iter().filter(|i| matches!(i.status, ItemStatus::Done | ItemStatus::PendingReboot)).map(|i| i.location.clone()).collect();
+                        wz.pulled = Some((now, gone));
+                        wz.record = Some(rec);
+                        wz.changed = true;
+                        wz.go(Step::Done, now);
+                        reload = true;
+                    }
+                    Err(e) => wz.exec_error = Some(e),
+                }
+            }
+            WizMsg::Restored(res) => match res {
+                Ok(rep) => {
+                    wz.done = DoneState::Restored(rep.restored);
+                    if let Some((_, gone)) = &mut wz.pulled {
+                        gone.clear();
+                    }
+                    reload = true;
+                    self.restore_notes(ctx, &rep);
+                }
+                Err(e) => {
+                    wz.done = DoneState::Idle;
+                    toast = Some((ToastKind::Error, i18n::reason(lang, &e)));
+                }
+            },
+            WizMsg::Emptied(res) => match res {
+                Ok(b) => {
+                    wz.done = DoneState::Emptied(b);
+                    reload = true;
+                }
+                Err(e) => {
+                    wz.done = DoneState::Idle;
+                    toast = Some((ToastKind::Error, i18n::reason(lang, &e)));
+                }
+            },
+            WizMsg::WindowNotFound => toast = Some((ToastKind::Info, lang.pick("No encuentro ninguna ventana suya. Mira en la barra de tareas.", "I can't find any window of it. Look at the taskbar.").into())),
+        }
+        if let Some((k, m)) = toast {
+            self.toast(ctx, k, m);
+        }
+        if reload {
+            worker::load_records(self.engine.clone(), self.tx.clone());
+        }
+        if let Some(act) = next {
+            self.wiz_act(act, now);
+        }
+    }
+
+    /// Respuesta a si se le dan permisos de administrador a su desinstalador.
+    pub fn wiz_admin(&mut self, yes: bool) {
+        let now = self.tx.now();
+        let Some(wz) = self.wizard.as_mut() else { return };
+        if yes {
+            self.wiz_run(true);
+        } else {
+            wz.go(Step::StillThere, now);
+        }
+    }
+
+    fn wiz_run(&mut self, admin: bool) {
+        let Some(wz) = self.wizard.as_mut() else { return };
+        let Some(anchors) = wz.anchors.clone() else { return };
+        wz.changed = true;
+        wz.note = None;
+        wz.cancel = Arc::new(AtomicBool::new(false));
+        // El punto de restauración se crea una sola vez.
+        let restore_point = std::mem::take(&mut wz.restore_point) && !admin;
+        let opts = RunOpts { silent: wz.silent && wz.can_silent, restore_point, admin };
+        worker::wiz_run(self.engine.clone(), self.tx.clone(), wz.id, wz.prog.clone(), anchors, opts, wz.cancel.clone());
+    }
+
+    fn wiz_act(&mut self, act: Act, now: f64) {
+        let (engine, tx) = (self.engine.clone(), self.tx.clone());
+        let permanent = self.settings.permanent_delete;
+        let Some(wz) = self.wizard.as_mut() else { return };
+        match act {
+            Act::Close => {
+                wz.cancel.store(true, Ordering::SeqCst);
+                // Salir de la revisión es dejarlo todo como está, pero el programa ya no está: se apunta.
+                if wz.step == Step::Review && wz.mode == Mode::Normal && !wz.executing {
+                    if let Some(mut r) = wz.report.take() {
+                        r.items.iter_mut().for_each(|i| i.selected = false);
+                        worker::wiz_execute(engine, tx, 0, wz.prog.clone(), r, ExecuteOptions { permanent, forced: false });
+                    }
+                }
+                let changed = wz.changed;
+                self.wizard = None;
+                if changed {
+                    self.reload_inventory();
+                }
+            }
+            Act::Run => {
+                wz.go(Step::Uninstall, now);
+                self.wiz_run(false);
+            }
+            Act::Kill => {
+                let Some(anchors) = wz.anchors.clone() else { return };
+                wz.closing = true;
+                let pids = wz.blockers.iter().map(|b| b.pid).collect();
+                worker::wiz_kill(engine, tx, wz.id, wz.prog.clone(), anchors, pids);
+            }
+            Act::ShowWindow => worker::wiz_show_window(engine, tx, wz.id),
+            Act::Skip => wz.cancel.store(true, Ordering::SeqCst),
+            Act::Force => {
+                let Some(anchors) = wz.anchors.clone() else { return };
+                wz.mode = Mode::Forced;
+                wz.report = None;
+                wz.go(Step::Scan, now);
+                worker::wiz_scan(engine, tx, wz.id, wz.prog.clone(), anchors, ScanMode::Forced);
+            }
+            Act::Execute => {
+                let Some(report) = wz.report.clone() else { return };
+                wz.executing = true;
+                wz.exec_error = None;
+                worker::wiz_execute(engine, tx, wz.id, wz.prog.clone(), report, ExecuteOptions { permanent, forced: wz.mode == Mode::Forced });
+            }
+            Act::Undo | Act::Empty => {
+                let Some(id) = wz.record.as_ref().map(|r| r.id.clone()) else { return };
+                wz.done = DoneState::Working;
+                if act == Act::Undo { worker::wiz_restore(engine, tx, wz.id, id) } else { worker::wiz_empty(engine, tx, wz.id, id) }
+            }
+            Act::Uninstall => {
+                let prog = wz.prog.clone();
+                self.wizard = None;
+                self.uninstall(prog);
+            }
+        }
+    }
+
+    pub fn ui_wizard(&mut self, ui: &mut Ui) {
+        let Some(mut wz) = self.wizard.take() else { return };
+        let p = Palette::of(ui);
+        let now = ui.input(|i| i.time);
+        let side = (ui.available_width() * 0.42).clamp(340.0, 620.0);
+        Panel::left("tierra").exact_size(side).resizable(false).show_separator_line(false).frame(Frame::NONE).show(ui, |ui| self.soil_pane(ui, &mut wz, now));
+        let mut act = None;
+        let bar = Frame::new().fill(p.panel).inner_margin(Margin::symmetric(34, 0));
+        if let Some(h) = bar_height(&wz) {
+            Panel::bottom("acciones").exact_size(h).resizable(false).show_separator_line(false).frame(bar).show(ui, |ui| self.actions_bar(ui, &wz, &mut act));
+        }
+        CentralPanel::default().frame(Frame::new().fill(p.bg).inner_margin(Margin { left: 34, right: 24, top: 20, bottom: 0 })).show(ui, |ui| {
+            self.wiz_head(ui, &wz, &mut act);
+            match wz.step {
+                Step::Prepare => self.prepare(ui, &mut wz, &mut act),
+                Step::RestorePoint | Step::Uninstall => self.running(ui, &wz, now, &mut act),
+                Step::Scan => self.scanning(ui, &wz),
+                Step::Review => self.reviewing(ui, &mut wz),
+                Step::StillThere => self.still_there(ui, &wz),
+                Step::Done => self.finished(ui, &wz),
+            }
+        });
+        let quiet = matches!(wz.step, Step::Prepare | Step::StillThere | Step::Done) || wz.mode == Mode::Look;
+        if quiet && !wz.busy() && self.confirm.is_none() && ui.input(|i| i.key_pressed(Key::Escape)) {
+            act = Some(Act::Close);
+        }
+        // Las capturas de la demo recorren el asistente solas.
+        if let Some(shot) = &self.shot {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+            if shot.starts_with("wizard-run") && wz.step == Step::Prepare && wz.anchors.is_some() && wz.blockers.is_empty() {
+                act = Some(Act::Run);
+            }
+            if shot.ends_with("done") && wz.step == Step::Review && !wz.executing && wz.record.is_none() && now - wz.since > 1.5 {
+                act = Some(Act::Execute);
+            }
+        }
+        self.wizard = Some(wz);
+        if let Some(act) = act {
+            self.wiz_act(act, now);
+        }
+    }
+
+    // ------------------------------------------------------------ cabecera y barra de acciones
+
+    fn wiz_head(&self, ui: &mut Ui, wz: &Wizard, act: &mut Option<Act>) {
+        let lang = self.lang;
+        ui.horizontal(|ui| {
+            ui.set_min_height(34.0);
+            if wz.mode == Mode::Look {
+                kit::dim(ui, lang.pick("Solo mirar: aquí no se quita nada", "Just looking: nothing is removed here"));
+            } else {
+                let names: &[&str] = match (wz.mode, lang) {
+                    (Mode::Normal, Lang::Es) => &["Preparar", "Desinstalar", "Revisar", "Listo"],
+                    (Mode::Normal, Lang::En) => &["Prepare", "Uninstall", "Review", "Done"],
+                    (_, Lang::Es) => &["Buscar", "Revisar", "Listo"],
+                    (_, Lang::En) => &["Search", "Review", "Done"],
+                };
+                let at = match wz.step {
+                    Step::Prepare => 0,
+                    Step::RestorePoint | Step::Uninstall | Step::StillThere => 1,
+                    Step::Scan => names.len() - 3,
+                    Step::Review => names.len() - 2,
+                    Step::Done => names.len() - 1,
+                };
+                stepper(ui, names, at);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let free = !wz.executing && !matches!(wz.done, DoneState::Working);
+                if kit::icon_btn(ui, icons::X, lang.pick("Cerrar", "Close"), free).clicked() {
+                    *act = Some(Act::Close);
+                }
+            });
+        });
+        ui.add_space(14.0);
+    }
+
+    fn actions_bar(&self, ui: &mut Ui, wz: &Wizard, act: &mut Option<Act>) {
+        let (p, lang) = (Palette::of(ui), self.lang);
+        let mut put = |r: Response, a: Act| {
+            if r.clicked() {
+                *act = Some(a);
+            }
+        };
+        ui.horizontal_centered(|ui| match wz.step {
+            Step::Prepare => {
+                let ready = wz.anchors.is_some() && !wz.closing;
+                put(kit::btn(lang.pick("Desinstalar", "Uninstall")).icon(icons::TRASH).primary().enabled(ready).show(ui), Act::Run);
+                put(kit::btn(lang.pick("Cancelar", "Cancel")).ghost().show(ui), Act::Close);
+                if !wz.prog.is_store() {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let r = kit::btn(lang.pick("Quitar sin su desinstalador", "Remove without its uninstaller")).ghost().small().enabled(ready).show(ui);
+                        put(r.on_hover_text(lang.pick("Para cuando su desinstalador falla: Raíz busca todo lo suyo y lo quita", "For when its uninstaller fails: Raíz finds everything that belongs to it and removes it")), Act::Force);
+                    });
+                }
+            }
+            Step::Review if wz.mode == Mode::Look => {
+                put(kit::btn(lang.pick("Desinstalar", "Uninstall")).icon(icons::TRASH).primary().show(ui), Act::Uninstall);
+                put(kit::btn(lang.pick("Cerrar", "Close")).ghost().show(ui), Act::Close);
+            }
+            Step::Review => {
+                if wz.executing {
+                    ui.add(egui::Spinner::new().size(20.0).color(p.accent));
+                    ui.label(RichText::new(lang.pick("Quitando…", "Removing…")).font(theme::strong(15.0)).color(p.text));
+                    return;
+                }
+                let (n, bytes) = wz.selected();
+                let permanent = self.settings.permanent_delete;
+                let text = if n == 0 { lang.pick("Terminar sin quitar nada", "Finish without removing anything").to_string() } else { lang.fill("Quitar {}", "Remove {}", &[&lang.count(n, ("cosa", "cosas"), ("thing", "things"))]) };
+                let b = kit::btn(&text);
+                put(if n == 0 { b } else if permanent { b.icon(icons::TRASH).danger() } else { b.icon(icons::SHOVEL).primary() }.show(ui), Act::Execute);
+                if n > 0 {
+                    let after = if permanent {
+                        lang.pick("Se borra para siempre", "Deleted permanently").to_string()
+                    } else {
+                        lang.fill("Se guarda {} por si acaso", "Kept for {} just in case", &[&lang.count(self.settings.quarantine_days as usize, ("día", "días"), ("day", "days"))])
+                    };
+                    let size = if bytes > 0 { format!("{} · ", fmt_size(lang, bytes)) } else { String::new() };
+                    ui.add(egui::Label::new(RichText::new(size + &after).font(theme::body(14.0)).color(if permanent { p.danger } else { p.dim })).truncate());
+                }
+            }
+            Step::StillThere => {
+                put(kit::btn(lang.pick("Volver a intentarlo", "Try again")).icon(icons::ARROWS_CLOCKWISE).primary().show(ui), Act::Run);
+                if !wz.prog.is_store() {
+                    put(kit::btn(lang.pick("Quitar sin su desinstalador", "Remove without its uninstaller")).icon(icons::SHOVEL).show(ui), Act::Force);
+                }
+                put(kit::btn(lang.pick("Dejarlo", "Leave it")).ghost().show(ui), Act::Close);
+            }
+            Step::Done => {
+                let working = matches!(wz.done, DoneState::Working);
+                put(kit::btn(lang.pick("Listo", "Done")).icon(icons::CHECK).primary().enabled(!working).show(ui), Act::Close);
+                let Some(rec) = wz.record.as_ref().filter(|r| !r.permanent && !r.id.is_empty() && matches!(wz.done, DoneState::Idle | DoneState::Working)) else { return };
+                if rec.bytes > 0 && !rec.personal {
+                    let text = lang.fill("Liberar también esos {}", "Free those {} too", &[&fmt_size(lang, rec.bytes)]);
+                    put(kit::btn(&text).enabled(!working).show(ui).on_hover_text(lang.pick("Los borra ya. Después no se pueden devolver.", "Deletes them now. They cannot be put back afterwards.")), Act::Empty);
+                }
+                put(kit::btn(lang.pick("Devolver los restos", "Put the leftovers back")).ghost().enabled(!working).show(ui), Act::Undo);
+            }
+            _ => {}
+        });
+    }
+
+    // ------------------------------------------------------------ pasos
+
+    fn prepare(&self, ui: &mut Ui, wz: &mut Wizard, act: &mut Option<Act>) {
+        let (p, lang) = (Palette::of(ui), self.lang);
+        let name = wz.prog.name.clone();
+        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.set_max_width(ui.available_width() - 10.0);
+            kit::title(ui, &lang.fill("Desinstalar {}", "Uninstall {}", &[&kit::truncate_chars(&name, 80)]), 27.0);
+            let mut facts: Vec<String> = Vec::new();
+            facts.extend(wz.prog.publisher.clone());
+            facts.extend(wz.prog.version.as_ref().map(|v| lang.fill("versión {}", "version {}", &[v])));
+            facts.extend(self.inv.size(&wz.prog).map(|b| fmt_size(lang, b)));
+            kit::dim(ui, facts.join("  ·  "));
+            ui.add_space(12.0);
+
+            // ---- Lo que hay que saber antes
+            ui.spacing_mut().item_spacing.y = 10.0;
+            if let Some(a) = wz.anchors.as_ref().filter(|a| !a.guests.is_empty()) {
+                let names: Vec<&str> = a.guests.iter().take(4).map(|(_, n)| n.as_str()).collect();
+                let more = a.guests.len() - names.len();
+                let mut list = names.join(", ");
+                if more > 0 {
+                    list += &lang.fill(" y {} más", " and {} more", &[&more]);
+                }
+                kit::notice(ui, icons::WARNING, p.warn, &lang.fill("Dentro de su carpeta viven otros programas: {}. Su desinstalador puede llevárselos también.", "Other programs live inside its folder: {}. Its uninstaller may take them too.", &[&list]));
+            }
+            if wz.prog.is_runtime {
+                kit::notice(ui, icons::PUZZLE_PIECE, p.warn, lang.pick("Es un componente que usan otros programas. Si lo quitas, alguno puede dejar de abrirse.", "It is a component other programs use. If you remove it, some may stop opening."));
+            }
+            if !wz.blockers.is_empty() {
+                self.open_now(ui, wz, act);
+            }
+
+            // ---- Qué va a pasar
+            ui.add_space(4.0);
+            let first = match (&wz.launcher, wz.prog.is_store(), wz.silent && wz.can_silent) {
+                (Some(l), ..) => lang.fill("{} lo desinstala: se abrirá su ventana y tendrás que confirmar ahí.", "{} uninstalls it: its window will open and you will have to confirm there.", &[l]),
+                (_, true, _) => lang.pick("Windows quita la aplicación.", "Windows removes the app.").into(),
+                (.., true) => lang.pick("Su propio desinstalador trabaja sin hacer preguntas.", "Its own uninstaller works without asking anything.").into(),
+                _ => lang.pick("Se abre su propio desinstalador. Sigue sus pasos.", "Its own uninstaller opens. Follow its steps.").into(),
+            };
+            let last = if self.settings.permanent_delete {
+                lang.pick("Tú eliges qué se quita. Se borra para siempre.", "You choose what gets removed. It is deleted permanently.").to_string()
+            } else {
+                lang.fill("Tú eliges qué se quita. Se guarda {} por si acaso.", "You choose what gets removed. It is kept for {} just in case.", &[&lang.count(self.settings.quarantine_days as usize, ("día", "días"), ("day", "days"))])
+            };
+            for (i, text) in [first, lang.pick("Raíz busca todo lo que haya dejado por el equipo.", "Raíz looks for everything it left around the computer.").into(), last].iter().enumerate() {
+                let w = ui.available_width();
+                let g = ui.painter().layout(text.clone(), theme::body(15.0), p.text, w - 44.0);
+                let (r, _) = ui.allocate_exact_size(vec2(w, g.size().y.max(26.0)), Sense::hover());
+                let c = pos2(r.left() + 13.0, r.top() + 13.0);
+                ui.painter().circle_filled(c, 13.0, p.soft(p.accent));
+                ui.painter().text(c, Align2::CENTER_CENTER, i + 1, theme::display(14.0), p.accent);
+                ui.painter().galley(pos2(r.left() + 40.0, r.top() + 13.0 - g.rows.first().map_or(9.0, |x| x.height() / 2.0)), g, p.text);
+            }
+
+            // ---- Opciones
+            ui.add_space(12.0);
+            if wz.can_silent && wz.launcher.is_none() && !wz.prog.is_store() {
+                kit::check_row(ui, &mut wz.silent, lang.pick("Sin preguntas", "No questions"), lang.pick("Su desinstalador trabaja solo, sin enseñar ventanas.", "Its uninstaller works on its own, without showing windows."));
+            }
+            kit::check_row(ui, &mut wz.restore_point, lang.pick("Crear antes un punto de restauración de Windows", "Create a Windows restore point first"), lang.pick("Tarda un minuto. Sirve para volver atrás todo el sistema si algo sale mal.", "It takes a minute. It lets you roll the whole system back if something goes wrong."));
+            ui.add_space(16.0);
+        });
+    }
+
+    /// El programa está abierto: hay que cerrarlo antes.
+    fn open_now(&self, ui: &mut Ui, wz: &Wizard, act: &mut Option<Act>) {
+        let (p, lang) = (Palette::of(ui), self.lang);
+        let mut names: Vec<&str> = wz.blockers.iter().map(|b| b.name.as_str()).collect();
+        names.sort_unstable();
+        names.dedup();
+        let shown = names.iter().take(4).copied().collect::<Vec<_>>().join(", ");
+        Frame::new().fill(p.soft(p.warn)).corner_radius(12).inner_margin(Margin::symmetric(14, 12)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(icons::APP_WINDOW).font(theme::icon(20.0)).color(p.warn));
+                let w = ui.available_width() - 120.0;
+                ui.vertical(|ui| {
+                    ui.set_width(w);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(RichText::new(lang.pick("Está abierto ahora mismo", "It is open right now")).font(theme::strong(14.5)).color(p.text));
+                    ui.add(egui::Label::new(RichText::new(lang.fill("{}. Guarda lo que tengas a medias antes de cerrarlo.", "{}. Save your work before closing it.", &[&shown])).font(theme::body(13.5)).color(p.dim)).wrap());
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if wz.closing {
+                        ui.add(egui::Spinner::new().size(20.0).color(p.warn));
+                    } else if kit::btn(lang.pick("Cerrarlo", "Close it")).small().show(ui).clicked() {
+                        *act = Some(Act::Kill);
+                    }
+                });
+            });
+        });
+    }
+
+    fn running(&self, ui: &mut Ui, wz: &Wizard, now: f64, act: &mut Option<Act>) {
+        let lang = self.lang;
+        let store = wz.prog.is_store();
+        let silent = wz.silent && wz.can_silent;
+        let (title, text) = match (wz.step, &wz.launcher) {
+            (Step::RestorePoint, _) => (lang.pick("Creando un punto de restauración…", "Creating a restore point…").to_string(), lang.pick("Lo hace Windows y puede tardar un minuto. Después empieza la desinstalación.", "Windows does it and it may take a minute. Then the uninstall starts.").to_string()),
+            (_, Some(l)) => (lang.fill("Confirma en {}", "Confirm in {}", &[l]), lang.fill("{} pide que confirmes en su ventana. Raíz espera a que el programa desaparezca y sigue solo.", "{} asks you to confirm in its window. Raíz waits for the program to go away and carries on by itself.", &[l])),
+            _ if store || silent => (lang.pick("Desinstalando…", "Uninstalling…").to_string(), lang.pick("No hace falta que hagas nada. Puede tardar unos minutos.", "You don't need to do anything. It may take a few minutes.").to_string()),
+            _ => (lang.pick("Sigue los pasos de su desinstalador", "Follow the steps of its uninstaller").to_string(), lang.pick("Se ha abierto en su propia ventana. Cuando termine, Raíz lo nota y busca lo que haya dejado.", "It opened in its own window. When it finishes, Raíz notices and looks for what it left behind.").to_string()),
+        };
+        kit::title(ui, &title, 27.0);
+        kit::dim(ui, text);
+        ui.add_space(14.0);
+        // Un reloj que avanza dice que sigue vivo, y solo repinta una vez por segundo.
+        let secs = (now - wz.since).max(0.0) as u64;
+        ui.ctx().request_repaint_after(Duration::from_millis(1000 - ((now - wz.since).max(0.0).fract() * 1000.0) as u64));
+        let p = Palette::of(ui);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(icons::TIMER).font(theme::icon(20.0)).color(p.accent));
+            ui.label(RichText::new(format!("{}:{:02}", secs / 60, secs % 60)).font(theme::display(20.0)).color(p.text));
+        });
+        if wz.step == Step::Uninstall && !store {
+            ui.add_space(14.0);
+            ui.horizontal_wrapped(|ui| {
+                if !silent && kit::btn(lang.pick("Mostrar su ventana", "Show its window")).icon(icons::APP_WINDOW).show(ui).on_hover_text(lang.pick("Por si se ha quedado detrás de otra", "In case it is behind another one")).clicked() {
+                    *act = Some(Act::ShowWindow);
+                }
+                if kit::btn(lang.pick("Ya terminó", "It has finished")).ghost().show(ui).on_hover_text(lang.pick("Deja de esperar y busca los restos ya", "Stop waiting and look for leftovers now")).clicked() {
+                    *act = Some(Act::Skip);
+                }
+            });
+        }
+    }
+
+    fn scanning(&self, ui: &mut Ui, wz: &Wizard) {
+        let (p, lang) = (Palette::of(ui), self.lang);
+        kit::title(ui, &lang.fill("Buscando las raíces de {}…", "Looking for the roots of {}…", &[&kit::truncate_chars(&wz.prog.name, 60)]), 27.0);
+        kit::dim(ui, lang.count(wz.roots.len(), ("cosa encontrada", "cosas encontradas"), ("thing found", "things found")));
+        self.scan_note(ui, wz);
+        ui.add_space(14.0);
+        let at = wz.stage.and_then(|s| STAGES.iter().position(|x| *x == s)).unwrap_or(0);
+        for (i, s) in STAGES.iter().enumerate() {
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+            let (icon, font, color, text) = match i.cmp(&at) {
+                std::cmp::Ordering::Less => (icons::CHECK_CIRCLE, theme::icon_fill(18.0), p.accent, p.dim),
+                std::cmp::Ordering::Equal => (icons::MAGNIFYING_GLASS, theme::icon(18.0), p.text, p.text),
+                std::cmp::Ordering::Greater => (icons::MINUS, theme::icon(14.0), p.faint, p.faint),
+            };
+            ui.painter().text(pos2(r.left() + 10.0, r.center().y), Align2::CENTER_CENTER, icon, font, color);
+            ui.painter().text(pos2(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, stage_label(lang, *s), if i == at { theme::strong(14.5) } else { theme::body(14.5) }, text);
+        }
+    }
+
+    /// Lo que salió mal antes de llegar aquí, si algo salió mal.
+    fn scan_note(&self, ui: &mut Ui, wz: &Wizard) {
+        let (p, lang) = (Palette::of(ui), self.lang);
+        let text = match &wz.note {
+            None => return,
+            Some(WizNote::NoUninstaller) => lang.pick("No tiene desinstalador: Raíz busca y quita lo suyo.", "It has no uninstaller: Raíz finds and removes what belongs to it.").to_string(),
+            Some(WizNote::UninstallFailed(e)) => lang.fill("Su desinstalador no se pudo abrir: {}", "Its uninstaller could not be opened: {}", &[&i18n::reason(lang, e)]),
+            Some(WizNote::ScanFailed(e)) => lang.fill("La búsqueda se cortó: {}", "The search stopped: {}", &[&i18n::reason(lang, e)]),
+        };
+        ui.add_space(6.0);
+        kit::notice(ui, icons::INFO, if matches!(wz.note, Some(WizNote::NoUninstaller)) { p.info } else { p.warn }, &text);
+    }
+
+    fn reviewing(&self, ui: &mut Ui, wz: &mut Wizard) {
+        let (p, lang) = (Palette::of(ui), self.lang);
+        let (mode, forced) = (wz.mode, wz.mode == Mode::Forced);
+        let Some(report) = &wz.report else { return };
+        let n = report.items.len();
+        let bytes = worker::sum_bytes(report.items.iter().map(|i| i.size));
+        let things = lang.count(n, ("cosa", "cosas"), ("thing", "things"));
+        let name = kit::truncate_chars(&wz.prog.name, 60);
+        let (title, sub) = match mode {
+            _ if n == 0 && mode == Mode::Look => (lang.fill("{} no tiene raíces", "{} has no roots", &[&name]), lang.pick("Raíz no encuentra nada suyo en el equipo.", "Raíz finds nothing of it on the computer.").to_string()),
+            Mode::Look => (lang.fill("Las raíces de {}", "The roots of {}", &[&name]), lang.fill("{} por el equipo que ocupan {}. Pasa el ratón por la lista o por el dibujo.", "{} around the computer taking up {}. Hover the list or the drawing.", &[&things, &fmt_size(lang, bytes)])),
+            _ if n == 0 => (lang.pick("Sin restos", "No leftovers").to_string(), String::new()),
+            _ if forced => (lang.fill("{} de {}", "{} from {}", &[&things, &name]), lang.pick("Lo marcado es suyo con seguridad. Quítalo y el programa desaparece.", "What is ticked surely belongs to it. Remove it and the program is gone.").to_string()),
+            _ => (lang.fill("Ha dejado {}", "It left {}", &[&things]), lang.fill("{} se ha desinstalado, pero esto se ha quedado. Lo marcado es suyo con seguridad.", "{} has been uninstalled, but this stayed. What is ticked surely belongs to it.", &[&name])),
+        };
+        kit::title(ui, &title, 25.0);
+        if !sub.is_empty() {
+            kit::dim(ui, sub);
+        }
+        self.scan_note(ui, wz);
+        if let Some(e) = &wz.exec_error {
+            ui.add_space(6.0);
+            kit::notice(ui, icons::WARNING_CIRCLE, p.danger, &lang.fill("No se pudo quitar: {}", "Could not remove it: {}", &[&i18n::reason(lang, e)]));
+        }
+        ui.add_space(10.0);
+        let mut lit = Vec::new();
+        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            Frame::new().inner_margin(Margin { left: 0, right: 10, top: 2, bottom: 20 }).show(ui, |ui| {
+                if let Some(report) = wz.report.as_mut() {
+                    ui.add_enabled_ui(!wz.executing, |ui| lit = review::list(ui, lang, report, &mut wz.review, By::Category, mode != Mode::Look).hovered);
+                }
+            });
+        });
+        if lit != wz.lit {
+            wz.lit = lit;
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn still_there(&self, ui: &mut Ui, wz: &Wizard) {
+        let (p, lang) = (Palette::of(ui), self.lang);
+        kit::title(ui, &lang.fill("{} sigue instalado", "{} is still installed", &[&kit::truncate_chars(&wz.prog.name, 60)]), 27.0);
+        kit::dim(ui, lang.pick("Su desinstalador se cerró antes de terminar, o le dijiste que no. Raíz no ha tocado nada.", "Its uninstaller closed before finishing, or you told it not to. Raíz has not touched anything."));
+        if let Some(WizNote::UninstallFailed(e)) = &wz.note {
+            ui.add_space(8.0);
+            kit::notice(ui, icons::WARNING_CIRCLE, p.danger, &i18n::reason(lang, e));
+        }
+        if !wz.prog.is_store() {
+            ui.add_space(12.0);
+            kit::dim(ui, lang.pick("Si su desinstalador falla siempre, Raíz puede quitarlo sin él.", "If its uninstaller always fails, Raíz can remove it without it."));
+        }
+    }
+
+    fn finished(&self, ui: &mut Ui, wz: &Wizard) {
+        let (p, lang) = (Palette::of(ui), self.lang);
+        let Some(rec) = &wz.record else { return };
+        let name = kit::truncate_chars(&wz.prog.name, 60);
+        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            kit::title(ui, &lang.fill("{} ya no está", "{} is gone", &[&name]), 29.0);
+            let left = wz.report.as_ref().map_or(0, |r| r.items.iter().filter(|i| !i.selected).count());
+            let sub = if rec.items.is_empty() && left == 0 {
+                lang.pick("Su desinstalador no ha dejado nada. Limpio de raíz.", "Its uninstaller left nothing behind. Clean down to the root.").to_string()
+            } else if left > 0 {
+                lang.fill("Se ha quedado lo que no marcaste: {}.", "What you did not tick stayed: {}.", &[&lang.count(left, ("cosa", "cosas"), ("thing", "things"))])
+            } else {
+                lang.pick("Sin restos. Para volver a usarlo hay que instalarlo otra vez.", "No leftovers. To use it again you have to install it again.").to_string()
+            };
+            kit::dim(ui, sub);
+            ui.add_space(18.0);
+
+            // ---- Cuentas
+            let direct = wz.report.as_ref().map_or(0, |r| r.uninstaller_bytes);
+            let (freed, kept) = match wz.done {
+                DoneState::Emptied(b) => (direct.saturating_add(b), 0),
+                DoneState::Restored(_) => (direct, 0),
+                _ if rec.permanent => (direct.saturating_add(rec.bytes), 0),
+                _ => (direct, rec.bytes),
+            };
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 14.0;
+                figure(ui, lang.pick("Liberado ya", "Freed now"), &fmt_size(lang, freed), lang.pick("en tu disco", "on your disk"), p.accent);
+                if kept > 0 {
+                    let until = rec.created + chrono::Duration::days(i64::from(self.settings.quarantine_days));
+                    let when = if rec.personal { lang.pick("tiene cosas tuyas: no se vacía solo", "has things of yours: never emptied on its own").to_string() } else { lang.fill("se libera a partir del {}", "freed from {} on", &[&i18n::fmt_date(lang, until.with_timezone(&chrono::Local).date_naive())]) };
+                    figure(ui, lang.pick("Guardado por si acaso", "Kept just in case"), &fmt_size(lang, kept), &when, p.dim);
+                }
+            });
+            ui.add_space(16.0);
+
+            // ---- Avisos
+            ui.spacing_mut().item_spacing.y = 10.0;
+            if let DoneState::Restored(n) = wz.done {
+                kit::notice(ui, icons::ARROW_COUNTER_CLOCKWISE, p.info, &lang.count(n, ("resto ha vuelto a su sitio.", "restos han vuelto a su sitio."), ("leftover is back in place.", "leftovers are back in place.")));
+            }
+            if rec.items.iter().any(|i| i.status == ItemStatus::PendingReboot) {
+                kit::notice(ui, icons::POWER, p.info, lang.pick("Algo estaba en uso: se quitará la próxima vez que reinicies Windows.", "Something was in use: it will be removed next time you restart Windows."));
+            }
+            let failed: Vec<(&str, &str)> = rec.items.iter().filter_map(|i| if let ItemStatus::Failed(e) = &i.status { Some((i.location.as_str(), e.as_str())) } else { None }).collect();
+            if !failed.is_empty() {
+                kit::notice(ui, icons::WARNING, p.warn, &lang.count(failed.len(), ("cosa no se pudo quitar:", "cosas no se pudieron quitar:"), ("thing could not be removed:", "things could not be removed:")));
+                for (place, why) in failed.iter().take(40) {
+                    let w = ui.available_width() - 12.0;
+                    let (r, _) = ui.allocate_exact_size(vec2(w, 38.0), Sense::hover());
+                    kit::paint_path(ui.painter(), pos2(r.left() + 12.0, r.top() + 9.0), Align2::LEFT_CENTER, place, 12.0, p.text, w - 16.0);
+                    kit::text_fit(ui.painter(), pos2(r.left() + 12.0, r.top() + 28.0), Align2::LEFT_CENTER, &i18n::reason(lang, why), theme::body(13.0), p.dim, w - 16.0);
+                }
+            }
+        });
+    }
+
+    // ------------------------------------------------------------ dibujo
+
+    fn soil_pane(&self, ui: &mut Ui, wz: &mut Wizard, now: f64) {
+        let r = ui.max_rect();
+        let (p, s, lang) = (Palette::of(ui), Soil::of(ui), self.lang);
+        let f = kit::feather(ui);
+        let still = ui.style().animation_time == 0.0;
+        let painter = ui.painter().clone();
+        let surface = r.top() + (r.height() * 0.33).clamp(190.0, 330.0);
+        let x = r.center().x;
+        let ground = Ground {
+            rect: Rect::from_min_max(pos2(r.left(), surface), r.max),
+            surface,
+            bounds: vec![surface + (r.bottom() - surface) * 0.34, surface + (r.bottom() - surface) * 0.7],
+            mounds: vec![x],
+            seed: plant_seed(&wz.prog) ^ 5,
+        };
+        let mut air = Mesh::default();
+        sky(&mut air, r, surface, p.bg.lerp_to_gamma(p.panel, 0.5), p.horizon());
+        painter.add(Shape::mesh(air));
+        let (soil, grass) = wz.plot.meshes(&ground, p.dark, f);
+        painter.add(Shape::Mesh(soil));
+        let foot = pos2(x, ground.top(x) + 2.0);
+        let origin = foot + vec2(0.0, 44.0);
+        wz.roots.fit(vec2(r.width() - 30.0, r.bottom() - origin.y - 44.0));
+
+        // El tirón: tiembla, sale y se va hacia arriba con sus raíces.
+        let t = wz.pulled.as_ref().map(|(at, _)| if still { 99.0 } else { (now - at) as f32 });
+        let up = t.map_or(0.0, |t| ((t - 0.35) / 0.95).clamp(0.0, 1.0));
+        let lift = -(up * up) * (origin.y - r.top() + wz.roots_height());
+        let gone = up >= 1.0;
+        let away = vec2(0.0, lift);
+        let mut m = Mesh::default();
+        if t.is_some_and(|t| t > 0.35) {
+            // El hueco que deja.
+            let k = up.min(1.0);
+            disc(&mut m, foot + vec2(0.0, 7.0), vec2(22.0, 6.5) * k, 0.0, s.layers[3].lerp_to_gamma(Color32::BLACK, 0.35), s.layers[2], f);
+        }
+        let nothing = HashSet::new();
+        let taken = wz.pulled.as_ref().map_or(&nothing, |(_, k)| k);
+        if wz.step == Step::Done {
+            wz.roots.paint(&mut m, origin, now, &|k| (!taken.contains(k)).then_some(TwigLook::Off), &s, &p, f);
+            if !gone {
+                wz.roots.paint(&mut m, origin + away, now, &|k| taken.contains(k).then_some(TwigLook::On), &s, &p, f);
+            }
+        } else {
+            // Antes de buscar, una raíz tan honda como lo que ocupa; al buscar, las de verdad.
+            let sketch = match wz.step {
+                Step::Prepare | Step::RestorePoint | Step::Uninstall | Step::StillThere => 1.0,
+                _ if still => 0.0,
+                _ => 1.0 - ((now - wz.since) / 0.7).clamp(0.0, 1.0) as f32,
+            };
+            if sketch > 0.0 {
+                let deep = (r.bottom() - origin.y - 60.0) * wz.depth;
+                Roots::new(plant_seed(&wz.prog), deep, (r.width() * 0.21).min(112.0)).paint(&mut m, origin, 1.0, s.root.gamma_multiply(sketch), s.tip.gamma_multiply(sketch), 1.0, f);
+                if sketch < 1.0 {
+                    ui.ctx().request_repaint();
+                }
+            }
+            let picked: Option<HashSet<String>> = wz.report.as_ref().filter(|_| wz.mode != Mode::Look).map(|r| r.items.iter().filter(|i| i.selected).map(Leftover::location).collect());
+            let lit: HashSet<&str> = wz.lit.iter().map(String::as_str).collect();
+            let look = |k: &str| {
+                Some(if lit.contains(k) {
+                    TwigLook::Lit
+                } else if picked.as_ref().is_none_or(|s| s.contains(k)) {
+                    TwigLook::On
+                } else {
+                    TwigLook::Off
+                })
+            };
+            wz.roots.paint(&mut m, origin, if still { f64::MAX } else { now }, &look, &s, &p, f);
+        }
+        if !gone {
+            let shake = t.filter(|t| *t < 0.5).map_or(0.0, |t| (t * 46.0).sin() * 0.32);
+            Plant { seed: plant_seed(&wz.prog), vigor: wz.vigor, height: 128.0 }.paint(&mut m, foot + away, shake, 1.0, &s, f);
+        }
+        if let Some(t) = t {
+            crumbs(&mut m, foot, plant_seed(&wz.prog), t - 0.35, &s, f);
+        }
+        painter.add(Shape::mesh(m));
+        painter.add(Shape::Mesh(grass));
+        if !gone {
+            let side = 46.0;
+            kit::seed(&painter, Rect::from_center_size(foot + vec2(0.0, 22.0) + away, Vec2::splat(side)), &wz.prog.name, self.inv.icons.get(&wz.prog.id), p.dark);
+        }
+        if t.is_some_and(|t| t < 1.8) || (!still && wz.roots.growing(now)) {
+            ui.ctx().request_repaint();
+        }
+
+        // ---- Nombres de los grupos y rutas bajo el ratón
+        if matches!(wz.step, Step::Scan | Step::Review) {
+            for (cat, n, at) in wz.roots.labels(origin) {
+                caption(&painter, at, r, &lang.number(n as u64), cat.label(lang), &s);
+            }
+            let hit = ui.interact(r, egui::Id::unique("raices"), Sense::hover());
+            hit.widget_info(|| WidgetInfo::labeled(Role::Image, true, lang.fill("Dibujo de {} con {} raíces", "Drawing of {} with {} roots", &[&wz.prog.name, &wz.roots.len()])));
+            let over: Vec<String> = hit.hover_pos().and_then(|m| wz.roots.at(origin, m)).map(str::to_string).into_iter().collect();
+            if let Some(k) = over.first() {
+                let what = wz.report.as_ref().and_then(|r| r.items.iter().find(|i| i.location() == *k)).map(|i| i18n::kind_label(lang, i.kind));
+                hit.on_hover_ui_at_pointer(|ui| {
+                    ui.set_max_width(420.0);
+                    if let Some(w) = what {
+                        ui.label(RichText::new(w).font(theme::strong(13.5)).color(p.text));
+                    }
+                    ui.label(RichText::new(kit::middle_truncate(k, 120)).font(theme::mono(12.0)).color(p.dim));
+                });
+            }
+            // Lo señalado en el dibujo se ilumina también (la lista manda cuando el ratón está en ella).
+            if ui.rect_contains_pointer(r) && over != wz.lit {
+                wz.lit = over;
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+}
+
+impl Wizard {
+    /// Lo que tienen que subir las raíces para perderse de vista.
+    fn roots_height(&self) -> f32 {
+        if self.roots.len() == 0 { 180.0 } else { 620.0 }
+    }
+}
+
+/// Parte del hueco de tierra que baja la raíz de antes de buscar, según lo que ocupa.
+fn how_deep(bytes: u64) -> f32 {
+    (0.56 + (1.0 + bytes as f32 / 1_048_576.0).log10() * 0.1).min(1.0)
+}
+
+/// Alto de la barra de acciones; sin acciones no hay barra.
+fn bar_height(wz: &Wizard) -> Option<f32> {
+    match wz.step {
+        Step::Prepare | Step::Review | Step::StillThere | Step::Done => Some(74.0),
+        _ => None,
+    }
+}
+
+/// Pasos del asistente: el actual en negrita, los hechos con una marca.
+fn stepper(ui: &mut Ui, names: &[&str], at: usize) {
+    let p = Palette::of(ui);
+    let gs: Vec<_> = names.iter().enumerate().map(|(i, n)| kit::galley(ui.painter(), *n, if i == at { theme::strong(13.5) } else { theme::body(13.5) }, if i == at { p.text } else { p.dim })).collect();
+    let gap = 34.0;
+    let w: f32 = gs.iter().map(|g| g.size().x).sum::<f32>() + gap * (names.len() - 1) as f32;
+    let (r, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{}/{}: {}", at + 1, names.len(), names[at])));
+    let mut x = r.left();
+    for (i, g) in gs.into_iter().enumerate() {
+        let w = g.size().x;
+        ui.painter().galley(pos2(x, r.center().y - g.size().y / 2.0), g, p.text);
+        if i == at {
+            ui.painter().hline(x..=x + w, r.bottom() + 1.0, Stroke::new(2.0, p.accent));
+        }
+        x += w;
+        if i + 1 < names.len() {
+            ui.painter().text(pos2(x + gap / 2.0, r.center().y), Align2::CENTER_CENTER, icons::CARET_RIGHT, theme::icon(12.0), p.faint);
+        }
+        x += gap;
+    }
+}
+
+/// Cifra grande con su nombre y una aclaración.
+fn figure(ui: &mut Ui, name: &str, value: &str, note: &str, color: Color32) {
+    let p = Palette::of(ui);
+    Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(14).inner_margin(Margin::symmetric(18, 14)).show(ui, |ui| {
+        ui.vertical(|ui| {
+            ui.set_width(192.0);
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.label(RichText::new(name).font(theme::strong(13.5)).color(p.dim));
+            ui.label(RichText::new(value).font(theme::display(29.0)).color(color));
+            ui.add(egui::Label::new(RichText::new(note).font(theme::body(13.0)).color(p.dim)).wrap());
+        });
+    });
+}
+
+/// Cuántas cosas hay en un grupo y cómo se llama, bajo su raíz.
+fn caption(painter: &egui::Painter, at: Pos2, r: Rect, n: &str, label: &str, s: &Soil) {
+    let line = |text: &str, font, color, rows| {
+        let mut job = LayoutJob::simple(text.into(), font, color, 88.0);
+        job.halign = Align::Center;
+        job.wrap.max_rows = rows;
+        painter.layout_job(job)
+    };
+    let (a, b) = (line(n, theme::display(15.0), s.text, 1), line(label, theme::body(11.5), s.dim, 2));
+    let h = a.size().y + b.size().y;
+    let top = pos2(at.x.clamp(r.left() + 48.0, r.right() - 48.0), at.y.min(r.bottom() - h - 4.0));
+    let dy = a.size().y - 1.0;
+    painter.galley(top, a, s.text);
+    painter.galley(top + vec2(0.0, dy), b, s.dim);
+}

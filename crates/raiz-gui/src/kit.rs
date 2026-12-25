@@ -5,7 +5,7 @@
 
 use egui::epaint::{Mesh, RectShape};
 use egui::{
-    Align, Align2, Color32, CursorIcon, FontId, Frame, Galley, Key, Layout, Margin, Painter, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui, Vec2,
+    Align, Align2, Color32, CursorIcon, FontId, Frame, Galley, Key, Layout, Margin, Painter, Pos2, Rect, Response, RichText, Sense, Shape, Stroke, StrokeKind, TextureHandle, Ui,
     Role, WidgetInfo, lerp, pos2, vec2,
 };
 use std::sync::Arc;
@@ -350,8 +350,9 @@ pub fn dim(ui: &mut Ui, text: impl Into<String>) -> Response {
 pub fn page_head(ui: &mut Ui, title_text: &str, sub: &str, actions: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         let w = ui.available_width();
-        ui.allocate_ui_with_layout(vec2((w * 0.66).max(280.0), 0.0), Layout::top_down(Align::Min), |ui| {
-            ui.spacing_mut().item_spacing.y = 3.0;
+        ui.vertical(|ui| {
+            ui.set_max_width((w * 0.72).max(280.0));
+            ui.spacing_mut().item_spacing.y = 2.0;
             title(ui, title_text, 27.0);
             if !sub.is_empty() {
                 dim(ui, sub);
@@ -390,6 +391,7 @@ pub fn tag(ui: &mut Ui, text: &str, color: Color32) -> Response {
 pub fn notice(ui: &mut Ui, icon: &str, color: Color32, text: &str) {
     let p = Palette::of(ui);
     Frame::new().fill(p.soft(color)).corner_radius(12).inner_margin(Margin::symmetric(14, 11)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             ui.label(RichText::new(icon).font(theme::icon_fill(18.0)).color(color));
@@ -443,7 +445,7 @@ pub fn page<R>(ui: &mut Ui, max_w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
         .auto_shrink([false, false])
         .show(ui, |ui| {
             Frame::new()
-                .inner_margin(Margin { left: 32, right: 32, top: 26, bottom: 32 })
+                .inner_margin(Margin { left: 28, right: 28, top: 22, bottom: 32 })
                 .show(ui, |ui| {
                     ui.set_max_width(max_w);
                     ui.set_min_width(ui.available_width());

@@ -15,7 +15,7 @@ use raiz_core::model::*;
 use raiz_core::quarantine::Record;
 use raiz_core::update::Release;
 
-use crate::garden::{Plant, Vigor};
+use crate::garden::Vigor;
 use crate::i18n::{self, Lang, fmt_size};
 use crate::settings::{Motion, Settings, TextSize, ThemePref};
 use crate::theme::{self, Palette, Soil};

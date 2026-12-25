@@ -37,6 +37,8 @@ pub struct RootMap {
     seed: u64,
     size: Vec2,
     mains: Vec<Strand>,
+    /// Pelillos de cada raíz: solo dan textura.
+    hairs: Vec<Vec<Strand>>,
     twigs: Vec<Twig>,
     counts: [usize; FAN.len()],
 }
@@ -46,9 +48,32 @@ fn quad(a: Vec2, b: Vec2, c: Vec2, t: f32) -> Vec2 {
     p + (q - p) * t
 }
 
+/// Raicillas finas a lo largo de una raíz, de arriba abajo.
+fn fuzz(seed: u64, main: &Strand) -> Vec<Strand> {
+    let mut rng = Rng::new(seed ^ 0xF0_22);
+    let n = (main.len() / 11.0) as usize;
+    (0..n)
+        .map(|i| {
+            let s = main.len() * (0.10 + 0.88 * (i as f32 + rng.unit()) / n as f32);
+            let from = main.at(s);
+            let side = if rng.unit() < 0.5 { -1.0 } else { 1.0 };
+            let mut a = main.angle_at(s) + side * rng.range(0.8, 1.35);
+            let len = rng.range(7.0, 30.0) * (1.15 - s / main.len());
+            let mut p = from;
+            let mut pts = vec![p];
+            for _ in 0..5 {
+                a = a * 0.92 + rng.range(-0.25, 0.25);
+                p += vec2(a.sin(), a.cos()) * (len / 5.0);
+                pts.push(p);
+            }
+            Strand::new(pts, 1.1, 0.5, 0.0, 1.0, 3)
+        })
+        .collect()
+}
+
 impl RootMap {
     pub fn new(seed: u64) -> Self {
-        let mut m = Self { seed, size: Vec2::ZERO, mains: Vec::new(), twigs: Vec::new(), counts: [0; FAN.len()] };
+        let mut m = Self { seed, size: Vec2::ZERO, mains: Vec::new(), hairs: Vec::new(), twigs: Vec::new(), counts: [0; FAN.len()] };
         m.fit(vec2(400.0, 420.0));
         m
     }
@@ -65,6 +90,7 @@ impl RootMap {
         }
         self.size = size;
         self.mains = (0..FAN.len()).map(|i| self.main(i)).collect();
+        self.hairs = self.mains.iter().enumerate().map(|(i, m)| fuzz(self.seed ^ (i as u64 + 77), m)).collect();
         let old = std::mem::take(&mut self.twigs);
         self.counts = [0; FAN.len()];
         for t in old {
@@ -126,9 +152,10 @@ impl RootMap {
         self.twigs.push(Twig { key, cat, strand, born });
     }
 
-    /// Deja solo lo que cumpla `keep` (lo provisional que las reglas de seguridad descartaron).
-    pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {
-        self.twigs.retain(|t| keep(&t.key));
+    /// Deja solo lo que cumpla `keep`: lo provisional que las reglas de seguridad descartaron, o
+    /// que era de otro grupo, se va.
+    pub fn retain(&mut self, keep: impl Fn(&str, Category) -> bool) {
+        self.twigs.retain(|t| keep(&t.key, FAN[t.cat]));
         for c in 0..FAN.len() {
             self.counts[c] = self.twigs.iter().filter(|t| t.cat == c).count();
         }
@@ -155,7 +182,12 @@ impl RootMap {
             let Some(born) = mine().map(|(t, _)| t.born).reduce(f64::min) else { continue };
             let on = mine().any(|(_, l)| *l != Some(TwigLook::Off));
             let base = if on { soil.root } else { soil.root.gamma_multiply(0.45) };
-            main.paint(mesh, origin, Self::grown(born - GROW_SECS * 0.6, now), base, base.lerp_to_gamma(soil.tip, 0.35), 1.0, feather);
+            let grow = Self::grown(born - GROW_SECS * 0.6, now);
+            let hair = base.gamma_multiply(0.5);
+            for (k, h) in self.hairs[i].iter().enumerate() {
+                h.paint(mesh, origin, (grow - 0.9 * k as f32 / self.hairs[i].len() as f32) * 8.0, hair, hair, 1.0, feather);
+            }
+            main.paint(mesh, origin, grow, base, base.lerp_to_gamma(soil.tip, 0.35), 1.0, feather);
         }
         for pass in [TwigLook::Off, TwigLook::On, TwigLook::Lit] {
             for (t, _) in self.twigs.iter().zip(&looks).filter(|(_, l)| **l == Some(pass)) {
@@ -255,7 +287,7 @@ mod tests {
                 assert!(mesh.is_valid() && mesh.vertices.iter().all(|v| v.pos.x.is_finite() && v.pos.y.is_finite()));
             }
         }
-        m.retain(|k| k == "cosa 3" || k == "cosa 4");
+        m.retain(|k, _| k == "cosa 3" || k == "cosa 4");
         assert_eq!(m.len(), 2);
         assert_eq!(m.labels(Pos2::ZERO).len(), 2);
     }
