@@ -1,231 +1,159 @@
+<div align="center">
+
+<img src="crates/raiz-gui/assets/raiz.png" width="116" alt="">
+
 # Raíz
 
-[Español](#español) · [English](#english)
+**Quita los programas de raíz: el programa y todo lo que dejó por el equipo.**
 
----
+Gratis y de código abierto, para Windows 10 y 11.
 
-## Español
+### [⬇ Descargar Raíz](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-instalador.exe)
 
-**Raíz** es un desinstalador gratuito y de código abierto para Windows. Quita un programa y después busca y elimina todos los restos que puede **demostrar** que le pertenecen.
+[Versión sin instalar](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-portable.zip) · [Todas las versiones](https://github.com/Albeiro999/Desinstalador-prueba/releases) · [Read this in English](README.en.md)
 
-![Cómo funciona Raíz](docs/imagenes/00-como-funciona.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/demo-oscuro.webp">
+  <img src="docs/img/demo-claro.webp" width="860" alt="Raíz desinstala un programa: busca sus restos, los enseña como raíces bajo tierra y arranca la planta entera.">
+</picture>
 
-![Pantalla principal](docs/screenshots/programs.png)
+</div>
 
-### Qué hace
+## Qué hace
 
-1. Lanza el desinstalador oficial del programa (o lo omite si está roto).
-2. Busca los restos que dejó: archivos y carpetas, accesos directos del menú Inicio y del escritorio, registro, asociaciones de archivos, COM y menús contextuales, servicios, tareas programadas, entradas del PATH y programas de inicio.
-3. Te los muestra para que revises, y lo que quitas va a una cuarentena reversible.
+Cuando desinstalas un programa, suele dejar cosas: carpetas, accesos directos rotos, tareas que siguen saltando, entradas en el registro. Raíz ejecuta su desinstalador y después busca todo eso, te lo enseña y lo quita.
 
-### Por qué es distinto
+<table>
+<tr>
+<td width="50%">
 
-- **Pruebas, no parecidos.** Cada resto trae la prueba de por qué es del programa. La confianza es alta, media o baja; solo los de confianza **alta** vienen marcados.
-- **Cuarentena reversible.** Nada se borra de golpe: se guarda 7 días y puedes restaurarlo.
-- **No toca lo protegido.** Carpetas y claves de Windows, ni nada que use otro programa instalado. Te enseña qué excluyó y por qué.
-- **Correlación en el tiempo.** Lo que se creó a la vez que el programa ayuda a detectar adware que venía incluido.
-- **Información para decidir:** tamaño, último uso, RAM en uso e inicio automático.
-- **Desinstalación por lotes.**
-- **Modo cazador:** arrastra un acceso directo o haz clic en una ventana para encontrar su programa.
-- **Modo demo** para probar sin riesgo.
+**Ves qué te sobra nada más abrirla**<br>
+Cuánto ocupan tus programas, cuáles llevan meses sin abrirse y qué dejaron los que ya quitaste. Cada programa es una planta: cuanto más honda la raíz, más ocupa.
 
-![Revisión de restos](docs/screenshots/wizard.png)
+</td>
+<td width="50%">
 
-### Descarga
+**Quitas uno o muchos a la vez**<br>
+Marca los que quieras y Raíz los va quitando uno detrás de otro. Si uno se atasca, te lo saltas.
 
-Descarga el último `Raiz-<versión>-windows-x64.zip` desde [GitHub Releases](https://github.com/Albeiro999/Desinstalador-prueba/releases). `raiz.exe` necesita permisos de administrador. Como el ejecutable no está firmado, SmartScreen puede avisar: pulsa «Más información» y «Ejecutar de todas formas». Verifica el archivo con el `.sha256` incluido.
+</td>
+</tr>
+<tr>
+<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/inicio-oscuro.webp"><img src="docs/img/inicio-claro.webp" alt="Pantalla de inicio con el jardín de programas"></picture></td>
+<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/programas-oscuro.webp"><img src="docs/img/programas-claro.webp" alt="Lista de programas con lo que ocupan y cuándo se usaron"></picture></td>
+</tr>
+<tr>
+<td>
 
-### Uso
+**Limpia lo que dejaron otros**<br>
+Encuentra las sobras de programas que ya no están, aunque no los quitaras con Raíz, y los archivos temporales que ya no sirven.
 
-**Interfaz gráfica** (`raiz.exe`): Preparar → Desinstalar → Buscar restos → Revisar → Listo.
+</td>
+<td>
 
-**Línea de comandos** (`raiz-cli`):
+**Apagas lo que arranca solo**<br>
+Lo que se abre con Windows, con un interruptor para cada cosa. Lo que es mejor dejar encendido, te lo dice.
 
-```text
-raiz-cli list
-raiz-cli scan Firefox
-raiz-cli uninstall Firefox --dry-run
-raiz-cli uninstall 7-Zip --silent --yes
-raiz-cli uninstall Spotify --medium --permanent
-raiz-cli quarantine list
-raiz-cli quarantine restore <id>
-raiz-cli quarantine delete <id>
-raiz-cli quarantine purge
-```
+</td>
+</tr>
+<tr>
+<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/limpieza-oscuro.webp"><img src="docs/img/limpieza-claro.webp" alt="Página de limpieza"></picture></td>
+<td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/arranque-oscuro.webp"><img src="docs/img/arranque-claro.webp" alt="Página de arranque"></picture></td>
+</tr>
+</table>
 
-Opciones de `uninstall`: `--silent`, `--yes`, `--dry-run`, `--permanent` (sin cuarentena) y `--medium` (incluye también los de confianza media).
+Y además:
 
-![Cuarentena](docs/screenshots/quarantine.png)
+- **Clic derecho → «Desinstalar con Raíz»** sobre cualquier programa o acceso directo. También puedes arrastrarlo a la ventana o señalar un programa que esté abierto.
+- **Programas rotos.** Si su desinstalador ya no funciona, Raíz lo quita sin él.
+- **Juegos de Steam, Epic, Ubisoft, EA, Battle.net y GOG.** Se lo pide a su lanzador y espera a que termine.
+- **Apps de la Microsoft Store.**
+- **Historial** con todo lo que quitaste y el espacio que ganaste.
+- En español y en inglés, con tema claro y oscuro, letra más grande y teclado o lector de pantalla.
 
-### Modo demo
+## Por qué puedes fiarte
 
-`raiz --demo` y `raiz-cli --demo list` usan un Windows simulado: no tocan nada real y funcionan también en Linux.
+- **Pruebas, no parecidos.** Cada cosa que encuentra trae escrito por qué es de ese programa. Solo se marca sola la que está demostrada.
+- **Se puede deshacer.** Lo que quita se guarda 7 días (o los que elijas) y lo devuelves con un botón. Solo los archivos temporales se borran para siempre, y te avisa antes.
+- **Lo tuyo no se toca.** Partidas guardadas, marcadores, contraseñas y documentos se enseñan aparte y nunca se marcan solos.
+- **Ni Windows ni otros programas.** Lo que usa otro programa se queda, y te dice cuál es.
+- **Sin anuncios, sin cuentas y sin espiarte.** Raíz solo se conecta para preguntar a GitHub si hay una versión nueva, y lo puedes apagar.
+- **Probada en Windows de verdad.** Antes de publicar cada versión, un Windows real instala programas conocidos, los quita con Raíz, comprueba que no queda nada y que lo devuelto está igual que antes.
 
-### Compilar desde el código
+## Instalar
 
-Necesitas Rust estable (rustup, ≥ 1.85).
+1. Descarga **[Raiz-instalador.exe](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-instalador.exe)** y ábrelo.
+2. Si Windows dice que «protegió su PC», pulsa **Más información** y luego **Ejecutar de todas formas**.
+3. Pulsa **Instalar**.
 
-```text
-cargo build --release
-```
+> **¿Por qué avisa Windows?** Porque Raíz es nueva y no lleva una firma de pago. No significa que haya encontrado nada malo. Si quieres comprobar que el archivo es el original, mira [cómo verificarlo](#comprobar-la-descarga).
 
-Para compilar para Windows desde Linux: `rustup target add x86_64-pc-windows-gnu`, instala `mingw-w64` y ejecuta `cargo build --release --target x86_64-pc-windows-gnu`.
+¿Prefieres no instalar nada? Descarga **[Raiz-portable.zip](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-portable.zip)**, saca la carpeta del ZIP y abre `raiz.exe`.
 
-### Cómo funciona
+## Preguntas
 
-```text
-Programa elegido
-   |
-   v
-Anclas (carpeta de instalación, entrada de desinstalación, MSI, Store...)
-   |
-   v
-Desinstalador oficial
-   |
-   v
-Búsqueda: archivos -> accesos directos -> registro -> clases (COM, extensiones)
-          -> servicios -> tareas -> PATH / inicio
-   |
-   v
-Evidencias --> confianza (alta / media / baja)
-   |
-   v
-Reglas de seguridad (protegido / compartido => excluido, con motivo)
-   |
-   v
-Revisión del usuario --> Cuarentena (restaurable) --> vaciado a los 7 días
-```
+**¿Libera memoria?** Sitio en el disco, sí. Memoria RAM, solo si el programa estaba abierto o arrancaba con Windows: al quitarlo, o al apagarlo en **Arranque**, deja de gastarla.
 
-Detalles en [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md).
+**¿Cuándo se libera el espacio?** Lo que borra el desinstalador del programa, al momento. Los restos que guarda Raíz por si acaso, a los 7 días, o en cuanto pulses **Liberar**.
 
-### Garantías de seguridad
+**¿Puedo recuperar un programa que quité?** Sus restos y ajustes, sí. El programa en sí hay que instalarlo otra vez.
 
-- Las reglas de seguridad se aplican al buscar y otra vez justo antes de quitar.
-- Nunca se tocan carpetas raíz, Windows, carpetas de sistema en Program Files, carpetas `Microsoft` de los datos de programa, claves de nivel alto del registro ni paquetes de Microsoft Store.
-- Lo compartido con otros programas instalados queda excluido y se muestra.
-- Por defecto se quita a cuarentena; el borrado permanente es opcional (`--permanent`).
+**¿Por qué pide permisos de administrador?** Porque muchos programas se instalan para todo el equipo, y Windows no deja quitar esas cosas sin ese permiso.
 
-### Preguntas frecuentes
+**No encuentro «Desinstalar con Raíz» en el botón derecho.** En Windows 11 está dentro de **Mostrar más opciones**. Se activa y se quita en **Ajustes**.
 
-**¿Libera RAM?** Solo si el programa estaba funcionando en segundo plano; Raíz te muestra la RAM en uso para que lo sepas.
+**Algo ha fallado.** Cuéntalo en [Issues](https://github.com/Albeiro999/Desinstalador-prueba/issues) y adjunta el archivo de registro (**Ajustes → Archivo de registro**).
 
-**¿Libera espacio al instante?** No: lo que va a cuarentena sigue ocupando disco hasta que se vacía (a los 7 días o con `quarantine purge`).
+## Para la línea de comandos
 
-**¿Puedo deshacer?** Sí, mientras esté en cuarentena.
-
-### Licencia
-
-[MIT](LICENSE).
-
----
-
-## English
-
-**Raíz** is a free, open-source uninstaller for Windows. It removes a program and then every leftover it can **prove** belongs to it.
-
-![Main window](docs/screenshots/programs-light-en.png)
-
-### What it does
-
-1. Runs the program's official uninstaller (or skips it if broken).
-2. Looks for what was left behind: files and folders, Start menu and desktop shortcuts, registry, file associations, COM and context menus, services, scheduled tasks, PATH entries and startup entries.
-3. Shows them for review; what you remove goes to a reversible quarantine.
-
-### Why it is different
-
-- **Evidence, not resemblance.** Every leftover carries the proof of why it belongs to the program. Confidence is high, medium or low; only **high** is pre-selected.
-- **Reversible quarantine**, kept 7 days, restorable.
-- **Never touches protected items:** Windows folders and keys, or anything shared with another installed program. It shows what it excluded and why.
-- **Time correlation:** things created together with the program help catch bundled adware.
-- **Information to decide:** size, last used, RAM in use and autostart.
-- **Batch uninstall.**
-- **Hunter mode:** drag a shortcut or click a window to find its program.
-- **Demo mode** to try it risk-free.
-
-![Review](docs/screenshots/wizard.png)
-
-### Download
-
-Get the latest `Raiz-<version>-windows-x64.zip` from [GitHub Releases](https://github.com/Albeiro999/Desinstalador-prueba/releases). `raiz.exe` needs administrator rights. The executable is unsigned, so SmartScreen may warn: click "More info" then "Run anyway". Verify the zip with the included `.sha256`.
-
-### Usage
-
-**GUI** (`raiz.exe`): Preparar (Prepare) → Desinstalar (Uninstall) → Buscar restos (Find leftovers) → Revisar (Review) → Listo (Done).
-
-**CLI** (`raiz-cli`):
+`raiz-cli.exe` viene con las dos versiones y hace lo mismo sin ventanas:
 
 ```text
-raiz-cli list
-raiz-cli scan Firefox
-raiz-cli uninstall Firefox --dry-run
-raiz-cli uninstall 7-Zip --silent --yes
-raiz-cli uninstall Spotify --medium --permanent
-raiz-cli quarantine list
-raiz-cli quarantine restore <id>
-raiz-cli quarantine delete <id>
-raiz-cli quarantine purge
+raiz-cli list                              programas instalados
+raiz-cli scan Firefox                      enseña sus restos, sin quitar nada
+raiz-cli uninstall Firefox --dry-run       lo que haría
+raiz-cli uninstall 7-Zip --silent --yes    desinstala sin preguntar
+raiz-cli orphans                           sobras de programas que ya no están
+raiz-cli clean                             archivos temporales
+raiz-cli startup                           lo que arranca con Windows
+raiz-cli quarantine list                   lo guardado por si acaso
+raiz-cli history                           todo lo que quitó
 ```
 
-`uninstall` options: `--silent`, `--yes`, `--dry-run`, `--permanent` (skip quarantine) and `--medium` (also include medium confidence).
+Casi todas aceptan `--json`. Con `--demo` trabaja sobre un Windows simulado y no toca nada. `raiz-cli <orden> --help` explica cada una.
 
-![Quarantine](docs/screenshots/quarantine.png)
+## Comprobar la descarga
 
-### Demo mode
+En cada versión hay un `SHA256SUMS.txt`. En PowerShell:
 
-`raiz --demo` and `raiz-cli --demo list` use a simulated Windows: nothing real is touched, and it also runs on Linux.
-
-### Build from source
-
-You need stable Rust (rustup, >= 1.85).
-
-```text
-cargo build --release
+```powershell
+Get-FileHash .\Raiz-instalador.exe
 ```
 
-To cross-compile from Linux: `rustup target add x86_64-pc-windows-gnu`, install `mingw-w64`, then `cargo build --release --target x86_64-pc-windows-gnu`.
+Los archivos los compila GitHub a la vista de todos, y con [GitHub CLI](https://cli.github.com) puedes comprobar de qué código salieron:
 
-### How it works
-
-```text
-Chosen program
-   |
-   v
-Anchors (install dir, uninstall entry, MSI, Store...)
-   |
-   v
-Official uninstaller
-   |
-   v
-Scan: files -> shortcuts -> registry -> classes (COM, extensions)
-      -> services -> tasks -> PATH / startup
-   |
-   v
-Evidence --> confidence (high / medium / low)
-   |
-   v
-Safety rules (protected / shared => excluded, with reason)
-   |
-   v
-User review --> Quarantine (restorable) --> purge after 7 days
+```bash
+gh attestation verify Raiz-instalador.exe --repo Albeiro999/Desinstalador-prueba
 ```
 
-See [docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md) (Spanish).
+## Para programar
 
-### Safety guarantees
+Está hecha en Rust, con [egui](https://github.com/emilk/egui). Con [rustup](https://rustup.rs) instalado:
 
-- Safety rules run during the scan and again right before removal.
-- Never touched: root folders, Windows, system folders inside Program Files, `Microsoft` folders in program data, top-level registry keys, Microsoft Store packages.
-- Anything shared with other installed programs is excluded and shown.
-- Quarantine by default; permanent deletion is opt-in (`--permanent`).
+```bash
+cargo run -p raiz-gui -- --demo
+```
 
-### FAQ
+`--demo` usa un Windows simulado: funciona también en Linux y no toca tu equipo.
 
-**Does it free RAM?** Only if the program was running in the background; Raíz shows RAM in use so you know.
+| Carpeta | Qué hay |
+|---|---|
+| `crates/raiz-core` | El motor: inventario, búsqueda, cuarentena, limpieza y arranque |
+| `crates/raiz-gui` | La interfaz (`raiz.exe`) |
+| `crates/raiz-cli` | La línea de comandos (`raiz-cli.exe`) |
+| `installer` | El instalador (Inno Setup) |
+| `docs` | [Cómo funciona por dentro](docs/COMO-FUNCIONA.md) y el [diseño de la 1.0](docs/dev/diseno-1.0.md) |
 
-**Does it free disk space immediately?** No: quarantined items keep using disk until purged (after 7 days or via `quarantine purge`).
+## Licencia
 
-**Can I undo?** Yes, while the items are in quarantine.
-
-### License
-
-[MIT](LICENSE).
+[MIT](LICENSE). Las de los componentes que usa están en [LICENCIAS-DE-TERCEROS.txt](LICENCIAS-DE-TERCEROS.txt).
