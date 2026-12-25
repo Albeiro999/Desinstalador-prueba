@@ -48,6 +48,8 @@ foreach ($w in @(Windows "Raiz-instalador*")) {
   }
 }
 Press "Raiz-instalador*" "Finalizar"
+Start-Sleep 5
+Get-Process raiz -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep 3
 
 $q = "$env:ProgramData\Raiz\quarantine"
