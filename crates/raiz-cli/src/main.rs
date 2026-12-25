@@ -1122,14 +1122,13 @@ mod tests {
     fn ordenes_nuevas_sin_datos_en_los_dos_idiomas() {
         let e = Engine::demo();
         for (lang, orphans, clean, startup, history) in [
-            (Lang::Es, "No se encontraron restos.", "No hay nada que limpiar.", "Carpeta Inicio", "Todavía no se ha quitado nada."),
-            (Lang::En, "No leftovers found.", "Nothing to clean.", "Startup folder", "Nothing has been removed yet."),
+            (Lang::Es, "Pixel Forge Studio", "No hay nada que limpiar.", "Carpeta Inicio", "Todavía no se ha quitado nada."),
+            (Lang::En, "Pixel Forge Studio", "Nothing to clean.", "Startup folder", "Nothing has been removed yet."),
         ] {
             assert!(ok(&e, lang, &["orphans"]).contains(orphans));
-            // Sin nada que quitar, `--remove` no pregunta ni apunta nada.
-            let (r, out) = exec(&e, lang, "", &["orphans", "--remove"]);
-            r.unwrap();
-            assert!(out.contains(orphans) && e.history().is_empty());
+            // `--remove` pregunta, y sin un «sí» no quita ni apunta nada.
+            let (r, out) = exec(&e, lang, "n\n", &["orphans", "--remove"]);
+            assert!(r.is_err() && out.contains(orphans) && e.history().is_empty());
             assert!(ok(&e, lang, &["clean"]).contains(clean));
             assert!(ok(&e, lang, &["startup"]).contains(startup));
             assert!(ok(&e, lang, &["history"]).contains(history));
@@ -1138,6 +1137,21 @@ mod tests {
         assert!(r.unwrap_err().to_string().contains("Nothing that starts with Windows matches “nada”"));
         let (r, _) = exec(&e, Lang::Es, "", &["quarantine", "restore", "../x"]);
         assert!(r.is_err());
+    }
+
+    #[test]
+    fn quitar_las_sobras_de_la_demo() {
+        let e = Engine::demo();
+        let before = e.orphans(&|_| {});
+        assert!(before.selected_count() >= 6 && before.items.iter().any(|i| i.personal.is_some() && !i.selected));
+        let out = ok(&e, Lang::Es, &["orphans", "--remove", "--yes", "--json"]);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["record"]["items"].as_array().unwrap().len(), before.selected_count());
+        assert!(v["record"]["items"].as_array().unwrap().iter().all(|i| i["status"] == "Done"), "{out}");
+        assert_eq!(e.orphans(&|_| {}).selected_count(), 0);
+        // Y se puede devolver todo.
+        assert!(e.restore(v["record"]["id"].as_str().unwrap()).unwrap().failed.is_empty());
+        assert_eq!(e.orphans(&|_| {}).selected_count(), before.selected_count());
     }
 
     #[test]

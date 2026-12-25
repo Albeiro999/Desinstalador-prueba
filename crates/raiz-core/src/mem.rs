@@ -465,6 +465,13 @@ pub struct NullSystem {
     pub sid: Mutex<Option<String>>,
     /// Los desinstaladores piden permisos de administrador.
     pub asks_admin: AtomicBool,
+    /// Nombre del equipo y número de serie de sus discos (`D:`).
+    pub pc: Option<String>,
+    pub serials: Vec<(String, u32)>,
+    /// Accesos directos cuyo programa encuentra Windows en otro sitio.
+    pub moved: Vec<String>,
+    /// Programas abiertos.
+    pub running: Vec<String>,
 }
 
 impl NullSystem {
@@ -475,7 +482,16 @@ impl NullSystem {
 
 impl System for NullSystem {
     fn processes(&self) -> Vec<ProcessInfo> {
-        Vec::new()
+        self.running.iter().zip(1000..).map(|(e, pid)| ProcessInfo { pid, name: winpath::file_name(e), exe: Some(e.clone()), memory: 0 }).collect()
+    }
+    fn computer_name(&self) -> Option<String> {
+        self.pc.clone()
+    }
+    fn volume_serial(&self, drive: &str) -> Option<u32> {
+        self.serials.iter().find(|(d, _)| d.eq_ignore_ascii_case(drive)).map(|(_, s)| *s)
+    }
+    fn resolve_shortcut(&self, path: &str) -> Option<String> {
+        self.moved.iter().find(|m| winpath::eq(m, path)).cloned()
     }
     fn kill_process(&self, pid: u32) -> io::Result<()> {
         self.log(format!("kill {pid}"));

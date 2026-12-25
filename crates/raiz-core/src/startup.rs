@@ -8,7 +8,7 @@ use crate::cmdline;
 use crate::lnk;
 use crate::model::{FileInfo, Hive, Program};
 use crate::platform::{FsEntry, Platform, REG_BINARY, REG_EXPAND_SZ, REG_SZ, RegValue};
-use crate::scan;
+use crate::scan::{self, SERVICES};
 use crate::tasks;
 use crate::winpath;
 
@@ -25,8 +25,6 @@ pub(crate) const RUN_KEYS: [(Hive, &str, &str); 3] = [
 const FOLDER_APPROVED_CU: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
 const FOLDER_APPROVED_LM: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
 const STORE_BASE: &str = r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData";
-const SERVICES: &str = r"SYSTEM\CurrentControlSet\Services";
-const MAX_LNK_BYTES: usize = 256 * 1024;
 
 /// Con estos, la descripción del ejecutable es la del intérprete y no dice nada del programa.
 const INTERPRETERS: [&str; 9] = ["rundll32", "cmd", "powershell", "pwsh", "wscript", "cscript", "mshta", "regsvr32", "conhost"];
@@ -141,7 +139,8 @@ pub fn entries(p: &Platform, programs: &[Program]) -> Vec<StartupEntry> {
         if b.info(&exe).and_then(|i| i.company).is_some_and(|c| words(&c).iter().any(|w| w == "microsoft")) {
             continue;
         }
-        b.add(format!("service:{name}"), StartupSource::Service { name: name.clone() }, &name, image, Some(exe), true, None);
+        let shown = find("DisplayName").and_then(RegValue::as_string).filter(|n| !n.trim().is_empty() && !n.starts_with('@')).unwrap_or_else(|| name.clone());
+        b.add(format!("service:{name}"), StartupSource::Service { name: name.clone() }, &shown, image, Some(exe), true, None);
     }
 
     b.out.sort_by_cached_key(|e| (e.name.to_lowercase(), e.id.clone()));
@@ -303,7 +302,7 @@ pub(crate) fn shortcut(p: &Platform, e: &FsEntry) -> (String, Option<String>) {
     if winpath::extension(&own).as_deref() != Some("lnk") {
         return (own.clone(), Some(own));
     }
-    let link = p.fs.read_file(&e.path, MAX_LNK_BYTES).and_then(|b| lnk::parse(&b));
+    let link = lnk::read(p, &e.path);
     let target = link.as_ref().and_then(|l| l.target.as_ref().or(l.env_target.as_ref()));
     let Some(target) = target.map(|t| winpath::clean(&p.expand(t))).filter(|t| !t.is_empty()) else { return (own, None) };
     let args = link.as_ref().and_then(|l| l.arguments.as_deref());
@@ -989,7 +988,9 @@ mod tests {
             "Everything | voidtools | carpeta usuario | - | desactivada",
             "Logi Options+ Agent | Logitech | tarea | - | activada",
             "Microsoft OneDrive | Microsoft Corporation | run HKCU Run | - | activada",
+            "Nimbus Backup Service | - | servicio | - | activada,falta",
             "NVIDIA Container | NVIDIA Corporation | servicio | - | activada,mejor dejarlo",
+            "PixelForge Tray | - | run HKCU Run | - | activada,falta",
             "QuickNotes Updater | - | run HKCU Run | - | activada,falta",
             "Realtek HD Audio Universal Service | Realtek Semiconductor | run HKLM Run | - | activada,mejor dejarlo",
             "SearchBoost Update Service | SearchBoost Ltd. | run HKLM Run | - | activada",

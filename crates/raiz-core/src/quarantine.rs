@@ -81,6 +81,8 @@ const GONE_COPY: &str = "la copia ya no está";
 const OCCUPIED: &str = "ya hay algo en ese sitio";
 const NEEDS_REBOOT: &str = "aún no se ha borrado: reinicia el equipo y vuelve a intentarlo";
 const OTHER_ACCOUNT: &str = "lo quitó otra cuenta de este equipo: hay que devolverlo desde ella";
+/// Una sobra que, al ir a quitarla, ya no lo era.
+pub(crate) const CAME_BACK: &str = "ha vuelto: ya no es una sobra";
 const HAS_PROGRAM: &str = "contiene un programa instalado: ";
 const OF_PROGRAM: &str = "es de un programa instalado: ";
 const NO_COPY: &str = "no se pudo guardar la copia: ";
@@ -96,6 +98,7 @@ pub(crate) const REASONS: &[(&str, &str)] = &[
     (OCCUPIED, "there is already something in that place"),
     (NEEDS_REBOOT, "it is not deleted yet: restart the PC and try again"),
     (OTHER_ACCOUNT, "another account on this PC removed it: put it back from that account"),
+    (CAME_BACK, "it is back: no longer a leftover"),
     (HAS_PROGRAM, "it contains an installed program: "),
     (OF_PROGRAM, "it belongs to an installed program: "),
     (NO_COPY, "the copy could not be saved: "),
@@ -143,6 +146,8 @@ enum Backup {
     PathEntry { index: usize },
     Service { stored: String },
     Task { stored: String },
+    /// Tarea con contraseña guardada: no se podría volver a crear, así que solo se desactiva.
+    TaskOff,
     /// Carpeta o clave vacía: se vuelve a crear vacía.
     Container,
 }
@@ -769,6 +774,12 @@ impl Run<'_> {
                 let Some(info) = tasks::list_tasks(p).into_iter().find(|t| t.name.eq_ignore_ascii_case(name)) else {
                     return self.note(it, ItemStatus::Done);
                 };
+                if info.stored_password && !permanent {
+                    if self.begin(it, 0, Backup::TaskOff) {
+                        self.finish(io_status(p.sys.set_task_enabled(&info.name, false).map(|_| false)));
+                    }
+                    return;
+                }
                 let backup = if permanent {
                     Backup::None
                 } else {
@@ -921,6 +932,10 @@ fn restore_one(p: &Platform, guard: &Guard, dir: &str, e: &Entry, same_user: boo
                 return if was_failed { Ok(Undo::Nothing) } else { Err("ya existe una tarea con ese nombre".into()) };
             }
             p.sys.create_task_from_xml(name, &src).map_err(|e| e.to_string())?;
+            Ok(Undo::Restored { reboot: false })
+        }
+        (Backup::TaskOff, Target::Task { name }) => {
+            p.sys.set_task_enabled(name, true).map_err(|e| e.to_string())?;
             Ok(Undo::Restored { reboot: false })
         }
         (Backup::Container, Target::DirIfEmpty { path }) => {

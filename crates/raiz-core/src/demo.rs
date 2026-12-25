@@ -434,6 +434,7 @@ fn noise(c: &Ctx) {
     c.file(&format!(r"{}\microsoft shared\ClickToRun\readme.txt", d.common_files), 2_000, t0);
     c.file(&format!(r"{}\Windows Defender\MpClient.dll", d.program_files), 1_100_000, t0);
     c.file(&format!(r"{}\Windows NT\Accessories\wordpad.exe", d.program_files), 5_600_000, t0);
+    c.file(&format!(r"{}\Microsoft\Windows Defender\Platform\4.18.24090.11-0\MsMpEng.exe", d.program_data), 140_000, t0);
     c.file(&format!(r"{}\Internet Explorer\iexplore.exe", d.program_files), 810_000, t0);
     c.file(&format!(r"{}\Microsoft\Edge\Application\msedge.exe", d.program_files_x86), 4_700_000, t0);
     c.dir(&format!(r"{}\WindowsApps", d.program_files), t0);

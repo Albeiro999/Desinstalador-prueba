@@ -23,7 +23,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
 use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FindClose, FindFirstFileW, GetShortPathNameW,
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FindClose, FindFirstFileW, GetShortPathNameW, GetVolumeInformationW,
     MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW, WIN32_FIND_DATAW,
 };
 use windows_sys::Win32::System::Com::CoTaskMemFree;
@@ -1226,6 +1226,16 @@ impl System for WinSystem {
     fn show_uninstaller_window(&self) -> bool {
         let pids = WAITING.lock().unwrap_or_else(|e| e.into_inner()).clone();
         !pids.is_empty() && shell::bring_to_front(&pids)
+    }
+
+    fn volume_serial(&self, drive: &str) -> Option<u32> {
+        let root = to_wide(format!(r"{}\", drive.trim_end_matches('\\')));
+        let mut serial = 0u32;
+        // SAFETY: `root` termina en NUL; solo se pide el número de serie.
+        let ok = unsafe {
+            GetVolumeInformationW(root.as_ptr(), std::ptr::null_mut(), 0, &mut serial, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), 0)
+        };
+        (ok != 0 && serial != 0).then_some(serial)
     }
 
     fn files_in_use(&self, files: &[String]) -> Option<bool> {

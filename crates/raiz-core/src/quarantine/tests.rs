@@ -109,6 +109,25 @@ fn firefox_full_cycle_and_restore() {
     assert_eq!(e.quarantine_bytes(), 0);
 }
 
+/// Una tarea con contraseña guardada no se podría volver a crear: se apaga y se enciende.
+#[test]
+fn tarea_con_clave() {
+    let e = Engine::demo();
+    let file = format!(r"{}\Tasks\Copia diaria", e.p.dirs.system32);
+    let xml = "\u{feff}<Task><Principals><Principal><LogonType>Password</LogonType></Principal></Principals><Settings><Enabled>true</Enabled></Settings><Actions><Exec><Command>C:\\Foo\\a.exe</Command></Exec></Actions></Task>";
+    e.p.fs.write_file(&file, &xml.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>()).unwrap();
+    let on = || tasks::list_tasks(&e.p).into_iter().find(|t| t.name == r"\Copia diaria").map(|t| t.enabled);
+    assert_eq!(on(), Some(true));
+    let task = leftover(LeftoverKind::ScheduledTask, Target::Task { name: r"\Copia diaria".into() });
+    let rec = execute(&e.p, "Foo", std::slice::from_ref(&task), &[], false).unwrap();
+    assert_eq!((on(), &rec.items[0].status), (Some(false), &ItemStatus::Done));
+    assert!(restore(&e.p, &rec.id).unwrap().failed.is_empty());
+    assert_eq!(on(), Some(true));
+    // Para siempre es para siempre.
+    execute(&e.p, "Foo", &[task], &[], true).unwrap();
+    assert_eq!(on(), None);
+}
+
 /// Carpeta con un archivo normal y otro que tiene abierto un programa.
 fn busy_dir(fs: &MemFs, base: &str) -> (String, String, String) {
     let dir = winpath::join(base, "Foo");

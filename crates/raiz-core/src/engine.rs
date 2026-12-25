@@ -12,7 +12,7 @@ use crate::cleanup::{self, CleanOutcome, JunkGroup, JunkItem, JunkKind};
 use crate::history::{self, EventKind, Fate, HistoryEvent};
 use crate::model::*;
 use crate::platform::Platform;
-use crate::quarantine::{self, Record, RestoreReport};
+use crate::quarantine::{self, ItemStatus, Record, RecordItem, RestoreReport};
 use crate::startup::{self, StartupEntry};
 use crate::update::{self, Release};
 use crate::usage::UsageIndex;
@@ -338,7 +338,7 @@ impl Engine {
             kind,
             name: name.to_string(),
             version,
-            items: record.items.iter().filter(|i| matches!(i.status, quarantine::ItemStatus::Done | quarantine::ItemStatus::PendingReboot)).count(),
+            items: record.items.iter().filter(|i| matches!(i.status, ItemStatus::Done | ItemStatus::PendingReboot)).count(),
             uninstaller_bytes: report.uninstaller_bytes,
             leftover_bytes: record.bytes,
             record: (!record.id.is_empty()).then(|| record.id.clone()),
@@ -358,14 +358,26 @@ impl Engine {
 
     /// Quita las sobras marcadas. Todos los programas instalados quedan protegidos salvo los
     /// que ya solo son una entrada rota de la lista.
+    ///
+    /// Entre buscar y pulsar pueden pasar horas: antes de tocar nada se vuelve a juzgar todo con
+    /// las mismas reglas, y lo que haya vuelto a la vida se salta y se dice.
     pub fn execute_orphans(&self, name: &str, report: &ScanReport, opts: &ExecuteOptions) -> Result<Record> {
+        let now: std::collections::HashSet<Target> = self.orphans(&|_| {}).items.into_iter().map(|i| i.target).collect();
+        let (report, back): (Vec<Leftover>, Vec<Leftover>) = report.items.iter().filter(|i| i.selected).cloned().partition(|i| now.contains(&i.target));
+        let report = &ScanReport { items: report, ..Default::default() };
         let gone = |o: &Program| {
             o.registry_key.as_ref().is_some_and(|k| {
                 report.items.iter().any(|i| i.selected && matches!(&i.target, Target::RegKey { hive, path } if *hive == k.hive && path.eq_ignore_ascii_case(&k.path)))
             })
         };
         let others: Vec<Program> = self.programs().into_iter().filter(|o| !(o.is_broken && gone(o))).collect();
-        self.remove(EventKind::Orphans, name, None, report, &others, opts.permanent)
+        let mut record = if report.items.is_empty() {
+            Record { program_name: name.to_string(), created: Utc::now(), permanent: opts.permanent, ..Default::default() }
+        } else {
+            self.remove(EventKind::Orphans, name, None, report, &others, opts.permanent)?
+        };
+        record.items.extend(back.iter().map(|i| RecordItem { kind: i.kind, location: i.location(), size: i.size, status: ItemStatus::Failed(quarantine::CAME_BACK.into()) }));
+        Ok(record)
     }
 
     /// Archivos temporales que se pueden borrar.
@@ -412,7 +424,7 @@ impl Engine {
             let report = ScanReport { items: items.collect(), ..Default::default() };
             let record = self.remove(EventKind::Junk, "Temp", None, &report, &self.programs(), false)?;
             out.kept = record.bytes;
-            out.skipped += record.items.iter().filter(|i| matches!(i.status, quarantine::ItemStatus::Failed(_))).count();
+            out.skipped += record.items.iter().filter(|i| matches!(i.status, ItemStatus::Failed(_))).count();
         }
         Ok(out)
     }

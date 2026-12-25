@@ -6,10 +6,20 @@ use crate::winpath;
 pub struct TaskInfo {
     pub name: String,
     pub file: String,
+    /// Órdenes, argumentos y carpetas de trabajo, con las variables resueltas.
     pub commands: Vec<String>,
+    /// Los programas que ejecuta, como están escritos: (orden, argumentos).
+    pub execs: Vec<(String, String)>,
+    /// También hace algo que no es ejecutar un programa.
+    pub other_actions: bool,
+    /// Salta al encender el equipo o cuando entra el usuario del escritorio.
     pub runs_at_logon_or_boot: bool,
     /// Lo que dice `<Enabled>` dentro de `<Settings>`; sin él, activada.
     pub enabled: bool,
+    /// Se ejecuta con la cuenta del usuario del escritorio.
+    pub mine: bool,
+    /// Lleva una contraseña guardada: si se quitara, no se podría devolver.
+    pub stored_password: bool,
 }
 
 const MAX_TASK_BYTES: usize = 1024 * 1024;
@@ -63,8 +73,8 @@ fn decode_entities(s: &str) -> String {
     out
 }
 
-/// Textos de todas las apariciones de `<tag>...</tag>` (el tag exacto, sin atributos de otros).
-fn extract_all(xml: &str, tag: &str) -> Vec<String> {
+/// Lo de dentro de cada `<tag>...</tag>` (el tag exacto). Vacío si es `<tag/>`.
+fn blocks<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
     let open = format!("<{tag}");
     let close = format!("</{tag}>");
     let mut out = Vec::new();
@@ -79,43 +89,69 @@ fn extract_all(xml: &str, tag: &str) -> Vec<String> {
         let Some(gt) = xml[start..].find('>') else { break };
         let body_start = start + gt + 1;
         if xml[start..start + gt].ends_with('/') {
+            out.push("");
             pos = body_start;
             continue;
         }
         let Some(end) = xml[body_start..].find(&close) else { break };
-        out.push(decode_entities(xml[body_start..body_start + end].trim()));
+        out.push(xml[body_start..body_start + end].trim());
         pos = body_start + end + close.len();
     }
     out
 }
 
-/// Comandos, argumentos y directorios de trabajo de una tarea, y si arranca con Windows o al iniciar sesión.
-pub fn parse_task_xml(bytes: &[u8]) -> (Vec<String>, bool) {
-    let (cmds, logon, _) = parse_xml(&decode_text(bytes));
-    (cmds, logon)
+/// Texto del primer `<tag>`, si dice algo.
+fn text_of(xml: &str, tag: &str) -> Option<String> {
+    blocks(xml, tag).first().map(|t| decode_entities(t)).filter(|t| !t.is_empty())
 }
 
-/// Como [`parse_task_xml`], más si la tarea está activada. Los disparadores tienen su propio
-/// `<Enabled>`; solo cuenta el de `<Settings>`.
-fn parse_xml(xml: &str) -> (Vec<String>, bool, bool) {
-    let mut cmds = Vec::new();
-    for tag in ["Command", "Arguments", "WorkingDirectory"] {
-        for v in extract_all(xml, tag) {
-            if !v.is_empty() {
-                cmds.push(v);
-            }
-        }
+/// ¿Está activado? Sin `<Enabled>`, sí.
+fn is_enabled(xml: &str) -> bool {
+    text_of(xml, "Enabled").is_none_or(|v| !matches!(v.to_ascii_lowercase().as_str(), "false" | "0"))
+}
+
+/// Una tarea, sin nada que dependa del equipo.
+#[derive(Debug, Default)]
+struct Parsed {
+    /// (orden, argumentos, carpeta de trabajo)
+    execs: Vec<(String, String, String)>,
+    other_actions: bool,
+    boot: bool,
+    /// Cuenta que hace saltar cada disparador de inicio de sesión. Vacía: cualquiera.
+    logons: Vec<String>,
+    enabled: bool,
+    user: Option<String>,
+    stored_password: bool,
+}
+
+fn parse_xml(xml: &str) -> Parsed {
+    let on = |tag: &str| blocks(xml, tag).into_iter().filter(|t| is_enabled(t)).collect::<Vec<_>>();
+    let part = |x: &str, tag: &str| text_of(x, tag).unwrap_or_default();
+    Parsed {
+        execs: blocks(xml, "Exec").iter().map(|x| (part(x, "Command"), part(x, "Arguments"), part(x, "WorkingDirectory"))).filter(|e| !e.0.is_empty()).collect(),
+        other_actions: ["ComHandler", "SendEmail", "ShowMessage"].iter().any(|t| !blocks(xml, t).is_empty()),
+        boot: !on("BootTrigger").is_empty(),
+        logons: on("LogonTrigger").iter().map(|t| part(t, "UserId")).collect(),
+        // Los disparadores tienen su propio `<Enabled>`: aquí solo cuenta el de los ajustes.
+        enabled: blocks(xml, "Settings").first().is_none_or(|s| is_enabled(s)),
+        user: blocks(xml, "Principal").first().and_then(|x| text_of(x, "UserId")),
+        stored_password: matches!(text_of(xml, "LogonType").as_deref(), Some("Password" | "InteractiveTokenOrPassword")),
     }
-    let logon = xml.contains("<LogonTrigger") || xml.contains("<BootTrigger");
-    let enabled = extract_all(xml, "Settings")
-        .first()
-        .and_then(|s| extract_all(s, "Enabled").into_iter().next())
-        .is_none_or(|v| !matches!(v.to_ascii_lowercase().as_str(), "false" | "0"));
-    (cmds, logon, enabled)
+}
+
+/// ¿`who` (un SID, `EQUIPO\nombre` o `nombre`) es el usuario del escritorio? `None`: no se sabe.
+fn is_me(who: &str, sid: Option<&str>, name: Option<&str>) -> Option<bool> {
+    if who.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("S-1-")) {
+        return sid.map(|s| s.eq_ignore_ascii_case(who));
+    }
+    let short = who.rsplit('\\').next().unwrap_or(who).to_lowercase();
+    name.map(|n| n.to_lowercase() == short)
 }
 
 /// Tareas programadas de terceros (se omite `Microsoft`).
 pub fn list_tasks(p: &Platform) -> Vec<TaskInfo> {
+    let (sid, name) = (p.sys.user_sid(), p.env.get("username"));
+    let me = |who: &str| is_me(who, sid.as_deref(), name.map(String::as_str));
     let root = winpath::clean(&format!("{}\\Tasks", p.dirs.system32));
     let mut out = Vec::new();
     let mut stack = vec![(root.clone(), 0usize)];
@@ -134,7 +170,7 @@ pub fn list_tasks(p: &Platform) -> Vec<TaskInfo> {
                 continue;
             }
             let Some(data) = p.fs.read_file(&e.path, MAX_TASK_BYTES) else { continue };
-            let (cmds, logon, enabled) = parse_xml(&decode_text(&data));
+            let t = parse_xml(&decode_text(&data));
             let rel = winpath::clean(&e.path);
             let rel = if winpath::norm(&rel).starts_with(&format!("{}\\", winpath::norm(&root))) {
                 rel[root.len()..].to_string()
@@ -144,9 +180,13 @@ pub fn list_tasks(p: &Platform) -> Vec<TaskInfo> {
             out.push(TaskInfo {
                 name: rel,
                 file: e.path.clone(),
-                commands: cmds.iter().map(|c| p.expand(c)).collect(),
-                runs_at_logon_or_boot: logon,
-                enabled,
+                commands: t.execs.iter().flat_map(|(c, a, w)| [c, a, w]).filter(|s| !s.is_empty()).map(|s| p.expand(s)).collect(),
+                other_actions: t.other_actions,
+                runs_at_logon_or_boot: t.boot || t.logons.iter().any(|u| u.is_empty() || me(u) != Some(false)),
+                enabled: t.enabled,
+                mine: t.user.is_some_and(|u| me(&u) == Some(true)),
+                stored_password: t.stored_password,
+                execs: t.execs.into_iter().map(|(c, a, _)| (c, a)).collect(),
             });
         }
     }
@@ -182,30 +222,50 @@ mod tests {
     use std::sync::Arc;
     use std::time::SystemTime;
 
+    fn parse(bytes: &[u8]) -> Parsed {
+        parse_xml(&decode_text(bytes))
+    }
+
     #[test]
     fn parses_utf16_and_entities() {
-        let b = build_task_xml(r"C:\Program Files\A&B\x.exe", "--a \"b\" <c>", true);
-        let (c, logon) = parse_task_xml(&b);
-        assert!(logon);
-        assert_eq!(c, vec![r"C:\Program Files\A&B\x.exe".to_string(), "--a \"b\" <c>".to_string()]);
-        let (_, l2) = parse_task_xml(&build_task_xml("x", "", false));
-        assert!(!l2);
+        let t = parse(&build_task_xml(r"C:\Program Files\A&B\x.exe", "--a \"b\" <c>", true));
+        assert_eq!(t.logons, [""]);
+        assert_eq!(t.execs, [(r"C:\Program Files\A&B\x.exe".to_string(), "--a \"b\" <c>".to_string(), String::new())]);
+        assert!(parse(&build_task_xml("x", "", false)).logons.is_empty());
     }
 
     #[test]
     fn parses_utf8_and_no_bom() {
         let xml = "<Task><Triggers><BootTrigger/></Triggers><Exec><Command>%windir%\\a.exe</Command><WorkingDirectory>C:\\w</WorkingDirectory></Exec></Task>";
-        let (c, l) = parse_task_xml(xml.as_bytes());
-        assert!(l);
-        assert_eq!(c.len(), 2);
+        let t = parse(xml.as_bytes());
+        assert!(t.boot);
+        assert_eq!(t.execs, [(r"%windir%\a.exe".to_string(), String::new(), r"C:\w".to_string())]);
         let raw: Vec<u8> = xml.encode_utf16().flat_map(|u| u.to_le_bytes()).collect();
-        assert_eq!(parse_task_xml(&raw).0.len(), 2);
-        assert_eq!(parse_task_xml(&[0xFF]).0.len(), 0);
+        assert_eq!(parse(&raw).execs.len(), 1);
+        assert!(parse(&[0xFF]).execs.is_empty());
+    }
+
+    /// Quién la hace saltar, con qué cuenta se ejecuta y si lleva contraseña guardada.
+    #[test]
+    fn de_quien_es() {
+        let t = parse_xml(
+            "<Task><Triggers><LogonTrigger><UserId>PC\\Luis</UserId></LogonTrigger><LogonTrigger><Enabled>false</Enabled></LogonTrigger><LogonTrigger /></Triggers>\
+             <Principals><Principal id=\"Author\"><UserId>S-1-5-21-1-2-3-1001</UserId><LogonType>Password</LogonType></Principal></Principals>\
+             <Actions><Exec><Command>a.exe</Command></Exec><ComHandler><ClassId>{1}</ClassId></ComHandler></Actions></Task>",
+        );
+        assert_eq!(t.logons, [r"PC\Luis", ""]);
+        assert_eq!(t.user.as_deref(), Some("S-1-5-21-1-2-3-1001"));
+        assert!(t.stored_password && t.other_actions && t.enabled);
+        assert_eq!(is_me("S-1-5-21-1-2-3-1001", Some("s-1-5-21-1-2-3-1001"), None), Some(true));
+        assert_eq!(is_me("S-1-5-21-1-2-3-1001", None, Some("Ana")), None);
+        assert_eq!(is_me(r"PC\ana", None, Some("Ana")), Some(true));
+        assert_eq!(is_me("Luis", None, Some("Ana")), Some(false));
+        assert_eq!(is_me("Luis", None, None), None);
     }
 
     #[test]
     fn enabled_only_counts_in_settings() {
-        let en = |x: &str| parse_xml(x).2;
+        let en = |x: &str| parse_xml(x).enabled;
         assert!(en("<Task><Triggers><LogonTrigger><Enabled>false</Enabled></LogonTrigger></Triggers><Settings><Enabled>true</Enabled></Settings></Task>"));
         assert!(!en("<Task><Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers><Settings><Hidden>false</Hidden><Enabled> False </Enabled></Settings></Task>"));
         assert!(!en("<Task><Settings><Enabled>0</Enabled></Settings></Task>"));

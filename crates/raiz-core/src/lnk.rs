@@ -1,5 +1,7 @@
 //! Lector de accesos directos `.lnk` (MS-SHLLINK). Nunca entra en pánico con datos corruptos.
 
+use crate::platform::Platform;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ShellLink {
     pub target: Option<String>,
@@ -8,6 +10,15 @@ pub struct ShellLink {
     pub icon_location: Option<String>,
     pub relative_path: Option<String>,
     pub env_target: Option<String>,
+    /// Nombre del equipo donde se hizo. OneDrive copia accesos directos entre equipos.
+    pub machine: Option<String>,
+    /// Número de serie del disco donde estaba el destino.
+    pub volume_serial: Option<u32>,
+    /// De Windows Installer: se repara solo y su destino no es una ruta normal.
+    pub advertised: bool,
+    /// El destino solo está escrito con la página de códigos de Windows y tiene letras que no
+    /// son ASCII: hasta traducirlo ([`read`]), `target` puede estar mal.
+    pub raw_target: Option<Vec<u8>>,
 }
 
 const HEADER_SIZE: u32 = 0x4C;
@@ -15,6 +26,8 @@ const CLSID: [u8; 16] = [
     0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46,
 ];
 
+const MAX_BYTES: usize = 1 << 20;
+const HAS_DARWIN_ID: u32 = 0x1000;
 const HAS_ID_LIST: u32 = 0x1;
 const HAS_LINK_INFO: u32 = 0x2;
 const HAS_NAME: u32 = 0x4;
@@ -34,11 +47,10 @@ fn u32_at(b: &[u8], off: usize) -> Option<u32> {
     Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
-/// Cadena ANSI terminada en cero que empieza en `off`.
-fn ansi_z(b: &[u8], off: usize) -> Option<String> {
-    let s = b.get(off..)?;
-    let end = s.iter().position(|&c| c == 0).unwrap_or(s.len());
-    Some(s[..end].iter().map(|&c| c as char).collect())
+/// Bytes hasta el primer cero a partir de `off`.
+fn bytes_z(b: &[u8], off: usize) -> &[u8] {
+    let s = b.get(off..).unwrap_or_default();
+    &s[..s.iter().position(|&c| c == 0).unwrap_or(s.len())]
 }
 
 /// Cadena UTF-16 terminada en cero que empieza en `off`.
@@ -75,37 +87,37 @@ fn string_data(b: &[u8], off: usize, unicode: bool) -> Option<(String, usize)> {
     }
 }
 
-fn parse_link_info(b: &[u8], base: usize) -> Option<Option<String>> {
+/// Destino y disco. Prefiere el texto Unicode; el otro depende del idioma de Windows.
+fn parse_link_info(b: &[u8], base: usize, link: &mut ShellLink) -> Option<()> {
     let size = u32_at(b, base)? as usize;
     let info = b.get(base..base.checked_add(size)?)?;
     let header = u32_at(info, 4)? as usize;
-    let flags = u32_at(info, 8)?;
-    if flags & 1 == 0 {
-        return Some(None);
+    if u32_at(info, 8)? & 1 == 0 {
+        return None;
     }
-    let base_off = u32_at(info, 16)? as usize;
-    let suffix_off = u32_at(info, 24)? as usize;
-    let mut base_path = ansi_z(info, base_off).unwrap_or_default();
-    let mut suffix = ansi_z(info, suffix_off).unwrap_or_default();
-    if header >= 0x24 {
-        if let Some(o) = u32_at(info, 28) {
-            if o != 0 {
-                if let Some(s) = utf16_z(info, o as usize) {
-                    base_path = s;
-                }
-            }
-        }
-        if let Some(o) = u32_at(info, 32) {
-            if o != 0 {
-                if let Some(s) = utf16_z(info, o as usize) {
-                    suffix = s;
-                }
-            }
-        }
+    let volume = u32_at(info, 12)? as usize;
+    link.volume_serial = if volume == 0 { None } else { volume.checked_add(8).and_then(|o| u32_at(info, o)).filter(|&s| s != 0) };
+    let unicode = |field: usize| if header >= 0x24 { u32_at(info, field).filter(|&o| o != 0).and_then(|o| utf16_z(info, o as usize)) } else { None };
+    let base_ansi = bytes_z(info, u32_at(info, 16)? as usize);
+    let suffix_ansi = bytes_z(info, u32_at(info, 24)? as usize);
+    let latin = |b: &[u8]| b.iter().map(|&c| c as char).collect::<String>();
+    let (base_uni, suffix_uni) = (unicode(28), unicode(32));
+    if base_uni.is_none() {
+        let raw = [base_ansi, suffix_ansi].concat();
+        link.raw_target = (!raw.is_ascii()).then_some(raw);
     }
-    let mut target = base_path;
-    target.push_str(&suffix);
-    Some(non_empty(target))
+    link.target = non_empty(base_uni.unwrap_or_else(|| latin(base_ansi)) + &suffix_uni.unwrap_or_else(|| latin(suffix_ansi)));
+    Some(())
+}
+
+/// Lee un acceso directo, con su destino en el idioma de este Windows.
+pub fn read(p: &Platform, path: &str) -> Option<ShellLink> {
+    let mut link = parse(&p.fs.read_file(path, MAX_BYTES)?)?;
+    if let Some(t) = link.raw_target.as_deref().and_then(|b| p.sys.decode_ansi(b)) {
+        link.target = non_empty(t);
+        link.raw_target = None;
+    }
+    Some(link)
 }
 
 pub fn parse(bytes: &[u8]) -> Option<ShellLink> {
@@ -113,7 +125,7 @@ pub fn parse(bytes: &[u8]) -> Option<ShellLink> {
         return None;
     }
     let flags = u32_at(bytes, 20)?;
-    let mut link = ShellLink::default();
+    let mut link = ShellLink { advertised: flags & HAS_DARWIN_ID != 0, ..ShellLink::default() };
     let mut off = HEADER_SIZE as usize;
 
     if flags & HAS_ID_LIST != 0 {
@@ -122,9 +134,7 @@ pub fn parse(bytes: &[u8]) -> Option<ShellLink> {
     }
     if flags & HAS_LINK_INFO != 0 {
         let size = u32_at(bytes, off)? as usize;
-        if let Some(t) = parse_link_info(bytes, off) {
-            link.target = t;
-        }
+        let _ = parse_link_info(bytes, off, &mut link);
         off = off.checked_add(size)?;
     }
     let unicode = flags & IS_UNICODE != 0;
@@ -173,6 +183,10 @@ pub fn parse(bytes: &[u8]) -> Option<ShellLink> {
                         .collect();
                     link.env_target = non_empty(String::from_utf16_lossy(&units));
                 }
+            }
+            if sig == 0xA000_0003 && size >= 0x60 {
+                let name = bytes_z(bytes.get(off + 16..off + 32).unwrap_or_default(), 0);
+                link.machine = non_empty(name.iter().map(|&c| c as char).collect());
             }
             match off.checked_add(size) {
                 Some(n) => off = n,
@@ -346,6 +360,42 @@ mod tests {
         let mut c = b[..HEADER_SIZE as usize].to_vec();
         c.extend_from_slice(&[0xFF; 64]);
         let _ = parse(&c);
+    }
+
+    /// Un acceso directo antiguo: sin destino Unicode, con la letra «ñ» en Windows-1252.
+    #[test]
+    fn destino_sin_unicode() {
+        let mut info: Vec<u8> = Vec::new();
+        let target = b"C:\\Espa\xF1a\\a.exe\0";
+        for v in [0x1C + 0x11 + target.len() as u32 + 1, 0x1C, 1, 0x1C, 0x1C + 0x11, 0, 0x1C + 0x11 + target.len() as u32, 0x11, 3, 0xCAFE_F00D, 0x10] {
+            info.extend_from_slice(&v.to_le_bytes());
+        }
+        info.push(0);
+        info.extend_from_slice(target);
+        info.push(0);
+        let mut b = Vec::new();
+        b.extend_from_slice(&HEADER_SIZE.to_le_bytes());
+        b.extend_from_slice(&CLSID);
+        b.extend_from_slice(&(HAS_LINK_INFO | HAS_DARWIN_ID).to_le_bytes());
+        b.resize(HEADER_SIZE as usize, 0);
+        b.extend_from_slice(&info);
+        // Equipo donde se hizo.
+        for v in [0x60u32, 0xA000_0003, 0x58, 0] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        let mut machine = b"portatil-luis".to_vec();
+        machine.resize(0x50, 0);
+        b.extend_from_slice(&machine);
+        b.extend_from_slice(&[0; 4]);
+        let l = parse(&b).unwrap();
+        assert_eq!(l.raw_target.as_deref(), Some(&b"C:\\Espa\xF1a\\a.exe"[..]));
+        assert_eq!(l.target.as_deref(), Some(r"C:\España\a.exe"));
+        assert_eq!(l.volume_serial, Some(0xCAFE_F00D));
+        assert_eq!(l.machine.as_deref(), Some("portatil-luis"));
+        assert!(l.advertised);
+        for n in 0..b.len() {
+            let _ = parse(&b[..n]);
+        }
     }
 
     #[test]

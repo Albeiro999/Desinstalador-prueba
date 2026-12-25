@@ -32,29 +32,34 @@ fn run_keys() -> impl Iterator<Item = (Hive, &'static str, Option<&'static str>)
     startup::RUN_KEYS.into_iter().map(|(h, k, a)| (h, k, Some(a))).chain(RUN_ONCE.iter().map(|(h, k)| (*h, *k, None)))
 }
 
-const APP_PATHS: &[(Hive, &str)] = &[
+pub(crate) const APP_PATHS: &[(Hive, &str)] = &[
     (HKLM, r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"),
     (HKLM, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths"),
     (HKCU, r"Software\Microsoft\Windows\CurrentVersion\App Paths"),
 ];
 
-/// Claves cuyos NOMBRES de valor son rutas de ejecutables (rastros de uso de Windows).
-const TRACE_KEYS: &[(Hive, &str)] = &[
+/// Programas que Windows recuerda haber abierto: los NOMBRES de valor son sus rutas.
+pub(crate) const MEMORY_KEYS: [(Hive, &str); 4] = [
     (HKCU, r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache"),
     (HKCU, r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Compatibility Assistant\Store"),
     (HKCU, r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers"),
     (HKLM, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers"),
+];
+/// Otras claves cuyos nombres de valor son rutas.
+const PATH_NAMED_KEYS: [(Hive, &str); 2] = [
     (HKLM, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\Folders"),
     (HKLM, r"SOFTWARE\Microsoft\Windows\CurrentVersion\SharedDLLs"),
 ];
 
-const ENV_KEYS: &[(Hive, &str)] = &[
+pub(crate) const SERVICES: &str = r"SYSTEM\CurrentControlSet\Services";
+
+pub(crate) const ENV_KEYS: &[(Hive, &str)] = &[
     (HKLM, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
     (HKCU, "Environment"),
 ];
 
 /// Subclaves de `Software` que nunca se interpretan como fabricante o producto.
-const SKIP_SOFTWARE: &[&str] =
+pub(crate) const SKIP_SOFTWARE: &[&str] =
     &["microsoft", "classes", "policies", "clients", "wow6432node", "registeredapplications", "odbc", "khronos"];
 
 /// Clases del sistema en las que los programas añaden verbos y manejadores.
@@ -77,7 +82,7 @@ fn is_system_path(p: &Platform, path: &str) -> bool {
 }
 
 /// Quita comillas y el `,índice` final de un `DisplayIcon`.
-fn strip_icon_index(s: &str) -> String {
+pub(crate) fn strip_icon_index(s: &str) -> String {
     let s = s.trim().trim_matches('"');
     match s.rfind(',') {
         Some(i) if s[i + 1..].trim().trim_start_matches('-').chars().all(|c| c.is_ascii_digit()) => {
@@ -263,7 +268,7 @@ pub fn autostart_texts(p: &Platform) -> Vec<String> {
             }
         }
     }
-    let base = r"SYSTEM\CurrentControlSet\Services";
+    let base = SERVICES;
     for name in p.reg.subkeys(HKLM, base) {
         let kp = format!(r"{base}\{name}");
         let start = p.reg.value(HKLM, &kp, "Start").and_then(|v| v.as_u32()).unwrap_or(4);
@@ -663,7 +668,7 @@ impl<'a> Ctx<'a> {
     }
 
     fn consider_shortcut(&mut self, e: &FsEntry, msi: Option<&str>) {
-        let Some(link) = self.p.fs.read_file(&e.path, 1 << 20).and_then(|b| lnk::parse(&b)) else { return };
+        let Some(link) = lnk::read(self.p, &e.path) else { return };
         let target = Target::Path { path: e.path.clone(), is_dir: false };
         for path in link.paths() {
             if self.in_anchor(&path) {
@@ -845,10 +850,10 @@ impl<'a> Ctx<'a> {
             }
         }
         // Rastros de uso de Windows.
-        for (hive, path) in TRACE_KEYS {
-            for v in self.p.reg.values(*hive, path) {
+        for (hive, path) in MEMORY_KEYS.into_iter().chain(PATH_NAMED_KEYS) {
+            for v in self.p.reg.values(hive, path) {
                 if self.refs(&v.name) {
-                    let t = Target::RegValue { hive: *hive, path: path.to_string(), name: v.name.clone() };
+                    let t = Target::RegValue { hive, path: path.to_string(), name: v.name.clone() };
                     self.add(LeftoverKind::Trace, t, Confidence::High, Evidence::UsageTrace { data: v.name.clone() });
                 }
             }
@@ -1021,7 +1026,7 @@ impl<'a> Ctx<'a> {
     // -------------------------------------------------------------- Servicios y tareas
 
     fn scan_services(&mut self) {
-        let base = r"SYSTEM\CurrentControlSet\Services";
+        let base = SERVICES;
         for name in self.p.reg.subkeys(HKLM, base) {
             let kp = format!(r"{base}\{name}");
             let image = self.p.reg.string(HKLM, &kp, "ImagePath").map(|s| service_image(self.p, &s)).unwrap_or_default();
@@ -1077,7 +1082,7 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
-        let base = r"SYSTEM\CurrentControlSet\Services";
+        let base = SERVICES;
         for name in self.p.reg.subkeys(HKLM, base) {
             let kp = format!(r"{base}\{name}");
             let image = self.p.reg.string(HKLM, &kp, "ImagePath").map(|s| service_image(self.p, &s)).unwrap_or_default();
@@ -1097,50 +1102,7 @@ impl<'a> Ctx<'a> {
 
     // -------------------------------------------------------------- Cierre
 
-    fn is_target_protected(&self, t: &Target) -> bool {
-        match t {
-            Target::Path { path, .. } | Target::DirIfEmpty { path } => safety::is_protected_path(self.p, path),
-            Target::RegKey { hive, path } | Target::KeyIfEmpty { hive, path } => {
-                // KeyIfEmpty puede apuntar a Software\Fabricante (solo si queda vacía).
-                match t {
-                    Target::KeyIfEmpty { .. } => {
-                        let parts = path.split('\\').filter(|s| !s.is_empty()).count();
-                        parts < 2 || path.to_lowercase().contains(r"\microsoft")
-                    }
-                    _ => safety::is_protected_key(*hive, path),
-                }
-            }
-            Target::RegValue { .. } | Target::PathEntry { .. } => false,
-            Target::Service { name } => name.trim().is_empty(),
-            Target::Task { name } => name.to_lowercase().starts_with(r"\microsoft\"),
-        }
-    }
-
-    /// ¿El elemento `child` queda cubierto por `parent` (que lo quitaría entero)?
-    fn covers(parent: &Target, child: &Target) -> bool {
-        match (parent, child) {
-            (Target::Path { path: pp, is_dir: true }, Target::Path { path: cp, .. } | Target::DirIfEmpty { path: cp }) => {
-                winpath::is_strictly_within(cp, pp)
-            }
-            (Target::RegKey { hive: ph, path: pp }, other) => {
-                let (ch, cp) = match other {
-                    Target::RegKey { hive, path } | Target::KeyIfEmpty { hive, path } => (hive, path),
-                    Target::RegValue { hive, path, .. } => (hive, path),
-                    _ => return false,
-                };
-                let strict = !matches!(other, Target::RegValue { .. });
-                ph == ch && {
-                    let (a, b) = (cp.to_lowercase(), pp.to_lowercase());
-                    if strict { a.starts_with(&format!(r"{b}\")) } else { a == b || a.starts_with(&format!(r"{b}\")) }
-                }
-            }
-            _ => false,
-        }
-    }
-
     fn finish(mut self, mode: ScanMode, started: Instant) -> ScanReport {
-        let d = self.p.dirs.clone();
-
         // Carpetas de fabricante y del menú Inicio que quedarán vacías.
         let path_items: Vec<String> = self
             .items
@@ -1150,7 +1112,6 @@ impl<'a> Ctx<'a> {
                 _ => None,
             })
             .collect();
-        let ignorable = |n: &str| matches!(n.to_lowercase().as_str(), "desktop.ini" | "thumbs.db");
         let mut empty_dirs: Vec<String> = Vec::new();
         for dir in self.vendor_dirs.iter().chain(self.start_menu_dirs.iter()) {
             let children = self.p.fs.list_dir(dir);
@@ -1202,7 +1163,7 @@ impl<'a> Ctx<'a> {
         let mut kept = Vec::new();
         let items = std::mem::take(&mut self.items);
         for it in items {
-            if self.is_target_protected(&it.target) {
+            if is_target_protected(self.p, &it.target) {
                 self.exclude(it.location(), ExcludeReason::Protected);
                 continue;
             }
@@ -1226,32 +1187,10 @@ impl<'a> Ctx<'a> {
         // Quita lo que ya queda cubierto por un elemento padre de igual o más confianza.
         let snapshot = kept.clone();
         kept.retain(|it| {
-            !snapshot.iter().any(|p| p.target != it.target && p.confidence >= it.confidence && Self::covers(&p.target, &it.target))
+            !snapshot.iter().any(|p| p.target != it.target && p.confidence >= it.confidence && covers(&p.target, &it.target))
         });
 
-        // Tamaños, datos del usuario, selección por defecto.
-        let user_roots: Vec<String> = [&d.app_data, &d.local_low, &d.documents]
-            .iter()
-            .filter(|s| !s.is_empty())
-            .map(|s| winpath::norm(s))
-            .collect();
-        let profile = winpath::norm(&d.user_profile);
-        for it in &mut kept {
-            if let Target::Path { path, .. } = &it.target {
-                it.size = self.p.fs.dir_size(path);
-                let n = winpath::norm(path);
-                let in_user_root = user_roots.iter().any(|r| winpath::within_norm(&n, r));
-                let dotfolder = winpath::parent(&n).is_some_and(|par| par == profile) && winpath::file_name(&n).starts_with('.');
-                let in_anchor = self.dir_norms.iter().any(|a| winpath::within_norm(&n, a));
-                it.user_data = (in_user_root || dotfolder) && !in_anchor;
-                it.personal = personal::inspect(self.p, path);
-            }
-            it.selected = it.confidence == Confidence::High && it.personal.is_none();
-        }
-        kept.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.location().to_lowercase().cmp(&b.location().to_lowercase())));
-        for (i, it) in kept.iter_mut().enumerate() {
-            it.id = i as u32 + 1;
-        }
+        complete(self.p, &mut kept, &|n| self.dir_norms.iter().any(|a| winpath::within_norm(n, a)));
 
         let still_installed = mode == ScanMode::AfterUninstall && self.still_installed();
         // Lo que ya se llevó el desinstalador: lo que había (`Engine::prepare`) menos lo que queda.
@@ -1290,6 +1229,58 @@ impl<'a> Ctx<'a> {
             .is_some_and(|(exe, _)| self.p.fs.exists(&exe) && !is_system_path(self.p, &exe));
         let dir_has_files = self.dirs.first().is_some_and(|d| !self.p.fs.list_dir(d).is_empty());
         exe_exists || dir_has_files || self.prog.msi_product_code.is_some()
+    }
+}
+
+/// Archivos que pone el Explorador en cualquier carpeta: no cuentan para decir si está vacía.
+pub(crate) fn ignorable(name: &str) -> bool {
+    matches!(name.to_lowercase().as_str(), "desktop.ini" | "thumbs.db")
+}
+
+pub(crate) fn is_target_protected(p: &Platform, t: &Target) -> bool {
+    match t {
+        Target::Path { path, .. } | Target::DirIfEmpty { path } => safety::is_protected_path(p, path),
+        // Puede apuntar a `Software\Fabricante`: solo se quita si queda vacía.
+        Target::KeyIfEmpty { path, .. } => path.split('\\').filter(|s| !s.is_empty()).count() < 2 || path.to_lowercase().contains(r"\microsoft"),
+        Target::RegKey { hive, path } => safety::is_protected_key(*hive, path),
+        Target::RegValue { .. } | Target::PathEntry { .. } => false,
+        Target::Service { name } => name.trim().is_empty(),
+        Target::Task { name } => name.to_lowercase().starts_with(r"\microsoft\"),
+    }
+}
+
+/// ¿`parent` se llevaría también a `child`?
+pub(crate) fn covers(parent: &Target, child: &Target) -> bool {
+    match (parent, child) {
+        (Target::Path { path: pp, is_dir: true }, Target::Path { path: cp, .. } | Target::DirIfEmpty { path: cp }) => winpath::is_strictly_within(cp, pp),
+        (Target::RegKey { hive: ph, path: pp }, Target::RegKey { hive: ch, path: cp } | Target::KeyIfEmpty { hive: ch, path: cp } | Target::RegValue { hive: ch, path: cp, .. }) => {
+            let (a, b) = (cp.to_lowercase(), pp.to_lowercase());
+            ph == ch && (a.starts_with(&format!(r"{b}\")) || (a == b && matches!(child, Target::RegValue { .. })))
+        }
+        _ => false,
+    }
+}
+
+/// Lo que se enseña de cada resto: cuánto ocupa, si son ajustes o cosas del usuario, si va
+/// marcado de serie, el orden y el número. `in_program`: ¿está (ruta normalizada) en la
+/// carpeta del programa?
+pub(crate) fn complete(p: &Platform, items: &mut [Leftover], in_program: &dyn Fn(&str) -> bool) {
+    let d = &p.dirs;
+    let user_roots: Vec<String> = [&d.app_data, &d.local_low, &d.documents].iter().filter(|s| !s.is_empty()).map(|s| winpath::norm(s)).collect();
+    let profile = winpath::norm(&d.user_profile);
+    for it in items.iter_mut() {
+        if let Target::Path { path, .. } = &it.target {
+            it.size = p.fs.dir_size(path);
+            let n = winpath::norm(path);
+            let dotfolder = winpath::parent(&n).is_some_and(|par| par == profile) && winpath::file_name(&n).starts_with('.');
+            it.user_data = (dotfolder || user_roots.iter().any(|r| winpath::within_norm(&n, r))) && !in_program(&n);
+            it.personal = personal::inspect(p, path);
+        }
+        it.selected = it.confidence == Confidence::High && it.personal.is_none();
+    }
+    items.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.location().to_lowercase().cmp(&b.location().to_lowercase())));
+    for (i, it) in items.iter_mut().enumerate() {
+        it.id = i as u32 + 1;
     }
 }
 

@@ -385,6 +385,10 @@ pub trait System: Send + Sync {
     fn device_drive(&self, _device: &str) -> Option<String> {
         None
     }
+    /// Número de serie del disco de una unidad (`D:`).
+    fn volume_serial(&self, _drive: &str) -> Option<u32> {
+        None
+    }
     /// ¿Algún programa tiene abierto alguno de estos archivos? `None` si no se pudo mirar.
     fn files_in_use(&self, _files: &[String]) -> Option<bool> {
         Some(false)
