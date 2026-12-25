@@ -113,6 +113,7 @@ fn known_folder(p: &Platform, guid: &str) -> Option<String> {
         "{f38bf404-1d43-42f2-9305-67de0b28fc23}" => &d.windows,
         "{1ac14e77-02e7-4e5d-b744-2eb1ae5198b7}" => &d.system32,
         "{f1b32785-6fba-4fcf-9d55-7b8e7f157091}" => &d.local_app_data,
+        "{62ab5d82-fdc1-4dc3-a9dd-070d1d495d97}" => &d.program_data,
         "{3eb685db-65f9-4cf6-a03a-e3ef65729f3d}" => &d.app_data,
         "{a77f5d77-2e2b-44c3-a6a2-aba601054a51}" => &d.start_menu,
         "{0139d44e-6afe-49f2-8690-3dafcae6ffb8}" => &d.common_start_menu,
@@ -127,7 +128,7 @@ fn known_folder(p: &Platform, guid: &str) -> Option<String> {
 }
 
 /// Sustituye `{GUID}\resto` por la carpeta conocida.
-fn resolve_known_folder(p: &Platform, name: &str) -> String {
+pub(crate) fn resolve_known_folder(p: &Platform, name: &str) -> String {
     if name.starts_with('{') {
         if let Some(end) = name.find('}') {
             if let Some(dir) = known_folder(p, &name[..=end]) {

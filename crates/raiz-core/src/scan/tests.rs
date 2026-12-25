@@ -535,3 +535,171 @@ fn el_desinstalador_olvida_el_interruptor_de_arranque() {
     let r = e.scan(&prog, &anchors, ScanMode::Forced, &|_| {});
     assert!(!state_item(&r, Hive::CurrentUser, "Spotify"), "{}", dump(&r));
 }
+
+mod rastros {
+    use super::*;
+    use crate::platform::RegValue;
+    use crate::quarantine::ItemStatus;
+    use Hive::{CurrentUser as CU, LocalMachine as LM};
+
+    const EXPLORER: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer";
+    const CONSENT: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged";
+    const EVENTS: &str = r"SYSTEM\CurrentControlSet\Services\EventLog\Application";
+    const IFEO: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options";
+    const DUMPS: &str = r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps";
+
+    fn set(e: &Engine, hive: Hive, key: &str, name: &str, value: &str) {
+        e.p.reg.set_value(hive, key, &RegValue::sz(name, value)).unwrap();
+    }
+
+    fn report(e: &Engine, dir: &str, app: &str) {
+        let text = format!("Version=1\r\nAppPath={app}\r\n");
+        let data: Vec<u8> = [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        e.p.fs.create_dir_all(dir).unwrap();
+        e.p.fs.write_file(&format!(r"{dir}\Report.wer"), &data).unwrap();
+    }
+
+    /// Planta todos los rastros para un ejecutable de `dir`. Devuelve dónde quedó cada uno.
+    fn plant(e: &Engine, dir: &str, exe: &str, id: u32) -> Vec<String> {
+        let file = format!(r"{dir}\{exe}");
+        e.p.fs.create_dir_all(dir).unwrap();
+        e.p.fs.write_file(&file, b"x").unwrap();
+        let in_pf = file.strip_prefix(r"C:\Program Files\").map(|r| format!(r"{{6D809377-6AF0-444B-8957-A3773F02200E}}\{r}")).unwrap_or_else(|| file.clone());
+        let mut at = Vec::new();
+        let mut value = |hive: Hive, key: &str, name: &str, data: &str| {
+            set(e, hive, key, name, data);
+            at.push(format!(r"{}\{key} → {name}", hive.short()));
+        };
+        value(CU, r"Software\Microsoft\DirectX\UserGpuPreferences", &file, "GpuPreference=2;");
+        value(CU, &format!(r"{EXPLORER}\FeatureUsage\AppSwitched"), &in_pf, "3");
+        value(LM, &format!(r"{IFEO}\taskmgr{id}.exe"), "Debugger", &format!(r#""{file}""#));
+        let progid = format!("Prog{id}.doc");
+        set(e, LM, &format!(r"SOFTWARE\Classes\{progid}\shell\open\command"), "", &format!(r#""{file}" "%1""#));
+        value(CU, &format!(r"{EXPLORER}\FileExts\.zzz\OpenWithProgids"), &progid, "");
+        value(CU, r"Software\Microsoft\Windows\CurrentVersion\ApplicationAssociationToasts", &format!("{progid}_.zzz"), "0");
+        set(e, LM, &format!(r"{EXPLORER}\AutoplayHandlers\Handlers\Play{id}"), "DefaultIcon", &format!("{file},0"));
+        value(LM, &format!(r"{EXPLORER}\AutoplayHandlers\EventHandlers\PlayCD"), &format!("Play{id}"), "");
+        let clsid = format!("{{0000000{id}-1111-2222-3333-444444444444}}");
+        set(e, LM, &format!(r"SOFTWARE\Classes\CLSID\{clsid}\InprocServer32"), "", &file);
+        set(e, CU, &format!(r"{EXPLORER}\Desktop\NameSpace\{clsid}"), "", "x");
+
+        let key = |hive: Hive, key: String, name: &str, data: &str| {
+            set(e, hive, &key, name, data);
+            format!(r"{}\{key}", hive.short())
+        };
+        at.push(key(CU, format!(r"Control Panel\NotifyIconSettings\{id}"), "ExecutablePath", &in_pf));
+        at.push(key(CU, format!(r"System\GameConfigStore\Children\guid-{id}"), "MatchedExeFullPath", &file));
+        for hive in [CU, LM] {
+            at.push(key(hive, format!(r"{CONSENT}\{}", file.replace('\\', "#")), "LastUsedTimeStart", "1"));
+        }
+        at.push(key(LM, format!(r"{EVENTS}\Source{id}"), "EventMessageFile", &file));
+        at.push(key(LM, format!(r"{DUMPS}\dump{id}.exe"), "DumpFolder", &format!(r"{dir}\dumps")));
+        at.push(format!(r"HKLM\{EXPLORER}\AutoplayHandlers\Handlers\Play{id}"));
+        at.push(format!(r"HKCU\{EXPLORER}\Desktop\NameSpace\{clsid}"));
+        for base in [r"C:\ProgramData", r"C:\Users\Ana\AppData\Local"] {
+            let d = format!(r"{base}\Microsoft\Windows\WER\ReportArchive\AppCrash_{exe}_{id}");
+            report(e, &d, &file);
+            at.push(d);
+        }
+        at
+    }
+
+    fn has(r: &ScanReport, location: &str) -> bool {
+        r.items.iter().any(|i| i.location().eq_ignore_ascii_case(location))
+    }
+
+    #[test]
+    fn encuentra_los_suyos_y_no_los_de_la_beta_ni_los_de_windows() {
+        let e = engine();
+        let code = find(&e, "Microsoft Visual Studio Code").install_location.unwrap();
+        let dir = code.trim_end_matches('\\').to_string();
+        let ours = plant(&e, &dir, "Suyo.exe", 1);
+        let beta = plant(&e, &format!("{dir} Insiders"), "Otro.exe", 2);
+        let windows = plant(&e, r"C:\Windows\System32", "deWindows.exe", 3);
+        let r = forced_scan(&e, "Microsoft Visual Studio Code");
+        for at in &ours {
+            expect_high(&r, r.items.iter().find(|i| i.location().eq_ignore_ascii_case(at)), at);
+        }
+        for at in beta.iter().chain(&windows) {
+            assert!(!has(&r, at), "no es suyo: {at}\n{}", dump(&r));
+        }
+    }
+
+    #[test]
+    fn un_origen_de_eventos_compartido_o_un_informe_sin_ruta_se_quedan() {
+        let e = engine();
+        let dir = find(&e, "7-Zip").install_location.unwrap().trim_end_matches('\\').to_string();
+        set(&e, LM, &format!(r"{EVENTS}\Mixto"), "EventMessageFile", &format!(r"{dir}\7z.dll;%SystemRoot%\System32\x.dll"));
+        set(&e, LM, &format!(r"{DUMPS}\7zFM.exe"), "DumpFolder", r"C:\Volcados");
+        set(&e, LM, &format!(r"{IFEO}\7zFM.exe"), "GlobalFlag", "0x100");
+        let sin_ruta = r"C:\ProgramData\Microsoft\Windows\WER\ReportQueue\AppCrash_7zFM.exe_9";
+        e.p.fs.create_dir_all(sin_ruta).unwrap();
+        e.p.fs.write_file(&format!(r"{sin_ruta}\Report.wer"), b"AppName=7zFM.exe\r\n").unwrap();
+        let r = forced_scan(&e, "7-Zip");
+        for no in ["mixto", "localdumps", "image file execution", "appcrash_"] {
+            assert!(!r.items.iter().any(|i| i.location().to_lowercase().contains(no)), "{no}\n{}", dump(&r));
+        }
+    }
+
+    #[test]
+    fn los_de_solo_nombre_son_media_y_solo_si_el_nombre_es_solo_suyo() {
+        let e = engine();
+        let dir = find(&e, "7-Zip").install_location.unwrap().trim_end_matches('\\').to_string();
+        let vlc = find(&e, "VLC").install_location.unwrap();
+        for name in ["propio.exe", "repetido.exe", "unins000.exe", "notepad.exe"] {
+            e.p.fs.write_file(&format!(r"{dir}\{name}"), b"x").unwrap();
+            let stem = name.trim_end_matches(".exe");
+            set(&e, LM, &format!(r"SOFTWARE\Microsoft\Tracing\{stem}_RASAPI32"), "EnableFileTracing", "0");
+            set(&e, LM, &format!(r"SOFTWARE\WOW6432Node\Microsoft\Tracing\{stem}_RASMANCS"), "EnableFileTracing", "0");
+            set(&e, LM, &format!(r"SOFTWARE\Microsoft\RADAR\HeapLeakDetection\DiagnosedApplications\{name}"), "LastDetectionTime", "1");
+        }
+        e.p.fs.write_file(&format!(r"{vlc}\repetido.exe"), b"x").unwrap();
+        // Después de desinstalar ya no está la carpeta: los nombres se apuntaron antes.
+        let prog = find(&e, "7-Zip");
+        let anchors = e.prepare(&prog);
+        e.p.fs.remove_dir_all(&dir).unwrap();
+        let r = e.scan(&prog, &anchors, ScanMode::Forced, &|_| {});
+        let found: Vec<&Leftover> = r.items.iter().filter(|i| i.evidence.iter().any(|x| matches!(x, Evidence::ExeName { .. }))).collect();
+        assert_eq!(found.len(), 3, "{}", dump(&r));
+        for it in found {
+            assert!(it.location().to_lowercase().contains("propio") && it.confidence == Confidence::Medium && !it.selected, "{}", dump(&r));
+        }
+    }
+
+    #[test]
+    fn se_quitan_y_se_devuelven_igual() {
+        let e = engine();
+        let dir = find(&e, "7-Zip").install_location.unwrap().trim_end_matches('\\').to_string();
+        let at = plant(&e, &dir, "Suyo.exe", 4);
+        set(&e, LM, r"SOFTWARE\Microsoft\Tracing\Suyo_RASAPI32", "EnableFileTracing", "0");
+        set(&e, LM, r"SOFTWARE\Microsoft\RADAR\HeapLeakDetection\DiagnosedApplications\Suyo.exe", "LastDetectionTime", "1");
+        let prog = find(&e, "7-Zip");
+        let r = forced_scan(&e, "7-Zip");
+        let items: Vec<Leftover> = r
+            .items
+            .iter()
+            .filter(|i| at.iter().any(|a| i.location().eq_ignore_ascii_case(a)) || i.evidence.iter().any(|x| matches!(x, Evidence::ExeName { .. })))
+            .cloned()
+            .collect();
+        assert_eq!(items.len(), at.len() + 2, "{}", dump(&r));
+        let snapshot = |e: &Engine| -> Vec<String> {
+            items
+                .iter()
+                .map(|i| match &i.target {
+                    Target::RegKey { hive, path } => format!("{:?}", e.p.reg.values(*hive, path)),
+                    Target::RegValue { hive, path, name } => format!("{:?}", e.p.reg.value(*hive, path, name)),
+                    Target::Path { path, .. } => format!("{:?}", e.p.fs.read_file(&format!(r"{path}\Report.wer"), 4096)),
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        };
+        let before = snapshot(&e);
+        let others: Vec<Program> = e.programs().into_iter().filter(|p| p.id != prog.id).collect();
+        let rec = crate::quarantine::execute(&e.p, &prog.name, &items, &others, false).unwrap();
+        assert!(rec.items.iter().all(|i| i.status == ItemStatus::Done), "{:?}", rec.items);
+        assert!(snapshot(&e).iter().all(|s| s == "[]" || s == "None"), "{:?}", snapshot(&e));
+        let back = crate::quarantine::restore(&e.p, &rec.id).unwrap();
+        assert!(back.failed.is_empty(), "{:?}", back.failed);
+        assert_eq!(snapshot(&e), before);
+    }
+}

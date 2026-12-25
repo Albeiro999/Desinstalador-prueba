@@ -20,6 +20,8 @@ use Hive::{CurrentUser as HKCU, LocalMachine as HKLM};
 /// Diferencia máxima (segundos) para considerar que algo se creó «a la vez» que el programa.
 const TIME_WINDOW_SECS: i64 = 600;
 
+mod traces;
+
 /// Órdenes de un solo uso. Las de siempre están en [`startup::RUN_KEYS`], con su interruptor.
 const RUN_ONCE: &[(Hive, &str)] = &[
     (HKCU, r"Software\Microsoft\Windows\CurrentVersion\RunOnce"),
@@ -261,6 +263,7 @@ pub fn prepare(p: &Platform, prog: &Program) -> Anchors {
         size_before: 0,
         guests: Vec::new(),
         startup: startup_states(p, &dirs),
+        exes: traces::executables(p, &dirs, 5_000).0,
         dirs,
         aliases,
     }
@@ -369,6 +372,9 @@ struct Ctx<'a> {
     vendor_dirs: Vec<String>,
     vendor_keys: Vec<(Hive, String)>,
     start_menu_dirs: Vec<String>,
+    /// CLSID y ProgID (en minúsculas) del programa.
+    clsids: HashSet<String>,
+    progids: HashSet<String>,
 }
 
 impl<'a> Ctx<'a> {
@@ -412,6 +418,8 @@ impl<'a> Ctx<'a> {
             vendor_dirs: Vec::new(),
             vendor_keys: Vec::new(),
             start_menu_dirs: Vec::new(),
+            clsids: HashSet::new(),
+            progids: HashSet::new(),
         }
     }
 
@@ -1065,6 +1073,8 @@ impl<'a> Ctx<'a> {
                 self.add(LeftoverKind::ShellExtension, t, Confidence::High, Evidence::ClsidOfProgram { clsid: v.name.clone() });
             }
         }
+        self.clsids = clsids;
+        self.progids = progids;
     }
 
     // -------------------------------------------------------------- Servicios y tareas
@@ -1351,6 +1361,7 @@ pub fn scan(
     ctx.scan_registry_refs();
     stage(ScanStage::Classes);
     ctx.scan_classes();
+    ctx.scan_traces();
     stage(ScanStage::Services);
     ctx.scan_services();
     stage(ScanStage::Tasks);
