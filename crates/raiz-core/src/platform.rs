@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{Hive, IconImage, ProcessInfo, StoreApp};
+use crate::model::{DiskSpace, FileInfo, Hive, IconImage, ProcessInfo, RecycleBin, StoreApp};
 use crate::winpath;
 
 // ---------------------------------------------------------------- Registro
@@ -224,6 +224,12 @@ pub trait FileSystem: Send + Sync {
         self.stat(path).is_some()
     }
 
+    /// `true` solo si el sistema responde que la ruta NO existe. Un permiso denegado, una
+    /// unidad desconectada o un error de red dan `false`: no se sabe.
+    fn missing(&self, path: &str) -> bool {
+        !self.exists(path)
+    }
+
     /// Tamaño total de una carpeta (o de un archivo). No sigue enlaces.
     fn dir_size(&self, path: &str) -> u64 {
         let Some(root) = self.stat(path) else { return 0 };
@@ -288,6 +294,41 @@ pub trait System: Send + Sync {
     fn is_elevated(&self) -> bool;
     /// Idioma de la interfaz del usuario (`es-ES`, `en-US`...).
     fn user_language(&self) -> String;
+
+    /// Descripción, empresa y producto de un `.exe` o `.dll`.
+    fn file_info(&self, _path: &str) -> Option<FileInfo> {
+        None
+    }
+    /// Espacio de la unidad donde está `path`.
+    fn disk_space(&self, _path: &str) -> Option<DiskSpace> {
+        None
+    }
+    /// Activa o desactiva una tarea programada sin borrarla.
+    fn set_task_enabled(&self, _name: &str, _enabled: bool) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Abre una página (`https://...`) en el navegador del usuario, sin permisos de administrador.
+    fn open_web(&self, _url: &str) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Enseña un archivo o carpeta en el Explorador.
+    fn show_in_explorer(&self, _path: &str) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Petición GET por HTTPS. Lee como mucho `max_bytes` y no manda nada del usuario.
+    fn https_get(&self, _host: &str, _path: &str, _max_bytes: usize) -> io::Result<Vec<u8>> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    fn recycle_bin(&self) -> Option<RecycleBin> {
+        None
+    }
+    fn empty_recycle_bin(&self) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+    /// Trae al frente la ventana del desinstalador que Raíz está esperando. `false` si no hay.
+    fn show_uninstaller_window(&self) -> bool {
+        false
+    }
 }
 
 // ---------------------------------------------------------------- Carpetas conocidas

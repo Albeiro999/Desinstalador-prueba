@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 use crate::model::*;
 use crate::names::{self, NameKeys, NameMatch};
 use crate::platform::{FsEntry, Platform};
-use crate::{cmdline, lnk, safety, tasks, winpath};
+use crate::{cmdline, lnk, personal, safety, tasks, winpath};
 
 use Hive::{CurrentUser as HKCU, LocalMachine as HKLM};
 
@@ -225,6 +225,7 @@ pub fn prepare(p: &Platform, prog: &Program) -> Anchors {
         msi_product_code: prog.msi_product_code.clone(),
         uninstall_key: prog.registry_key.clone(),
         store_family: prog.store.as_ref().map(|s| s.family_name.clone()),
+        size_before: 0,
     }
 }
 
@@ -288,6 +289,7 @@ pub(crate) fn service_image(p: &Platform, image: &str) -> String {
 
 struct Ctx<'a> {
     p: &'a Platform,
+    progress: &'a dyn Fn(ScanEvent),
     prog: &'a Program,
     anchors: &'a Anchors,
     keys: NameKeys,
@@ -308,7 +310,7 @@ struct Ctx<'a> {
 }
 
 impl<'a> Ctx<'a> {
-    fn new(p: &'a Platform, prog: &'a Program, anchors: &'a Anchors, others: &'a [Program]) -> Self {
+    fn new(p: &'a Platform, prog: &'a Program, anchors: &'a Anchors, others: &'a [Program], progress: &'a dyn Fn(ScanEvent)) -> Self {
         let keys = NameKeys::new(&prog.name, prog.publisher.as_deref());
         let other_dirs = other_program_dirs(p, prog, others);
         let mut raw = anchors.dirs.clone();
@@ -333,6 +335,7 @@ impl<'a> Ctx<'a> {
         }
         Self {
             p,
+            progress,
             prog,
             anchors,
             keys,
@@ -374,17 +377,9 @@ impl<'a> Ctx<'a> {
             it.confidence = it.confidence.max(conf);
             return;
         }
+        (self.progress)(ScanEvent::Found { kind, location: &target.location() });
         self.seen.insert(target.clone(), self.items.len());
-        self.items.push(Leftover {
-            id: 0,
-            kind,
-            target,
-            confidence: conf,
-            evidence: vec![ev],
-            size: 0,
-            user_data: false,
-            selected: false,
-        });
+        self.items.push(Leftover { id: 0, kind, target, confidence: conf, evidence: vec![ev], size: 0, user_data: false, personal: None, selected: false, owner: None });
     }
 
     fn exclude(&mut self, location: String, reason: ExcludeReason) {
@@ -1221,8 +1216,9 @@ impl<'a> Ctx<'a> {
                 let dotfolder = winpath::parent(&n).is_some_and(|par| par == profile) && winpath::file_name(&n).starts_with('.');
                 let in_anchor = self.dir_norms.iter().any(|a| winpath::within_norm(&n, a));
                 it.user_data = (in_user_root || dotfolder) && !in_anchor;
+                it.personal = personal::inspect(self.p, path);
             }
-            it.selected = it.confidence == Confidence::High;
+            it.selected = it.confidence == Confidence::High && it.personal.is_none();
         }
         kept.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.location().to_lowercase().cmp(&b.location().to_lowercase())));
         for (i, it) in kept.iter_mut().enumerate() {
@@ -1230,6 +1226,13 @@ impl<'a> Ctx<'a> {
         }
 
         let still_installed = mode == ScanMode::AfterUninstall && self.still_installed();
+        // Lo que ya se llevó el desinstalador: lo que había (`Engine::prepare`) menos lo que queda.
+        let uninstaller_bytes = if mode == ScanMode::AfterUninstall && !still_installed {
+            let left: u64 = validate_with(self.p, self.prog, &self.anchors.dirs, &self.other_dirs).iter().map(|d| self.p.fs.dir_size(d)).sum();
+            self.anchors.size_before.saturating_sub(left)
+        } else {
+            0
+        };
         ScanReport {
             program_id: self.prog.id.clone(),
             program_name: self.prog.name.clone(),
@@ -1237,6 +1240,7 @@ impl<'a> Ctx<'a> {
             excluded: self.excluded,
             still_installed,
             duration_ms: started.elapsed().as_millis() as u64,
+            uninstaller_bytes,
         }
     }
 
@@ -1262,33 +1266,34 @@ impl<'a> Ctx<'a> {
 }
 
 /// Busca los restos de `prog`. `others` son los demás programas instalados (después de
-/// desinstalar), para no tocar nada que sea suyo.
+/// desinstalar), para no tocar nada que sea suyo. `progress` recibe cada fase y cada hallazgo.
 pub fn scan(
     p: &Platform,
     prog: &Program,
     anchors: &Anchors,
     others: &[Program],
     mode: ScanMode,
-    progress: &dyn Fn(ScanStage),
+    progress: &dyn Fn(ScanEvent),
 ) -> ScanReport {
     let started = Instant::now();
-    let mut ctx = Ctx::new(p, prog, anchors, others);
-    progress(ScanStage::Files);
+    let stage = |s| progress(ScanEvent::Stage(s));
+    let mut ctx = Ctx::new(p, prog, anchors, others, progress);
+    stage(ScanStage::Files);
     ctx.scan_files();
     ctx.scan_time_correlated();
-    progress(ScanStage::Shortcuts);
+    stage(ScanStage::Shortcuts);
     ctx.scan_shortcuts();
-    progress(ScanStage::Registry);
+    stage(ScanStage::Registry);
     ctx.scan_registry_names();
     ctx.scan_registry_refs();
-    progress(ScanStage::Classes);
+    stage(ScanStage::Classes);
     ctx.scan_classes();
-    progress(ScanStage::Services);
+    stage(ScanStage::Services);
     ctx.scan_services();
-    progress(ScanStage::Tasks);
+    stage(ScanStage::Tasks);
     ctx.scan_tasks();
     ctx.scan_secondary();
-    progress(ScanStage::Finishing);
+    stage(ScanStage::Finishing);
     ctx.finish(mode, started)
 }
 

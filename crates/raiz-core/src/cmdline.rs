@@ -272,6 +272,7 @@ mod tests {
             is_runtime: false,
             is_broken: false,
             store: None,
+            website: None,
         }
     }
 

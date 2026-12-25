@@ -55,6 +55,12 @@ fn is_msiexec(exe: &str) -> bool {
     n == "msiexec.exe" || n == "msiexec"
 }
 
+/// Dirección de una página, sin espacios ni comillas que puedan colar otra cosa.
+fn is_web(u: &str) -> bool {
+    let l = u.to_ascii_lowercase();
+    (l.starts_with("https://") || l.starts_with("http://")) && u.len() < 500 && !u.contains(|c: char| c.is_whitespace() || c.is_control() || "\"'<>`|^".contains(c))
+}
+
 fn read_entry(p: &Platform, hive: Hive, base: &str, sub: &str, tag: &str) -> Option<Program> {
     let path = format!("{base}\\{sub}");
     let values = p.reg.values(hive, &path);
@@ -129,6 +135,7 @@ fn read_entry(p: &Platform, hive: Hive, base: &str, sub: &str, tag: &str) -> Opt
         source: ProgramSource::Registry,
         is_broken,
         store: None,
+        website: ["URLInfoAbout", "HelpLink", "URLUpdateInfo"].iter().filter_map(|n| text(&values, n)).find(|u| is_web(u)),
     })
 }
 
@@ -185,6 +192,7 @@ pub fn store_programs(p: &Platform) -> Vec<Program> {
                 source: ProgramSource::Store,
                 is_broken: false,
                 store: Some(StoreInfo { full_name: a.full_name, family_name: a.family_name }),
+                website: None,
             }
         })
         .collect();

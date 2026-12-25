@@ -64,6 +64,13 @@ fn expect_high(r: &ScanReport, it: Option<&Leftover>, what: &str) {
     assert!(it.selected, "{what} debería ir marcado\n{}", dump(r));
 }
 
+/// Encontrado con certeza, pero es del usuario: se enseña y no se marca.
+#[track_caller]
+fn expect_personal(r: &ScanReport, it: Option<&Leftover>, what: Personal) {
+    let Some(it) = it else { panic!("falta {what:?}\n{}", dump(r)) };
+    assert_eq!((it.confidence, it.personal, it.selected), (Confidence::High, Some(what), false), "{}", dump(r));
+}
+
 #[test]
 fn firefox_after_uninstall() {
     let e = engine();
@@ -72,7 +79,7 @@ fn firefox_after_uninstall() {
     assert!(!r.still_installed, "{}", dump(&r));
 
     let roaming = winpath::join(&d.app_data, r"Mozilla\Firefox");
-    expect_high(&r, path_item(&r, &roaming), "perfil de Firefox");
+    expect_personal(&r, path_item(&r, &roaming), Personal::BrowserProfile);
     assert!(path_item(&r, &roaming).unwrap().user_data, "el perfil son datos del usuario");
     expect_high(&r, path_item(&r, &winpath::join(&d.local_app_data, r"Mozilla\Firefox")), "caché de Firefox");
     expect_high(&r, key_item(&r, Hive::CurrentUser, r"Software\Mozilla\Firefox"), "HKCU Firefox");
@@ -141,7 +148,7 @@ fn steam_game_stays_inside_its_folder() {
     }
     expect_high(&r, path_item(&r, &anchors.dirs[0]), "carpeta del juego");
     let saves = winpath::join(&d.local_low, r"Moonfern Studio\Hollow Grove");
-    expect_high(&r, path_item(&r, &saves), "partidas guardadas");
+    expect_personal(&r, path_item(&r, &saves), Personal::SavedGames);
 }
 
 #[test]
@@ -160,8 +167,17 @@ fn steam_game_uninstall_asks_steam_and_finishes() {
     let steam = find(&e, "Steam");
     let steam_dir = super::raw_anchor_dirs(&e.p, &steam).into_iter().next().expect("carpeta de Steam");
     assert!(e.p.fs.exists(&winpath::join(&steam_dir, "steam.exe")), "Steam sigue instalado");
-    let r = e.scan(&prog, &anchors, ScanMode::AfterUninstall, &|_| {});
+    let found = std::cell::RefCell::new(Vec::new());
+    let r = e.scan(&prog, &anchors, ScanMode::AfterUninstall, &|ev| {
+        if let ScanEvent::Found { location, .. } = ev {
+            found.borrow_mut().push(location.to_string());
+        }
+    });
     assert!(!r.still_installed, "{}", dump(&r));
+    assert!(anchors.size_before > 0 && r.uninstaller_bytes == anchors.size_before, "{} de {}", r.uninstaller_bytes, anchors.size_before);
+    for it in r.items.iter().filter(|i| i.evidence[0] != Evidence::EmptyAfterCleanup) {
+        assert!(found.borrow().contains(&it.location()), "la búsqueda no avisó de {}", it.location());
+    }
 }
 
 #[test]

@@ -9,23 +9,33 @@
 //! 4. [`scan`] busca los restos con pruebas y un nivel de confianza para cada uno.
 //! 5. [`quarantine`] los mueve a una cuarentena recuperable en vez de borrarlos.
 //!
+//! Además: [`orphans`] busca lo que dejaron programas que ya no están, [`cleanup`] vacía
+//! archivos temporales, [`startup`] enseña lo que arranca con Windows y [`history`] recuerda
+//! lo que se quitó.
+//!
 //! Todo el acceso al sistema pasa por [`platform::Platform`], así el motor se prueba
 //! en cualquier sistema con datos en memoria ([`mem`], [`demo`]).
 
+pub mod cleanup;
 pub mod cmdline;
 pub mod demo;
 pub mod engine;
+pub mod history;
 pub mod inventory;
 pub mod lnk;
 pub mod mem;
 pub mod model;
 pub mod names;
+pub mod orphans;
+pub mod personal;
 pub mod platform;
 pub mod quarantine;
 pub mod safety;
 pub mod scan;
+pub mod startup;
 pub mod sys;
 pub mod tasks;
+pub mod update;
 pub mod usage;
 pub mod wait;
 pub mod winpath;

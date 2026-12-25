@@ -6,18 +6,25 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use chrono::Utc;
 
+use crate::cleanup::{self, CleanOutcome, JunkGroup, JunkKind};
+use crate::history::{self, EventKind, Fate, HistoryEvent};
 use crate::model::*;
 use crate::platform::Platform;
 use crate::quarantine::{self, Record, RestoreReport};
+use crate::startup::{self, StartupEntry};
+use crate::update::{self, Release};
 use crate::usage::UsageIndex;
-use crate::{cmdline, inventory, scan, wait, winpath};
+use crate::{cmdline, inventory, orphans, scan, wait, winpath};
 
 /// Opciones al quitar los restos.
 #[derive(Clone, Debug, Default)]
 pub struct ExecuteOptions {
     /// Borrar definitivamente en vez de mover a la cuarentena (no se puede deshacer).
     pub permanent: bool,
+    /// No se ejecutó el desinstalador (para el historial).
+    pub forced: bool,
 }
 
 /// Cuánto vale lo calculado sobre el equipo (carpetas de programas, arranque automático).
@@ -165,9 +172,12 @@ impl Engine {
 
     // ------------------------------------------------------------ Desinstalación
 
-    /// Guarda dónde vive el programa ANTES de desinstalarlo (la carpeta desaparece después).
+    /// Guarda dónde vive el programa y cuánto ocupa ANTES de desinstalarlo (la carpeta
+    /// desaparece después).
     pub fn prepare(&self, prog: &Program) -> Anchors {
-        scan::prepare(&self.p, prog)
+        let mut a = scan::prepare(&self.p, prog);
+        a.size_before = self.program_dirs(prog, &self.programs()).iter().map(|d| self.p.fs.dir_size(d)).sum();
+        a
     }
 
     /// Procesos que hay que cerrar antes de desinstalar.
@@ -250,20 +260,119 @@ impl Engine {
         if dirs.iter().any(|d| !self.p.fs.list_dir(d).is_empty()) { wait::Gone::Entry } else { wait::Gone::All }
     }
 
-    /// Busca los restos. `progress` recibe cada fase.
-    pub fn scan(&self, prog: &Program, anchors: &Anchors, mode: ScanMode, progress: &dyn Fn(ScanStage)) -> ScanReport {
+    /// Busca los restos. `progress` recibe cada fase y cada hallazgo.
+    pub fn scan(&self, prog: &Program, anchors: &Anchors, mode: ScanMode, progress: &dyn Fn(ScanEvent)) -> ScanReport {
         let others: Vec<Program> = self.programs().into_iter().filter(|o| o.id != prog.id).collect();
         scan::scan(&self.p, prog, anchors, &others, mode, progress)
     }
 
-    /// Quita los restos marcados (a la cuarentena, salvo `permanent`).
+    /// Quita los restos marcados (a la cuarentena, salvo `permanent`) y lo apunta en el
+    /// historial. Sin nada marcado no crea ninguna entrada: el `id` del resultado queda vacío.
     pub fn execute(&self, prog: &Program, report: &ScanReport, opts: &ExecuteOptions) -> Result<Record> {
-        let selected: Vec<Leftover> = report.items.iter().filter(|i| i.selected).cloned().collect();
         let others: Vec<Program> = self.programs().into_iter().filter(|o| o.id != prog.id).collect();
-        let record = quarantine::execute(&self.p, &prog.name, &selected, &others, opts.permanent)?;
+        let kind = if opts.forced { EventKind::Forced } else { EventKind::Uninstall };
+        self.remove(kind, &prog.name, prog.version.clone(), report, &others, opts.permanent)
+    }
+
+    fn remove(&self, kind: EventKind, name: &str, version: Option<String>, report: &ScanReport, others: &[Program], permanent: bool) -> Result<Record> {
+        let selected: Vec<Leftover> = report.items.iter().filter(|i| i.selected).cloned().collect();
+        let record = if selected.is_empty() {
+            Record { id: String::new(), program_name: name.to_string(), created: Utc::now(), permanent, items: Vec::new(), bytes: 0, restored: false, personal: false }
+        } else {
+            quarantine::execute(&self.p, name, &selected, others, permanent)?
+        };
         self.invalidate();
-        self.p.sys.notify_changes();
+        if !selected.is_empty() {
+            self.p.sys.notify_changes();
+        }
+        // El historial es informativo: si no se puede escribir, lo demás ya está hecho.
+        let _ = history::add(&self.p, HistoryEvent {
+            id: if record.id.is_empty() { record.created.format("%Y%m%d-%H%M%S-%3f").to_string() } else { record.id.clone() },
+            when: record.created,
+            kind,
+            name: name.to_string(),
+            version,
+            items: record.items.iter().filter(|i| matches!(i.status, quarantine::ItemStatus::Done | quarantine::ItemStatus::PendingReboot)).count(),
+            uninstaller_bytes: report.uninstaller_bytes,
+            leftover_bytes: record.bytes,
+            record: (!record.id.is_empty()).then(|| record.id.clone()),
+            fate: if permanent || record.id.is_empty() { Fate::Freed } else { Fate::Kept },
+        });
         Ok(record)
+    }
+
+    // ------------------------------------------------------------ Limpieza
+
+    /// Sobras de programas que ya no están. Lento: llamar en segundo plano.
+    pub fn orphans(&self, progress: &dyn Fn(ScanEvent)) -> ScanReport {
+        let mut installed = self.programs();
+        installed.extend(self.store_programs());
+        orphans::find(&self.p, &installed, progress)
+    }
+
+    /// Quita las sobras marcadas. Todos los programas instalados quedan protegidos salvo los
+    /// que ya solo son una entrada rota de la lista.
+    pub fn execute_orphans(&self, name: &str, report: &ScanReport, opts: &ExecuteOptions) -> Result<Record> {
+        let gone = |o: &Program| {
+            o.registry_key.as_ref().is_some_and(|k| {
+                report.items.iter().any(|i| i.selected && matches!(&i.target, Target::RegKey { hive, path } if *hive == k.hive && path.eq_ignore_ascii_case(&k.path)))
+            })
+        };
+        let others: Vec<Program> = self.programs().into_iter().filter(|o| !(o.is_broken && gone(o))).collect();
+        self.remove(EventKind::Orphans, name, None, report, &others, opts.permanent)
+    }
+
+    /// Archivos temporales que se pueden borrar.
+    pub fn junk(&self, progress: &dyn Fn(JunkKind)) -> Vec<JunkGroup> {
+        cleanup::find(&self.p, progress)
+    }
+
+    /// Borra los temporales marcados (para siempre) y lo apunta en el historial.
+    pub fn clean_junk(&self, groups: &[JunkGroup], cancel: &AtomicBool, progress: &dyn Fn(u64)) -> CleanOutcome {
+        let out = cleanup::clean(&self.p, groups, cancel, progress);
+        if out.removed > 0 {
+            let when = Utc::now();
+            let _ = history::add(&self.p, HistoryEvent {
+                id: when.format("%Y%m%d-%H%M%S-%3f").to_string(),
+                when,
+                kind: EventKind::Junk,
+                name: String::new(),
+                version: None,
+                items: out.removed,
+                uninstaller_bytes: 0,
+                leftover_bytes: out.freed,
+                record: None,
+                fate: Fate::Freed,
+            });
+        }
+        out
+    }
+
+    // ------------------------------------------------------------ Arranque, historial y avisos
+
+    pub fn startup_entries(&self, programs: &[Program]) -> Vec<StartupEntry> {
+        startup::entries(&self.p, programs)
+    }
+
+    pub fn set_startup_enabled(&self, entry: &StartupEntry, enabled: bool) -> Result<()> {
+        startup::set_enabled(&self.p, entry, enabled)?;
+        self.invalidate();
+        Ok(())
+    }
+
+    /// Todo lo que se quitó alguna vez, lo último primero.
+    pub fn history(&self) -> Vec<HistoryEvent> {
+        history::load(&self.p)
+    }
+
+    /// La última versión publicada, si es más nueva que esta. En la demo nunca pregunta.
+    pub fn check_update(&self) -> Result<Option<Release>> {
+        if self.is_demo() { Ok(None) } else { update::check(&self.p) }
+    }
+
+    /// Espacio del disco de Windows.
+    pub fn disk(&self) -> Option<DiskSpace> {
+        self.p.sys.disk_space(&self.p.dirs.system_drive)
     }
 
     // ------------------------------------------------------------ Cuarentena

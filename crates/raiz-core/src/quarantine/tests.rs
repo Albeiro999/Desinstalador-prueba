@@ -34,6 +34,8 @@ fn leftover(kind: LeftoverKind, target: Target) -> Leftover {
         evidence: vec![Evidence::UninstallEntry],
         size: 0,
         user_data: false,
+        personal: None,
+        owner: None,
         selected: true,
     }
 }
@@ -49,7 +51,12 @@ fn firefox_full_cycle_and_restore() {
     let prog = e.programs().into_iter().find(|p| p.name.starts_with("Mozilla Firefox")).unwrap();
     let anchors = e.prepare(&prog);
     e.run_uninstaller(&prog, false, &AtomicBool::new(false)).unwrap();
-    let report = e.scan(&prog, &anchors, ScanMode::AfterUninstall, &|_| {});
+    let mut report = e.scan(&prog, &anchors, ScanMode::AfterUninstall, &|_| {});
+    // El perfil (marcadores, contraseñas) no va marcado: aquí se quita a propósito.
+    for it in report.items.iter_mut().filter(|i| i.personal.is_some()) {
+        assert!(!it.selected);
+        it.selected = true;
+    }
     let profile = winpath::join(&d.app_data, r"Mozilla\Firefox");
     let prefs = winpath::join(&profile, r"Profiles\x1y2z3.default-release\prefs.js");
     let prefs_before = e.p.fs.read_file(&prefs, 1 << 20).expect("perfil");
@@ -83,6 +90,10 @@ fn firefox_full_cycle_and_restore() {
     let records = e.records();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0], rec);
+    // Tiene cosas del usuario: no se vacía sola por mucho tiempo que pase.
+    assert!(rec.personal);
+    assert_eq!(e.purge_older_than(0).unwrap(), 0);
+    assert_eq!(e.records().len(), 1);
 
     let rep = e.restore(&rec.id).unwrap();
     assert!(rep.failed.is_empty(), "{:?}", rep.failed);

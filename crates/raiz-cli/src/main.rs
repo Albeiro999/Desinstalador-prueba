@@ -269,6 +269,9 @@ fn evidence_text(e: &Evidence) -> String {
         Evidence::ClsidOfProgram { clsid } => format!("componente COM {clsid}"),
         Evidence::StoreFamily { family } => format!("aplicación de Store {family}"),
         Evidence::UsageTrace { .. } => "rastro de uso de Windows".into(),
+        Evidence::MissingTarget { path } => format!("apunta a algo que ya no existe: {path}"),
+        Evidence::GhostProgram { name, exe } => format!("Windows recuerda «{name}» en {exe} y ya no está"),
+        Evidence::Untouched { days } => format!("sin cambios desde hace {days} días"),
     }
 }
 
@@ -314,8 +317,9 @@ fn print_report(report: &ScanReport) {
     );
 }
 
-fn progress_fn(quiet: bool) -> impl Fn(ScanStage) {
-    move |s| {
+fn progress_fn(quiet: bool) -> impl Fn(ScanEvent) {
+    move |ev| {
+        let ScanEvent::Stage(s) = ev else { return };
         if quiet {
             return;
         }
@@ -493,7 +497,7 @@ fn cmd_uninstall(
             return Err(Abort.into());
         }
     }
-    let record = engine.execute(&prog, &report, &ExecuteOptions { permanent })?;
+    let record = engine.execute(&prog, &report, &ExecuteOptions { permanent, forced: mode == ScanMode::Forced })?;
     print_record(&record);
     Ok(())
 }

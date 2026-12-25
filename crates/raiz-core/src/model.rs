@@ -89,6 +89,9 @@ pub struct Program {
     /// El desinstalador ya no existe: solo se puede quitar con «eliminación forzada».
     pub is_broken: bool,
     pub store: Option<StoreInfo>,
+    /// Página del programa o del editor (`URLInfoAbout`, `HelpLink`), solo `http(s)`.
+    #[serde(default)]
+    pub website: Option<String>,
 }
 
 impl Program {
@@ -219,6 +222,29 @@ pub enum Evidence {
     StoreFamily { family: String },
     /// Rastro de uso de Windows (MuiCache, compatibilidad...) que nombra al programa.
     UsageTrace { data: String },
+    /// Apunta a un archivo o carpeta que ya no existe.
+    MissingTarget { path: String },
+    /// Windows recuerda un programa que se ejecutó desde aquí y que ya no está.
+    GhostProgram { name: String, exe: String },
+    /// Nada ha cambiado dentro desde hace estos días.
+    Untouched { days: i64 },
+}
+
+/// Qué hay del usuario dentro de un resto.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum Personal {
+    /// Está en Documentos, Imágenes, Escritorio...
+    Documents,
+    SavedGames,
+    /// Marcadores, historial y contraseñas de un navegador.
+    BrowserProfile,
+    Mail,
+    /// Mensajes que solo existen en este equipo.
+    Messages,
+    /// Bóveda de contraseñas.
+    Passwords,
+    /// Cartera de criptomonedas.
+    Wallet,
 }
 
 /// Un resto encontrado.
@@ -231,10 +257,17 @@ pub struct Leftover {
     pub evidence: Vec<Evidence>,
     /// Bytes que ocupa (0 para registro).
     pub size: u64,
-    /// Contiene datos o configuración del usuario (perfiles, partidas guardadas...).
+    /// Contiene ajustes o datos del programa para este usuario (AppData).
     pub user_data: bool,
-    /// Marcado para quitar. Por defecto solo los de confianza alta.
+    /// Tiene cosas del usuario que no se pueden volver a instalar (partidas, contraseñas,
+    /// documentos). Nunca se marca solo y la cuarentena no lo vacía por su cuenta.
+    #[serde(default)]
+    pub personal: Option<Personal>,
+    /// Marcado para quitar. Por defecto solo los de confianza alta que no son personales.
     pub selected: bool,
+    /// Programa que lo dejó, cuando se buscan sobras de programas que ya no están.
+    #[serde(default)]
+    pub owner: Option<String>,
 }
 
 impl Leftover {
@@ -279,8 +312,16 @@ pub enum ScanStage {
     Finishing,
 }
 
+/// Avisos de la búsqueda mientras trabaja.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanEvent<'a> {
+    Stage(ScanStage),
+    /// Acaba de aparecer algo. Es provisional: las reglas de seguridad pueden descartarlo.
+    Found { kind: LeftoverKind, location: &'a str },
+}
+
 /// Resultado de la búsqueda de restos.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ScanReport {
     pub program_id: String,
     pub program_name: String,
@@ -289,6 +330,9 @@ pub struct ScanReport {
     /// Tras el desinstalador, el programa sigue ahí (se canceló o falló).
     pub still_installed: bool,
     pub duration_ms: u64,
+    /// Bytes que ya liberó el desinstalador oficial.
+    #[serde(default)]
+    pub uninstaller_bytes: u64,
 }
 
 impl ScanReport {
@@ -316,6 +360,9 @@ pub struct Anchors {
     pub msi_product_code: Option<String>,
     pub uninstall_key: Option<RegKeyRef>,
     pub store_family: Option<String>,
+    /// Bytes que ocupaban `dirs` antes de empezar.
+    #[serde(default)]
+    pub size_before: u64,
 }
 
 /// Un proceso en ejecución.
@@ -377,4 +424,27 @@ pub enum UninstallOutcome {
     Cancelled,
     /// No hay desinstalador: se pasa directamente a la limpieza forzada.
     NoUninstaller,
+}
+
+/// Lo que dice de sí mismo un ejecutable (recurso de versión).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileInfo {
+    /// «Spotify», «Realtek HD Audio Universal Service».
+    pub description: Option<String>,
+    pub company: Option<String>,
+    pub product: Option<String>,
+}
+
+/// Espacio de una unidad, en bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DiskSpace {
+    pub total: u64,
+    pub free: u64,
+}
+
+/// Contenido de la papelera de reciclaje.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RecycleBin {
+    pub items: u64,
+    pub bytes: u64,
 }

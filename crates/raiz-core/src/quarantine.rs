@@ -47,6 +47,9 @@ pub struct Record {
     /// Tamaño de lo que se quitó de su sitio (en la cuarentena, salvo si es definitivo).
     pub bytes: u64,
     pub restored: bool,
+    /// Guarda cosas del usuario (partidas, documentos): no se vacía sola.
+    #[serde(default)]
+    pub personal: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -100,6 +103,8 @@ struct Entry {
     size: u64,
     status: ItemStatus,
     backup: Backup,
+    #[serde(default)]
+    personal: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -129,6 +134,7 @@ impl Manifest {
                 .collect(),
             bytes: self.entries.iter().filter(|e| removed(&e.status)).map(|e| e.size).sum(),
             restored: self.restored,
+            personal: self.entries.iter().any(|e| e.personal && removed(&e.status)),
         }
     }
 }
@@ -426,6 +432,7 @@ impl Run<'_> {
             size,
             status: ItemStatus::Failed(INTERRUPTED.into()),
             backup,
+            personal: it.personal.is_some(),
         });
         self.save()
     }
@@ -446,6 +453,7 @@ impl Run<'_> {
             size: 0,
             status,
             backup: Backup::None,
+            personal: false,
         });
         self.save();
     }
@@ -648,6 +656,7 @@ pub fn execute(p: &Platform, name: &str, items: &[Leftover], others: &[Program],
                 size: 0,
                 status: ItemStatus::Failed("no se pudo escribir el registro de la cuarentena".into()),
                 backup: Backup::None,
+                personal: false,
             });
             continue;
         }
@@ -818,14 +827,15 @@ pub fn delete(p: &Platform, id: &str) -> Result<u64> {
     Ok(bytes)
 }
 
-/// Vacía las entradas con más de `days` días. Devuelve los bytes liberados.
+/// Vacía las entradas con más de `days` días, salvo las que guardan cosas del usuario: esas
+/// solo se vacían a mano. Devuelve los bytes liberados.
 pub fn purge_older_than(p: &Platform, days: u32) -> Result<u64> {
     let cutoff = Utc::now() - chrono::Duration::days(i64::from(days));
     let mut total = 0;
     for r in list(p) {
         // Si una restauración falló, se conserva: quizá se quiera reintentar.
         let restore_failed = r.items.iter().any(|i| matches!(i.status, ItemStatus::RestoreFailed(_)));
-        if r.created <= cutoff && !restore_failed {
+        if r.created <= cutoff && !restore_failed && !r.personal {
             total += delete(p, &r.id)?;
         }
     }
