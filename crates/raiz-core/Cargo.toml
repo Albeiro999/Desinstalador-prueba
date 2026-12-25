@@ -33,6 +33,8 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Gdi",
     "Win32_Globalization",
     "Win32_System_Environment",
+    "Win32_System_LibraryLoader",
+    "Win32_System_SystemInformation",
     "Win32_System_RestartManager",
     "Win32_System_Restore",
     "Win32_System_WindowsProgramming",
