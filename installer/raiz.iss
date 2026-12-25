@@ -128,6 +128,13 @@ begin
     end;
 end;
 
+// Sin la página de confirmación, el botón de las tareas ya instala y debe decirlo.
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID = wpSelectTasks then
+    WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Store: String;
