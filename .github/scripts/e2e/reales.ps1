@@ -86,20 +86,16 @@ foreach ($r in $puestos) {
   if (-not $ensayo) { continue }
   Muestra $ensayo.report
   $items = @($ensayo.report.items)
-  if ($n -eq "WinSCP") {
-    foreach ($l in $lnk, "$StartCommon\WinSCP.lnk") { Write-Host "DEPURA $l=$(Test-Path $l) -> $((New-Object -ComObject WScript.Shell).CreateShortcut($l).TargetPath)" }
-    Write-Host "DEPURA apppaths $((Get-Item 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\winscp.exe' -ErrorAction SilentlyContinue).GetValue(''))"
-    Write-Host "DEPURA kinds $(($items | Group-Object kind | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' ') excl $(@($ensayo.report.excluded).Count)"
-    $again = Raiz @("uninstall", $n, "--dry-run", "--json")
-    Write-Host "DEPURA otra vez: $(($again.out | ConvertFrom-Json -Depth 40).report.items.Count) elementos, err $($again.err)"
-    Write-Host "DEPURA scan: $((Raiz @('scan', $n, '--json')).out)"
-  }
-  $marca = { param($texto) @($items | Where-Object { $_.selected -and (Donde $_) -like "*$texto*" }).Count -gt 0 }
+  # WinSCP trae una carpeta «PuTTY»: con los dos puestos, lo suyo tiene que seguir siendo suyo.
+  if ($n -eq "WinSCP") { Comprueba (& $marca "Programs\WinSCP.lnk") "WinSCP marca su acceso del menú Inicio" }
   foreach ($c in @(@("$n acceso.lnk", "el acceso del escritorio"), @("CurrentVersion\Run -> $n", "el valor de Run"), @("Tarea: \$tarea", "la tarea"))) {
     Comprueba (& $marca $c[0]) "$n marca $($c[1])"
   }
   $conLocal = @($items | Where-Object { (Donde $_) -eq $local })
-  Comprueba ($conLocal -and $conLocal[0].selected) "$n marca LOCALAPPDATA\$n"
+  # PuTTY se llama «PuTTY release 0.81»: que una carpeta se llame como la primera palabra no basta
+  # para marcarla, solo para enseñarla.
+  $marcaLocal = $n -ne "PuTTY"
+  Comprueba ($conLocal -and $conLocal[0].selected -eq $marcaLocal) "$n $(if ($marcaLocal) { 'marca' } else { 'enseña sin marcar' }) LOCALAPPDATA\$n"
 
   $u = RaizJson @("uninstall", $n, "--yes", "--silent") "$n uninstall --yes --silent"
   if (-not $u) { continue }
@@ -110,7 +106,7 @@ foreach ($r in $puestos) {
   Comprueba (-not (Test-Path -LiteralPath $lnk)) "$n sin el acceso del escritorio"
   Comprueba ((HuellaValor CurrentUser "Software\Microsoft\Windows\CurrentVersion\Run" $n) -eq "(no está)") "$n sin el valor de Run"
   Comprueba ((HuellaTarea $tarea) -eq "(no está)") "$n sin la tarea"
-  Comprueba (-not (Test-Path -LiteralPath $local)) "$n sin LOCALAPPDATA\$n"
+  Comprueba ((Test-Path -LiteralPath $local) -ne $marcaLocal) "$n $(if ($marcaLocal) { 'sin' } else { 'deja' }) LOCALAPPDATA\$n"
   foreach ($l in $u.left_untouched) { Comprueba (Test-Path -LiteralPath $l) "$n deja lo tuyo en su sitio: $l" }
   CompruebaResto $foto (Foto) $suyo $n
   $clases = @(Get-ChildItem -LiteralPath "HKLM:\SOFTWARE\Classes" | ForEach-Object PSChildName)

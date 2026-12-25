@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        v: [normal]
+        v: [normal, comun, registro, hoy, tuyo, beta, cortafuegos]
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
