@@ -59,7 +59,6 @@ Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 ; El botón de esa página es «Instalar», no «Siguiente».
 en.SelectTasksLabel2=Choose what you want, then click Install.
 ; El español de Inno trata de usted y Raíz, de tú: se cambian las frases que se llegan a ver.
-es.SelectLanguageLabel=Elige el idioma de la instalación.
 es.WizardSelectDir=Elige la carpeta
 es.SelectDirDesc=¿Dónde instalamos [name]?
 es.SelectDirLabel3=[name] se instalará en esta carpeta.
@@ -129,9 +128,25 @@ begin
   Result := not (WizardSilent and CheckForMutexes('{#Mutexes}'));
 end;
 
+// Un programa en marcha no se puede abrir para escribir.
+function CliRunning: Boolean;
+begin
+  Result := False;
+  if FileExists(ExpandConstant('{app}\raiz-cli.exe')) then
+  try
+    TFileStream.Create(ExpandConstant('{app}\raiz-cli.exe'), fmOpenReadWrite or fmShareDenyNone).Free;
+  except
+    Result := True;
+  end;
+end;
+
+// raiz-cli no pone marca y, abierta, el desinstalador la dejaría en el disco diciendo que todo fue bien.
 function InitializeUninstall: Boolean;
 begin
   Result := not (UninstallSilent and CheckForMutexes('{#Mutexes}'));
+  while Result and CliRunning do
+    Result := not UninstallSilent and
+      (MsgBox(FmtMessage(SetupMessage(msgUninstallAppRunningError), ['Raíz']), mbError, MB_OKCANCEL) = IDOK);
 end;
 
 // El menú también se pone y se quita desde los ajustes de Raíz: al actualizar manda cómo esté ahora.

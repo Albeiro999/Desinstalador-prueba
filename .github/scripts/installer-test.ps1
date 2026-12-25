@@ -111,6 +111,17 @@ function Check-Open {
       Check (Test-Path $exe) "con $name no se ha quitado nada"
     } finally { $mutex.Dispose() }
   }
+  # raiz-cli no pone marca. Abierta en su propia consola se queda esperando a que pulsen Enter.
+  $open = Start-Process $cli -PassThru
+  try {
+    Start-Sleep 3
+    $code = Run $uninstaller @("/VERYSILENT", "/NORESTART") 60
+    Check ($code -eq 1) "con raiz-cli abierta, desinstalar sale con código 1 ($code)"
+    Check ((Test-Path $exe) -and (Test-Path $cli)) "con raiz-cli abierta no se ha quitado nada"
+  } finally {
+    Stop-Process -Id $open.Id -Force -ErrorAction SilentlyContinue
+    Start-Sleep 1
+  }
 }
 
 # El menú nuevo no puede convertirse en lo que pasa al hacer doble clic en un acceso directo.
