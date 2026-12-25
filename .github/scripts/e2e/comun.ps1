@@ -1,0 +1,136 @@
+# Utilidades: comprobaciones, llamadas a raiz-cli, huellas y fotos del equipo.
+$script:Bien = 0
+$script:Errores = [Collections.Generic.List[string]]::new()
+$script:Conocidos = [Collections.Generic.List[string]]::new()
+$script:ErrFile = Join-Path $env:RUNNER_TEMP "raiz-stderr.txt"
+$Desktop = [Environment]::GetFolderPath("Desktop")
+$PublicDesktop = [Environment]::GetFolderPath("CommonDesktopDirectory")
+$StartCommon = [Environment]::GetFolderPath("CommonPrograms")
+$Docs = [Environment]::GetFolderPath("MyDocuments")
+$RunCU = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+$ApprovedCU = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+$Quarantine = "$env:ProgramData\Raiz\quarantine"
+
+function Bien($m) { $script:Bien++; Write-Host "OK $m" }
+function Fallo($m) { $script:Errores.Add($m); Write-Host "ERROR $m" }
+function Conocido($m) { $script:Conocidos.Add($m); Write-Host "CONOCIDO $m" }
+function Comprueba($cond, $m) { if ($cond) { Bien $m } else { Fallo $m } }
+
+function Raiz([string[]]$orden) {
+  $out = & $Cli --lang es @orden 2>$script:ErrFile
+  $code = $LASTEXITCODE
+  $err = Get-Content $script:ErrFile -Raw -ErrorAction SilentlyContinue
+  [pscustomobject]@{ code = $code; out = ($out -join "`n"); err = "$err" }
+}
+# Llama con --json y devuelve el objeto; si falla, lo dice y devuelve $null.
+function RaizJson([string[]]$orden, [string]$que) {
+  $r = Raiz ($orden + "--json")
+  if ($r.code -ne 0) { Fallo "$que -> código $($r.code): $($r.err) $($r.out)"; return $null }
+  try { $j = $r.out | ConvertFrom-Json -Depth 40 } catch { Fallo "$que -> no es JSON: $($r.out)"; return $null }
+  Bien "$que -> código 0"
+  return $j
+}
+
+# Texto de la ubicación de un resto del informe (como `Target::location`).
+function Donde($item) {
+  $p = @($item.target.PSObject.Properties)[0]; $v = $p.Value
+  $h = @{ LocalMachine = "HKLM"; CurrentUser = "HKCU" }
+  $hive = if ($v.hive) { if ($h[$v.hive]) { $h[$v.hive] } else { $v.hive } }
+  switch ($p.Name) {
+    "Path" { $v.path }
+    "DirIfEmpty" { $v.path }
+    "RegKey" { "$hive\$($v.path)" }
+    "KeyIfEmpty" { "$hive\$($v.path)" }
+    "RegValue" { "$hive\$($v.path) -> $($v.name)" }
+    "PathEntry" { "$hive\$($v.path) -> PATH -> $($v.entry)" }
+    "Service" { "Servicio: $($v.name)" }
+    "Task" { "Tarea: $($v.name)" }
+  }
+}
+function Muestra($report) {
+  foreach ($i in $report.items) {
+    $m = if ($i.selected) { "[x]" } else { "[ ]" }
+    $mine = if ($i.personal) { " (tuyo: $($i.personal))" } else { "" }
+    Write-Host "   $m $($i.confidence) $($i.kind) $(Donde $i)$mine"
+  }
+  foreach ($x in $report.excluded) { Write-Host "   [-] $($x.location) $($x.reason | ConvertTo-Json -Compress)" }
+}
+
+# Huella de un archivo o de todo lo que hay en una carpeta, sin entrar en uniones.
+function Huella($path) {
+  if (-not (Test-Path -LiteralPath $path)) { return "(no está)" }
+  $item = Get-Item -LiteralPath $path -Force
+  if ($item.LinkType) { return "enlace $($item.LinkType) -> $($item.Target)" }
+  if (-not $item.PSIsContainer) { return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash }
+  (Get-ChildItem -LiteralPath $path -Force | Sort-Object Name | ForEach-Object { "$($_.Name)=$(Huella $_.FullName)" }) -join ";"
+}
+# Valores de una clave con su tipo, y los de sus subclaves. $hive: LocalMachine o CurrentUser.
+function HuellaClave($hive, $path) {
+  $k = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive, "Registry64").OpenSubKey($path)
+  if (-not $k) { return "(no está)" }
+  $v = foreach ($n in ($k.GetValueNames() | Sort-Object)) {
+    "$n/$($k.GetValueKind($n))=$(@($k.GetValue($n, $null, 'DoNotExpandEnvironmentNames')) -join ',')"
+  }
+  $s = foreach ($n in ($k.GetSubKeyNames() | Sort-Object)) { "[$n]{$(HuellaClave $hive "$path\$n")}" }
+  "$($v -join ';')$($s -join '')"
+}
+function HuellaValor($hive, $path, $name) {
+  $k = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive, "Registry64").OpenSubKey($path)
+  if (-not $k -or $k.GetValueNames() -notcontains $name) { return "(no está)" }
+  "$($k.GetValueKind($name))=$(@($k.GetValue($name, $null, 'DoNotExpandEnvironmentNames')) -join ',')"
+}
+function HuellaTarea($name) {
+  if (-not (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue)) { return "(no está)" }
+  Export-ScheduledTask -TaskName $name
+}
+
+function Acceso($lnk, $target) {
+  $s = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+  $s.TargetPath = $target
+  $s.Save()
+}
+function Archivo($path, $text) {
+  New-Item -ItemType Directory -Force -Path (Split-Path $path) | Out-Null
+  [IO.File]::WriteAllText($path, $text)
+}
+
+# Lo que hay en el equipo y no debería cambiar al quitar un programa.
+function Foto {
+  $f = [ordered]@{}
+  $list = RaizJson @("list", "--all") "raiz-cli list --all"
+  $f.programas = @($list | ForEach-Object { "$($_.program.id) | $($_.program.name)" })
+  $dirs = $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:CommonProgramFiles, $env:ProgramData, $env:APPDATA, $env:LOCALAPPDATA
+  $f.carpetas = @($dirs | ForEach-Object { Get-ChildItem -LiteralPath $_ -Directory -Force -ErrorAction SilentlyContinue } | ForEach-Object FullName)
+  $keys = "HKLM:\SOFTWARE", "HKLM:\SOFTWARE\WOW6432Node", "HKCU:\Software",
+    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+    "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
+  $f.claves = @($keys | ForEach-Object { Get-ChildItem -LiteralPath $_ -ErrorAction SilentlyContinue } | ForEach-Object Name)
+  $f.run = @($RunCU, "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" | ForEach-Object {
+    $k = Get-Item -LiteralPath $_; $k.GetValueNames() | ForEach-Object { "$($k.Name) -> $_" } })
+  $f.tareas = @(Get-ScheduledTask | ForEach-Object { "$($_.TaskPath)$($_.TaskName)" })
+  # Los servicios de cada usuario (nombre_1a2b3) los crea y quita Windows solo.
+  $f.servicios = @(Get-Service | ForEach-Object Name | Where-Object { $_ -notmatch '_[0-9a-f]{4,}$' })
+  $f.accesos = @($StartCommon, [Environment]::GetFolderPath("Programs"), $Desktop, $PublicDesktop |
+    ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -Filter *.lnk -Force -ErrorAction SilentlyContinue } | ForEach-Object FullName)
+  $f.path = @(([Environment]::GetEnvironmentVariable("Path", "Machine") -split ';') + ([Environment]::GetEnvironmentVariable("Path", "User") -split ';') | Where-Object { $_ })
+  return $f
+}
+# Después de quitar solo puede faltar lo que encaje con $suyo.
+function CompruebaResto($antes, $despues, $suyo, $que) {
+  $mal = 0
+  foreach ($k in $antes.Keys) {
+    foreach ($x in $antes[$k]) {
+      if ($despues[$k] -notcontains $x) {
+        if ($x -match $suyo) { Write-Host "   falta (suyo) ${k}: $x" } else { Fallo "$que se llevó algo que no es suyo (${k}): $x"; $mal++ }
+      }
+    }
+  }
+  if (-not $mal) { Bien "$que no se llevó nada ajeno" }
+}
+# Estados del registro de cuarentena: todo lo marcado tiene que haberse quitado.
+function CompruebaRegistro($record, $que) {
+  if (-not $record -or -not $record.id) { Fallo "$que no guardó nada por si acaso"; return }
+  $mal = @($record.items | Where-Object { $_.status -ne "Done" -and $_.status -ne "PendingReboot" })
+  foreach ($i in $mal) { Fallo "$que no pudo quitar $($i.location): $($i.status | ConvertTo-Json -Compress)" }
+  if (-not $mal) { Bien "$que quitó los $(@($record.items).Count) restos marcados" }
+}
