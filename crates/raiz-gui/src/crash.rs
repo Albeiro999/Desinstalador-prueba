@@ -171,8 +171,10 @@ pub fn relaunch_with_next_renderer(reason: &str) {
     let Some(next) = CHAIN.iter().skip_while(|g| **g != cfg.gfx).nth(1).copied() else { return };
     log(&format!("El motor gráfico {} falló ({reason}). Se reintenta con {}.", cfg.gfx.name(), next.name()));
     let Ok(exe) = std::env::current_exe() else { return };
-    let mut args: Vec<String> = std::env::args().skip(1).filter(|a| !a.starts_with("--renderer=")).collect();
-    args.push(format!("--renderer={}", next.name()));
+    let mut args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).filter(|a| !a.to_string_lossy().starts_with("--renderer=")).collect();
+    args.push(format!("--renderer={}", next.name()).into());
+    // La siguiente no debe creer que esta sigue abierta.
+    crate::instance::release();
     let mut cmd = std::process::Command::new(exe);
     cmd.args(&args);
     if cfg.smoke.is_some() {

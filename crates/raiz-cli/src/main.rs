@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use raiz_core::cleanup::JunkGroup;
-use raiz_core::engine::{Engine, ExecuteOptions};
+use raiz_core::engine::{Engine, ExecuteOptions, is_self};
 use raiz_core::history::Fate;
 use raiz_core::model::*;
 use raiz_core::quarantine::{ItemStatus, Record};
@@ -525,6 +525,9 @@ fn cmd_uninstall(cx: &Ctx, a: &UninstallArgs) -> Result<()> {
     cx.quiet.set(a.json);
     let prog = find_program(cx, &a.programa)?;
     say!(cx, "{} {} {}", cx.t("Programa:", "Program:"), prog.name, prog.version.as_deref().unwrap_or(""));
+    if is_self(&prog) && !a.dry_run {
+        bail!("{}", cx.t("Raíz no puede quitarse a sí misma. Hazlo en Configuración de Windows > Aplicaciones.", "Raíz cannot remove itself. Do it in Windows Settings > Apps."));
+    }
     let anchors = cx.engine.prepare(&prog);
 
     if !anchors.guests.is_empty() {
@@ -1030,6 +1033,14 @@ mod tests {
         out
     }
 
+    /// La demo sin lo que ya trae en su historial.
+    fn demo() -> Engine {
+        let e = Engine::demo();
+        e.p.fs.remove_file(r"C:\ProgramData\Raiz\history.json").unwrap();
+        assert!(e.history().is_empty());
+        e
+    }
+
     fn profile(e: &Engine) -> String {
         raiz_core::winpath::join(&e.p.dirs.app_data, r"Mozilla\Firefox\Profiles\x1y2z3.default-release\prefs.js")
     }
@@ -1040,7 +1051,7 @@ mod tests {
         assert!(matches!(Cli::try_parse_from(["raiz-cli", "list", "--lang", "en"]).unwrap().lang, Some(LangArg::En)));
         assert_eq!(make_engine(true, None).unwrap().1, Lang::Es);
         assert_eq!(make_engine(true, Some(Lang::En)).unwrap().1, Lang::En);
-        let e = Engine::demo();
+        let e = demo();
         let es = ok(&e, Lang::Es, &["list"]);
         let en = ok(&e, Lang::En, &["list"]);
         assert!(es.contains("Nombre") && es.contains("sin datos") && es.contains("programas.") && es.contains("5,0 MB"), "{es}");
@@ -1050,7 +1061,7 @@ mod tests {
 
     #[test]
     fn desinstalar_separa_lo_liberado_de_lo_guardado_y_se_puede_devolver() {
-        let e = Engine::demo();
+        let e = demo();
         let (r, out) = exec(&e, Lang::Es, "", &["uninstall", "firefox", "--yes"]);
         r.unwrap();
         assert!(!out.to_lowercase().contains("cuarentena"), "{out}");
@@ -1073,7 +1084,7 @@ mod tests {
 
     #[test]
     fn lo_del_usuario_no_se_marca_ni_con_yes_ni_con_medium() {
-        let e = Engine::demo();
+        let e = demo();
         assert!(e.p.fs.exists(&profile(&e)));
         let scan = ok(&e, Lang::En, &["scan", "firefox", "--json"]);
         let v: serde_json::Value = serde_json::from_str(&scan).unwrap();
@@ -1106,7 +1117,7 @@ mod tests {
 
     #[test]
     fn simular_no_quita_nada_y_json_es_json() {
-        let e = Engine::demo();
+        let e = demo();
         let out = ok(&e, Lang::Es, &["uninstall", "firefox", "--dry-run", "--json"]);
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(v["dry_run"], true);
@@ -1125,7 +1136,7 @@ mod tests {
 
     #[test]
     fn ordenes_nuevas_sin_datos_en_los_dos_idiomas() {
-        let e = Engine::demo();
+        let e = demo();
         for (lang, orphans, clean, startup, history) in [
             (Lang::Es, "Pixel Forge Studio", "Temporales del usuario", "Carpeta Inicio", "Todavía no se ha quitado nada."),
             (Lang::En, "Pixel Forge Studio", "Your temporary files", "Startup folder", "Nothing has been removed yet."),
@@ -1148,7 +1159,7 @@ mod tests {
 
     #[test]
     fn quitar_las_sobras_de_la_demo() {
-        let e = Engine::demo();
+        let e = demo();
         let before = e.orphans(&|_| {});
         assert!(before.selected_count() >= 6 && before.items.iter().any(|i| i.personal.is_some() && !i.selected));
         let out = ok(&e, Lang::Es, &["orphans", "--remove", "--yes", "--json"]);
@@ -1163,7 +1174,7 @@ mod tests {
 
     #[test]
     fn limpiar_la_demo_borra_lo_marcado_y_nada_mas() {
-        let e = Engine::demo();
+        let e = demo();
         let out = ok(&e, Lang::En, &["clean", "--yes", "--json"]);
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();
         let kinds: Vec<_> = v["groups"].as_array().unwrap().iter().map(|g| g["kind"].as_str().unwrap()).collect();
@@ -1179,7 +1190,7 @@ mod tests {
 
     #[test]
     fn preguntar_acepta_si_y_rechaza_todo_lo_demas() {
-        let e = Engine::demo();
+        let e = demo();
         for (input, want) in [("s\n", true), ("Sí\n", true), ("y\n", true), ("YES\n", true), ("n\n", false), ("\n", false), ("", false), ("quizá\n", false)] {
             assert_eq!(cx(&e, Lang::Es, input).0.confirm("¿?").unwrap(), want, "{input:?}");
         }
@@ -1206,7 +1217,7 @@ mod tests {
 
     #[test]
     fn arranque_se_lista_y_se_busca_por_id_o_nombre() {
-        let e = Engine::demo();
+        let e = demo();
         let run_src = StartupSource::Run { hive: Hive::CurrentUser, key: "k".into(), value: "v".into(), approved: "a".into() };
         let entries = vec![
             startup_entry("Spotify", run_src.clone(), true, false),
@@ -1231,7 +1242,7 @@ mod tests {
 
     #[test]
     fn limpieza_nombra_los_grupos_y_el_json_los_lleva() {
-        let e = Engine::demo();
+        let e = demo();
         let g = JunkGroup {
             kind: JunkKind::BrowserCache,
             app: Some("Chrome".into()),
@@ -1248,7 +1259,7 @@ mod tests {
 
     #[test]
     fn lo_guardado_sin_bytes_tambien_dice_como_devolverlo() {
-        let e = Engine::demo();
+        let e = demo();
         let item = |status| raiz_core::quarantine::RecordItem { kind: LeftoverKind::RegistryKey, location: "HKCU\\Software\\Ñandú 测试".into(), size: 0, status };
         let record = |id: &str, permanent, status| Record { id: id.into(), program_name: "x".into(), created: chrono::Utc::now(), permanent, items: vec![item(status)], ..Default::default() };
         let (c, out) = cx(&e, Lang::Es, "");

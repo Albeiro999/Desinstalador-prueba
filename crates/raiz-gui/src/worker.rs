@@ -54,7 +54,10 @@ pub enum Msg {
     History(Vec<HistoryEvent>),
     /// Resultado de elegir una ventana: id del programa (si se reconoció) y si hubo clic.
     Hunted { program: Option<String>, picked: bool },
+    /// A qué programa pertenece un archivo que se soltó o se pidió desde el Explorador.
     Dropped(Option<String>),
+    /// Otra Raíz que se abrió pide enseñar un programa (o solo la ventana).
+    Show(Option<String>),
     Wiz(u64, WizMsg),
     Batch(u64, BatchMsg),
     Quarantine(QOp),

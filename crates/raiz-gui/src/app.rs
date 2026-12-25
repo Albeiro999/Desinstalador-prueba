@@ -188,12 +188,14 @@ pub struct RaizApp {
     pub update: Option<Release>,
     pub checking_update: bool,
     allow_close: bool,
+    /// Archivo cuyo programa hay que enseñar en cuanto se conozca la lista.
+    pending: Option<String>,
     /// Vista que piden las capturas de pantalla (solo en la demo).
     pub shot: Option<String>,
 }
 
 impl RaizApp {
-    pub fn new(cc: &eframe::CreationContext<'_>, engine: Engine) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, engine: Engine, target: Option<String>) -> Self {
         let ctx = &cc.egui_ctx;
         let settings = Settings::load();
         ctx.set_fonts(theme::fonts());
@@ -227,11 +229,13 @@ impl RaizApp {
             update: None,
             checking_update: false,
             allow_close: false,
+            pending: target,
             shot,
             engine,
         };
         app.apply_look(ctx);
         app.reload_inventory();
+        crate::instance::connect(&app.tx);
         if app.settings.update_due(Utc::now()) && !app.engine.is_demo() {
             app.check_update(false);
         }
@@ -306,7 +310,18 @@ impl RaizApp {
                     None => {}
                 }
             }
-            Msg::Dropped(Some(id)) => self.focus_program(&id),
+            Msg::Dropped(Some(id)) => {
+                let name = self.inv.get(&id).map(|p| p.name.clone()).unwrap_or_default();
+                crate::crash::log(&format!("Programa pedido: {name}."));
+                self.focus_program(&id);
+                if self.wizard.is_some() || self.batch.is_some() {
+                    self.toast(ctx, ToastKind::Info, self.lang.fill("Cuando acabes aquí, verás {} en la lista.", "When you finish here, you will see {} in the list.", &[&name]));
+                }
+            }
+            Msg::Show(path) => {
+                self.pending = path.or(self.pending.take());
+                self.look_pending();
+            }
             Msg::Dropped(None) => self.toast(ctx, ToastKind::Error, self.lang.pick("Ese archivo no es de ningún programa de la lista.", "That file does not belong to any program in the list.")),
             Msg::Wiz(wid, m) => self.on_wiz_msg(ctx, wid, m),
             Msg::Batch(bid, m) => self.on_batch_msg(bid, m),
@@ -329,6 +344,7 @@ impl RaizApp {
                 self.inv.programs = list;
                 self.inv.programs.extend(store);
                 self.inv.loaded = true;
+                self.look_pending();
                 self.home.restart();
                 if self.shot.is_some() {
                     self.apply_shot();
@@ -459,6 +475,13 @@ impl RaizApp {
     }
 
     // ------------------------------------------------------------ ventana
+
+    /// Busca de qué programa es el archivo que se pidió enseñar.
+    fn look_pending(&mut self) {
+        if let Some(path) = self.pending.take_if(|_| self.inv.loaded) {
+            worker::lookup_path(self.engine.clone(), self.tx.clone(), self.inv.programs.clone(), path);
+        }
+    }
 
     /// Selecciona un programa y se asegura de que se vea en la lista.
     pub fn focus_program(&mut self, id: &str) {
@@ -755,7 +778,7 @@ impl RaizApp {
     /// Desinstalar un programa. Raíz no se desinstala a sí misma con el asistente: no podría
     /// borrar su propio archivo.
     pub fn uninstall(&mut self, prog: Program) {
-        if is_self(&prog) {
+        if raiz_core::engine::is_self(&prog) {
             self.confirm = Some(Confirm::SelfUninstall { id: prog.id });
         } else {
             self.start_wizard(prog, crate::views::wizard::Mode::Normal);
@@ -765,6 +788,8 @@ impl RaizApp {
     fn uninstall_self(&mut self, ctx: &Context, id: &str) {
         let cmd = self.inv.get(id).and_then(|p| self.engine.uninstall_command(p, false));
         let Some(cmd) = cmd.filter(|c| c.url.is_none()) else { return };
+        // Su desinstalador no sigue mientras Raíz esté abierta.
+        crate::instance::release();
         match std::process::Command::new(&cmd.exe).spawn() {
             Ok(_) => {
                 self.allow_close = true;
@@ -872,12 +897,6 @@ impl eframe::App for RaizApp {
 }
 
 // ---------------------------------------------------------------- piezas
-
-/// ¿Es la propia Raíz (instalada con su instalador)?
-pub fn is_self(prog: &Program) -> bool {
-    let Some(me) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())) else { return false };
-    prog.install_location.as_deref().is_some_and(|d| raiz_core::winpath::eq(d, &me.to_string_lossy()))
-}
 
 /// El icono al tamaño en que se va a pintar. `None` si los datos no cuadran: egui exige
 /// exactamente ancho × alto × 4 bytes.

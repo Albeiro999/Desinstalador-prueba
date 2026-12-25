@@ -275,7 +275,11 @@ impl RaizApp {
             (lang.pick("Mirando tus programas…", "Looking at your programs…").to_string(), String::new())
         } else {
             let total = worker::sum_bytes(real().filter_map(|q| self.inv.size(q)));
-            let count = lang.count(real().count(), ("programa ocupa", "programas ocupan"), ("program takes up", "programs take up"));
+            let count = if total > 0 {
+                lang.count(real().count(), ("programa ocupa", "programas ocupan"), ("program takes up", "programs take up"))
+            } else {
+                lang.count(real().count(), ("programa instalado", "programas instalados"), ("program installed", "programs installed"))
+            };
             let idle = real().filter(|q| self.inv.idle(q)).count();
             let (done, all) = self.inv.progress();
             let sub = if self.inv.measuring && done < all {

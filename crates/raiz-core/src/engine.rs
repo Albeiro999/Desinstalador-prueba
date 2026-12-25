@@ -79,6 +79,18 @@ pub struct Engine {
     exes_gate: Arc<Mutex<()>>,
 }
 
+/// ¿Es la propia Raíz, instalada con su instalador? No puede quitarse a sí misma: su programa está
+/// en marcha y no podría borrar su propio archivo.
+pub fn is_self(prog: &Program) -> bool {
+    std::env::current_exe().is_ok_and(|e| lives_in(&e.to_string_lossy(), prog))
+}
+
+/// ¿Está `exe` justo en la carpeta de `prog`?
+fn lives_in(exe: &str, prog: &Program) -> bool {
+    let dir = winpath::parent(exe);
+    prog.install_location.as_deref().filter(|d| !d.trim().is_empty()).is_some_and(|d| dir.is_some_and(|mine| winpath::eq(d, &mine)))
+}
+
 impl Engine {
     pub fn new(p: Platform) -> Self {
         Self { p, cache: Arc::default(), exes_gate: Arc::default() }

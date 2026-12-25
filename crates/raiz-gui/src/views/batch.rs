@@ -95,7 +95,7 @@ enum Act {
 impl RaizApp {
     pub fn start_batch(&mut self) {
         // En el orden en que se ven en la lista.
-        let progs: Vec<Program> = self.inv.programs.iter().filter(|p| self.list.checked.contains(&p.id) && !crate::app::is_self(p)).cloned().collect();
+        let progs: Vec<Program> = self.inv.programs.iter().filter(|p| self.list.checked.contains(&p.id) && !raiz_core::engine::is_self(p)).cloned().collect();
         self.list.checked.clear();
         if progs.is_empty() {
             return;

@@ -6,6 +6,7 @@ mod crash;
 mod garden;
 mod i18n;
 mod icons;
+mod instance;
 mod kit;
 mod rootmap;
 mod settings;
@@ -44,7 +45,8 @@ fn use_software_adapter(setup: &mut eframe::egui_wgpu::WgpuSetup) {
 }
 
 fn main() -> std::process::ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let raw: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let args: Vec<String> = raw.iter().map(|a| a.to_string_lossy().into_owned()).collect();
     let gfx = crash::init(&args);
     crash::log(&format!(
         "Raíz {} arranca: {} {}, motor gráfico {}, argumentos {:?}",
@@ -56,6 +58,11 @@ fn main() -> std::process::ExitCode {
     ));
 
     let demo = args.iter().any(|a| a == "--demo");
+    let target = instance::target(&raw);
+    if !demo && crash::smoke_test().is_none() && !instance::start(target.as_deref()) {
+        crash::log("Ya había una Raíz abierta: se encarga ella.");
+        return std::process::ExitCode::SUCCESS;
+    }
     let engine = if demo {
         Engine::demo()
     } else {
@@ -90,7 +97,7 @@ fn main() -> std::process::ExitCode {
         }
     }
 
-    let result = eframe::run_native("raiz", options, Box::new(move |cc| Ok(Box::new(app::RaizApp::new(cc, engine)))));
+    let result = eframe::run_native("raiz", options, Box::new(move |cc| Ok(Box::new(app::RaizApp::new(cc, engine, target)))));
     match result {
         Ok(()) => {
             crash::log("Raíz se cerró con normalidad.");

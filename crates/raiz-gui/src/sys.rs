@@ -41,8 +41,8 @@ pub fn animations_enabled() -> bool {
     }
 }
 
-/// Pinta la barra de título de la ventana con los colores de Raíz (Windows 11; en Windows 10 no
-/// hace nada).
+/// La ventana de Raíz: se apunta cuál es y se pinta su barra de título con los colores de Raíz
+/// (Windows 11; en Windows 10 no hace nada).
 pub fn title_bar(frame: &eframe::Frame, back: egui::Color32, text: egui::Color32, dark: bool) {
     #[cfg(windows)]
     {
@@ -50,6 +50,7 @@ pub fn title_bar(frame: &eframe::Frame, back: egui::Color32, text: egui::Color32
         use windows_sys::Win32::Graphics::Dwm::{DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
         let Ok(handle) = frame.window_handle() else { return };
         let RawWindowHandle::Win32(h) = handle.as_raw() else { return };
+        crate::instance::window(h.hwnd.get());
         let colorref = |c: egui::Color32| u32::from(c.r()) | u32::from(c.g()) << 8 | u32::from(c.b()) << 16;
         for (attr, value) in [(DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(dark)), (DWMWA_CAPTION_COLOR, colorref(back)), (DWMWA_TEXT_COLOR, colorref(text))] {
             // SAFETY: la ventana es la nuestra y sigue viva; el valor es un u32 local de 4 bytes.

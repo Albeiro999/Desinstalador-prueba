@@ -135,8 +135,9 @@ pub fn is_protected_path_dirs(d: &KnownDirs, path: &str) -> bool {
             }
         }
     }
-    // La propia cuarentena y los ajustes de Raíz.
-    for own in [&d.quarantine, &d.settings] {
+    // La propia cuarentena, los ajustes y el registro de Raíz.
+    let log = if d.local_app_data.is_empty() { String::new() } else { winpath::join(&d.local_app_data, "Raiz") };
+    for own in [&d.quarantine, &d.settings, &log] {
         if !own.is_empty() && (winpath::within_norm(&n, &norm(own)) || winpath::within_norm(&norm(own), &n)) {
             return true;
         }
@@ -329,7 +330,7 @@ mod tests {
             r"C:\ProgramData\Microsoft", r"C:\ProgramData\Microsoft\Windows\Start Menu",
             r"C:\Program Files\Common Files", r"C:\Program Files\Common Files\microsoft shared\ink",
             r"C:\Program Files\Windows Defender", r"C:\Users\Ana\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup",
-            r"C:\ProgramData\Raiz\quarantine\x", r"C:\Users\Ana\AppData\Local\Packages", r"D:\", r"\\server\share",
+            r"C:\ProgramData\Raiz\quarantine\x", r"C:\Users\Ana\AppData\Local\Raiz\raiz.log", r"C:\Users\Ana\AppData\Roaming\Raiz", r"C:\Users\Ana\AppData\Local\Packages", r"D:\", r"\\server\share",
             r"C:\Program Files\Foo\..\..\Windows", r"C:\Windows.\System32", r"C:\PROGRA~1\WINDOW~1",
             r"C:\PROGRA~1\COMMON~1", r"C:\Users\Bob", r"C:\Users\Ana\OneDrive", r"C:\Users\Ana\source",
             r"C:\Users\Bob\Documents",

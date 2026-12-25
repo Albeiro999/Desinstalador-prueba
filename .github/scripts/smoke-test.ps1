@@ -38,6 +38,28 @@ foreach ($a in $cases) {
   }
 }
 
+# Una sola ventana: la segunda Raíz le pasa el recado a la primera y se cierra.
+Write-Host "=== raiz.exe dos veces, la segunda desde el botón derecho de Git"
+if (Test-Path $log) { Remove-Item $log -Force }
+$one = Start-Process -FilePath $exe -PassThru
+foreach ($i in 1..180) {
+  if ((Test-Path $log) -and (Select-String -Path $log -Pattern "Inventario:" -Quiet)) { break }
+  Start-Sleep -Milliseconds 500
+}
+$two = Start-Process -FilePath $exe -ArgumentList '--target "C:\Program Files\Git\git-bash.exe"' -PassThru
+$null = $two.Handle
+if (-not $two.WaitForExit(20000)) {
+  $two.Kill(); Write-Host "ERROR: la segunda no se cerró"; $failed = $true
+} elseif ($two.ExitCode -ne 0) {
+  Write-Host "ERROR: la segunda salió con $($two.ExitCode)"; $failed = $true
+}
+Start-Sleep -Seconds 5
+foreach ($text in @("Otra Raíz pide enseñar: C:\Program Files\Git\git-bash.exe", "Programa pedido: Git")) {
+  if (-not (Select-String -Path $log -Pattern $text -SimpleMatch -Quiet)) { Write-Host "ERROR: falta «$text»"; $failed = $true }
+}
+if ($one.HasExited) { Write-Host "ERROR: la primera se cerró sola"; $failed = $true } else { Stop-Process -Id $one.Id -Force }
+Get-Content $log
+
 Write-Host "=== raiz-cli.exe list (programas reales de este Windows)"
 & $cli list
 if ($LASTEXITCODE -ne 0) { Write-Host "ERROR: raiz-cli list"; $failed = $true }
