@@ -28,7 +28,11 @@ class U { static void Main(string[] a) {
   Thread.Sleep(1500);
   Delete(a[0]);
   using (var k = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64).OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", true))
-    k.DeleteSubKeyTree("Raiz Prueba Uno", false);
+    foreach (var n in k.GetSubKeyNames()) {
+      bool mine;
+      using (var s = k.OpenSubKey(n)) mine = (s.GetValue("InstallLocation") as string) == a[0];
+      if (mine) k.DeleteSubKeyTree(n);
+    }
 }
 static void Delete(string d) {
   foreach (var f in Directory.GetFiles(d)) try { File.Delete(f); } catch {}
@@ -121,10 +125,13 @@ function HuellaUno {
     path = HuellaValor LocalMachine $envKey "Path"
     run = HuellaValor CurrentUser "Software\Microsoft\Windows\CurrentVersion\Run" "Raiz Prueba Uno"
     tarea = HuellaTarea "Raiz Prueba Uno"
+    regla = Regla "Raiz Prueba Uno"
     servicio = HuellaClave LocalMachine "SYSTEM\CurrentControlSet\Services\RaizPruebaUnoSvc"
   }
 }
 function QuitaUno($vuelta) {
+  $reglas = FotoReglas
+  $suyas = NombresRegla "Raiz Prueba Uno"
   $u = RaizJson @("uninstall", "Raiz Prueba Uno", "--yes", "--silent") "Uno ($vuelta) uninstall"
   if (-not $u) { return }
   CompruebaRegistro $u.record "Uno ($vuelta)"
@@ -140,9 +147,10 @@ function QuitaUno($vuelta) {
   if ($path -cne "ExpandString=$pathOrig;") { Write-Host "   esperado: ExpandString=$pathOrig;`n   hay: $path" }
   $porDefecto = (Get-Item "HKLM:\SOFTWARE\Classes\.rpuno" -ErrorAction SilentlyContinue).GetValue("")
   Comprueba (-not $porDefecto) "Uno ($vuelta) .rpuno ya no apunta a su tipo ($porDefecto)"
-  $fw = netsh advfirewall firewall show rule name="Raiz Prueba Uno"
-  if ($LASTEXITCODE -eq 0) { Conocido "la regla del cortafuegos de un programa quitado se queda (scan/mod.rs no busca en FirewallRules)" }
-  else { Bien "Uno ($vuelta) sin la regla del cortafuegos" }
+  Comprueba ((Regla "Raiz Prueba Uno") -eq "(no está)") "Uno ($vuelta) sin la regla del cortafuegos en el registro"
+  Comprueba (-not (VeRegla "Raiz Prueba Uno")) "Uno ($vuelta) Get-NetFirewallRule ya no ve su regla"
+  DiceReglaEnMarcha "Raiz Prueba Uno" "Uno ($vuelta) quitado"
+  CompruebaOtrasReglas $reglas $suyas "Uno ($vuelta)"
   Comprueba ($u.left_untouched -contains $ldUno) "Uno ($vuelta) dice que deja tu partida: $($u.left_untouched -join ', ')"
   Comprueba ((Huella $ldUno) -ceq $antesUno.ld) "Uno ($vuelta) no toca la carpeta con tu partida"
   return $u
@@ -151,8 +159,7 @@ function QuitaUno($vuelta) {
 function CompruebaPuesto($que) {
   $now = HuellaUno
   $mal = @($now.Keys | Where-Object { $now[$_] -eq "(no está)" })
-  netsh advfirewall firewall show rule name="Raiz Prueba Uno" | Out-Null
-  Comprueba (-not $mal -and $LASTEXITCODE -eq 0 -and (Get-Service RaizPruebaUnoSvc -ErrorAction SilentlyContinue)) "Uno ($que) queda instalado entero $($mal -join ', ')"
+  Comprueba (-not $mal -and (VeRegla "Raiz Prueba Uno") -and (Get-Service RaizPruebaUnoSvc -ErrorAction SilentlyContinue)) "Uno ($que) queda instalado entero $($mal -join ', ')"
 }
 
 InstalaUno
@@ -173,6 +180,7 @@ if ($u) {
   Write-Host $d.out
   Comprueba ($d.code -eq 0) "Uno quarantine restore -> código $($d.code) $($d.err)"
   CompruebaDevuelto $u.record "Uno" $uno
+  CompruebaVeRegla "Raiz Prueba Uno" "Uno devuelto"
   $despues = HuellaUno
   foreach ($k in $antesUno.Keys) {
     # El desinstalador propio ya borró sus archivos: de la carpeta solo vuelve lo que quedaba.
