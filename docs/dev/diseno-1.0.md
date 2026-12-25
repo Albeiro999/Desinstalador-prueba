@@ -106,24 +106,39 @@ Todo pasa por `Platform` (registro, archivos, sistema): el motor se prueba enter
 
 Referencias muertas y rastros de programas que ya no están. Devuelve un `ScanReport` como el de siempre: mismas pruebas, misma revisión y misma cuarentena.
 
-**«Falta» quiere decir que Windows responde “no existe”** (`FileSystem::missing`). Acceso denegado, unidad ausente, error de red o cualquier otra cosa es «no se sabe» y no se propone.
+**«Falta» quiere decir que Windows responde “no existe”** (`FileSystem::missing`) y que la carpeta más cercana que sí existe se puede abrir. Acceso denegado, unidad ausente, un enlace a algo que no está, un error de red o cualquier otra cosa es «no se sabe» y no se propone.
 
-Una ruta solo se juzga si es absoluta con letra de unidad, no le quedan `%VARIABLES%` sin resolver, no es de red, no tiene nombres cortos `~1`, no está dentro de Windows ni de `WindowsApps`, y la raíz de su unidad existe. Fuera de la unidad del sistema, la confianza baja a media (puede ser un disco externo).
+Una ruta solo se juzga si es absoluta con letra de unidad, no le quedan `%VARIABLES%` sin resolver, no es de red, no tiene nombres cortos `~1`, no está dentro de Windows ni de `WindowsApps`, y la raíz de su unidad existe. Fuera de la unidad del sistema, la confianza baja a media (puede ser un disco externo). Además:
+
+- Las variables de un usuario (`%APPDATA%`, `%LOCALAPPDATA%`, `%USERPROFILE%`, `%TEMP%`, `%USERNAME%`, `%OneDrive%`) solo se resuelven en lo que es de ese usuario. En HKLM, en lo común a todos, en servicios y en tareas de otra cuenta no se juzga.
+- Una ruta sin extensión se prueba también con `.exe`, `.com`, `.bat` y `.cmd`. Una ruta sin comillas cortada en un espacio y sin extensión de programa no se juzga.
+- Lo que viene de `WOW6432Node` ve `Program Files (x86)` donde pone `Program Files`: solo falta si faltan las dos.
+- Las tareas que se ejecutan con contraseña guardada solo se desactivan, nunca se quitan: no se podrían devolver.
 
 | Qué | Condición | Confianza |
 |---|---|---|
 | Entrada Run | su ejecutable falta. `rundll32` se juzga por su DLL; otros intérpretes y nombres sin ruta no se juzgan | alta |
-| Acceso directo (menú Inicio, escritorio, Inicio) | su destino falta; sin destino no se juzga | alta |
+| Acceso directo (menú Inicio, escritorio, Inicio) | su destino es un programa (`.exe .com .bat .cmd .scr`) y falta, y Windows tampoco lo encuentra (`System::resolve_shortcut`) | alta |
 | Tarea programada | tiene acciones y faltan todas | alta |
 | Servicio de tipo programa | falta el ejecutable y también su carpeta | alta; si la carpeta existe, media |
 | `App Paths` | falta el ejecutable | alta |
-| Entrada de desinstalación | el desinstalador y la carpeta faltan | alta |
+| Entrada de desinstalación | faltan el desinstalador y la carpeta; si no dice su carpeta, también el archivo de su icono, que tiene que estar en otra carpeta que el desinstalador | alta |
 | Entrada de PATH | falta la carpeta | media |
 | Rastros de uso | el ejecutable que nombran falta | solo dentro de un «fantasma» |
 
-**Fantasmas.** Windows recuerda programas que se ejecutaron. Si la ruta falta y ningún programa instalado encaja, es un fantasma. Con su nombre se buscan carpetas en `Program Files`, `ProgramData` y `AppData`, y claves en `Software`, con las reglas de nombre exacto de siempre. Nunca pasan de confianza media: decide el usuario. No se crean fantasmas de ejecutables que estaban en Temp, Descargas, Escritorio o Windows, ni de nombres genéricos (`setup`, `uninstall`, `update`...).
+No se juzgan: entradas de `RunOnce`; accesos directos de Windows Installer (llevan su propia etiqueta y se reparan solos); entradas de desinstalación de Windows Installer, con `BundleCachePath` o `BundleProviderKey`, con `SystemComponent` = 1 o de componentes que usan otros programas; ni accesos directos hechos en otro equipo.
 
-Una carpeta de un fantasma se descarta si encaja (aunque sea en parte) con cualquier programa instalado o app de la Store, si hay un programa abierto dentro, si algo vivo apunta a ella o si está protegida.
+**Accesos directos de otro equipo.** OneDrive copia el escritorio y el menú entre equipos. Un `.lnk` lleva dentro el nombre del equipo donde se hizo (`TrackerDataBlock`): si no es este, no se juzga; si está dentro de OneDrive y no lo lleva, tampoco. Si su destino está fuera de `C:`, el número de serie del disco tiene que coincidir con el que guarda el acceso.
+
+**Fantasmas.** Windows recuerda programas que se ejecutaron. Si la ruta falta y ningún programa instalado encaja, es un fantasma. Con su nombre se buscan carpetas en `Program Files`, `ProgramData` y `AppData`, y claves en `Software`, con las reglas de nombre exacto de siempre. Nunca pasan de confianza media: decide el usuario. No se crean fantasmas de ejecutables que estaban en Temp, Descargas, Escritorio o Windows, ni de nombres genéricos (`setup`, `uninstall`, `update`...), ni solo porque los recuerde el servicio de actividad (BAM). No es un fantasma si:
+
+- otro rastro, acceso directo, entrada de arranque o programa abierto con el mismo nombre de archivo o la misma descripción apunta a algo que sí existe (se movió o se actualizó);
+- en su carpeta queda otro `.exe`;
+- alguna de las listas de programas (todas las entradas de desinstalación, también las ocultas y las de otros usuarios, y las apps de la Store de todos los usuarios) no se pudo leer entera: entonces no hay ningún fantasma.
+
+Una carpeta de un fantasma se descarta si encaja (aunque sea en parte) con cualquier programa instalado o app de la Store, si hay un programa abierto dentro, si algo vivo apunta a ella, si está protegida, o si algo de dentro cambió después de la última vez que se usó el programa o en los últimos 90 días. Con otro usuario en el equipo cuyo registro no se puede leer, no se propone nada de `Program Files`, `ProgramData` ni HKLM.
+
+**Otra vez antes de quitar.** Entre buscar y pulsar pueden pasar horas. Justo antes de quitar cada sobra se vuelve a juzgar con las mismas reglas; si ha vuelto a la vida, se salta y se dice.
 
 ### Archivos temporales (`cleanup.rs`)
 
@@ -139,7 +154,37 @@ Se borran para siempre y se avisa. Lista cerrada de sitios propia: nunca acepta 
 | Sombreadores de la tarjeta gráfica | `D3DSCache`, `NVIDIA\DXCache`, `NVIDIA\GLCache`, `AMD\DxCache` | sin marcar |
 | Papelera | vaciado por la API de Windows | sin marcar |
 
-No sigue enlaces ni uniones. Lo que esté en uso se salta (nunca se deja para el reinicio). `%TEMP%` solo vale si su última carpeta se llama `Temp` o `Tmp` y no es una carpeta personal.
+No sigue enlaces ni uniones. Lo que esté en uso se salta (nunca se deja para el reinicio). `%TEMP%` solo vale si su última carpeta se llama `Temp` o `Tmp` y no es una carpeta personal; y solo va marcada de serie si es la normal (`AppData\Local\Temp` del usuario o `Windows\Temp`).
+
+- **Todo o nada.** Cada elemento de primer nivel se borra entero o no se toca. Se salta si algún archivo suyo está en uso (`System::files_in_use`) o no se pudo mirar, si hay un programa abierto dentro, o si lo nombra algo que aún tiene que ejecutarse: `PendingFileRenameOperations`, `Run`, `RunOnce`, una tarea o un servicio.
+- **Edad** (`FileSystem::last_touched`): lo más nuevo entre creado, modificado y movido, de él y de todo lo de dentro. Lo que no se puede leer o tiene fecha futura no se propone. Se vuelve a mirar justo antes de borrar. 7 días en temporales, volcados e informes; 30 en instaladores de controladores.
+- **Lo tuyo también aparece en Temp.** Un elemento con documentos (`doc docx docm xls xlsx xlsm ppt pptx pptm odt ods odp rtf pdf psd ai dwg dxf sv$ asd wbk xar one pst ost kdbx`) o con cosas personales (`personal::inspect`) va en su propia fila, sin marcar, y si se elige se guarda por si acaso en vez de borrarse.
+
+### Último uso (`usage.rs`)
+
+Tres respuestas: «se usó hace X», «no se usa desde X, según Windows» y «sin datos». La última nunca cuenta como «sin usar».
+
+- Fuentes: UserAssist, el servicio de actividad (BAM) y `Windows\Prefetch\<EXE>-*.pf`.
+- Si Windows tiene apagado el seguimiento (`Start_TrackProgs` = 0) o lo último que recuerda UserAssist es de hace más de 30 días, todo es «sin datos».
+- Las rutas de volumen (`\Device\HarddiskVolume3\…`) se traducen con la tabla real de unidades; si no se conoce, no se usa.
+- Las aplicaciones web de Chrome y Edge (`--uninstall-app-id=`) no son el navegador: su única carpeta es `Web Applications\_crx_<id>` y su uso, «sin datos».
+- La carpeta del desinstalador no cuenta como carpeta de un programa si otro la declara como suya.
+
+### Quién está delante de la pantalla
+
+Raíz trabaja con permisos de administrador. Si los da otra cuenta, el proceso es de esa cuenta, pero el registro (`HKCU`), las carpetas, los temporales, las apps de la Store y el último uso tienen que ser los de quien mira la pantalla: el dueño del Explorador (`sys/session.rs`). Lo que se quitó de `HKCU` solo se devuelve a la misma cuenta.
+
+### Nadie engaña a Raíz
+
+Raíz borra con permisos de administrador en carpetas donde escribe cualquier programa. Reglas:
+
+- **Carpetas sujetas** (`sys/guard.rs`). Antes de mover, copiar o borrar se sigue la ruta sin fiarse de los enlaces que no puso un administrador, se abre la carpeta de forma que nadie pueda cambiarla y se comprueba con Windows que es la que tenía que ser.
+- **La carpeta de Raíz** (`ProgramData\Raiz`) solo la abren SYSTEM y los administradores. Lo que haya puesto otra cuenta se ignora. Las rutas guardadas no pueden salir de su entrada, y devolver algo pasa por las mismas reglas que quitarlo.
+- **Al reiniciar** solo se deja pendiente lo que está donde solo escriben los administradores.
+- **Una sola Raíz** cambia cosas a la vez (candado en su carpeta).
+- **Desinstaladores de un solo usuario** (HKCU): se ejecutan con los permisos del usuario. Si piden los de administrador, se les dan cuando su archivo está en `Program Files`; si no, se pregunta enseñando qué archivo es.
+- **Programas de Windows** (`schtasks`, `powershell`, `explorer`) siempre por su ruta completa, y ningún texto de fuera dentro de una orden.
+- **Lo que llega de fuera** (menú del Explorador, arrastrar, línea de órdenes): una sola ruta local que exista y acabe en `.exe` o `.lnk`. Solo elige el programa; nunca quita nada por sí misma.
 
 ## CLI
 
