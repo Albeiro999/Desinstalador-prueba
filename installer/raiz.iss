@@ -2,18 +2,23 @@
 ;   ISCC.exe "/DAppVersion=1.2.3" "/DBinDir=target\release" "/Odist" installer\raiz.iss
 
 #define Repo "https://github.com/Albeiro999/Desinstalador-prueba"
+#define AppGuid "A9C71637-4777-479D-A9A1-D8D85AA96070"
+; Las dos marcas que pone Raíz: la segunda se ve desde otra sesión de Windows.
+#define Mutexes "RaizEnMarcha,Global\RaizEnMarcha"
+; Windows solo admite números en los datos de versión: «1.0.0-beta.1» se queda en «1.0.0».
+#define NumVersion Pos("-", AppVersion) ? Copy(AppVersion, 1, Pos("-", AppVersion) - 1) : AppVersion
 
 [Setup]
 ; No cambiar nunca: es como Windows reconoce que Raíz ya está instalado.
-AppId={{A9C71637-4777-479D-A9A1-D8D85AA96070}
+AppId={{{#AppGuid}}
 AppName=Raíz
 AppVersion={#AppVersion}
 AppPublisher=Raíz
 AppPublisherURL={#Repo}
 AppSupportURL={#Repo}/issues
 AppUpdatesURL={#Repo}/releases
-AppMutex=RaizEnMarcha
-VersionInfoVersion={#AppVersion}
+AppMutex={#Mutexes}
+VersionInfoVersion={#NumVersion}
 VersionInfoProductName=Raíz
 VersionInfoProductTextVersion={#AppVersion}
 VersionInfoCompany=Raíz
@@ -40,6 +45,8 @@ WizardStyle=modern dynamic
 WizardImageFile=installer\arte\claro-202.png,installer\arte\claro-336.png,installer\arte\claro-534.png
 WizardImageFileDynamicDark=installer\arte\oscuro-202.png,installer\arte\oscuro-336.png,installer\arte\oscuro-534.png
 WizardSmallImageFile=installer\arte\icono-58.png,installer\arte\icono-97.png,installer\arte\icono-159.png
+; Sin esta línea, en oscuro sale el dibujo de Inno.
+WizardSmallImageFileDynamicDark=installer\arte\icono-58.png,installer\arte\icono-97.png,installer\arte\icono-159.png
 Compression=lzma2/max
 SolidCompression=yes
 ShowLanguageDialog=auto
@@ -48,7 +55,33 @@ ShowLanguageDialog=auto
 Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 
+[Messages]
+; El botón de esa página es «Instalar», no «Siguiente».
+en.SelectTasksLabel2=Choose what you want, then click Install.
+; El español de Inno trata de usted y Raíz, de tú: se cambian las frases que se llegan a ver.
+es.WizardSelectDir=Elige la carpeta
+es.SelectDirDesc=¿Dónde instalamos [name]?
+es.SelectDirLabel3=[name] se instalará en esta carpeta.
+es.SelectDirBrowseLabel=Pulsa Siguiente para seguir. Para elegir otra carpeta, pulsa Examinar.
+es.DirExists=Esta carpeta ya existe:%n%n%1%n%n¿Instalar ahí de todas formas?
+es.WizardSelectTasks=Elige qué más hacer
+es.SelectTasksDesc=¿Quieres algo más?
+es.SelectTasksLabel2=Marca lo que quieras y pulsa Instalar.
+es.InstallingLabel=Espera mientras se instala [name] en tu equipo.
+es.FinishedLabel=[name] ya está en tu equipo. Búscala en el menú Inicio cuando la necesites.
+es.FinishedLabelNoIcons=[name] ya está en tu equipo.
+es.ClickFinish=Pulsa Finalizar para salir.
+es.ExitSetupMessage=La instalación no ha terminado. Si sales ahora, no se instalará.%n%n¿Salir?
+es.SetupAppRunningError=%1 está abierta.%n%nCiérrala y pulsa Aceptar para seguir, o Cancelar para salir.
+es.UninstallAppRunningError=%1 está abierta.%n%nCiérrala y pulsa Aceptar para seguir, o Cancelar para salir.
+es.ConfirmUninstall=¿Quieres quitar %1 de tu equipo?
+es.UninstallStatusLabel=Espera mientras se quita %1 de tu equipo.
+es.UninstalledAll=%1 se ha quitado de tu equipo.
+es.UninstalledMost=%1 se ha quitado, pero quedan algunas cosas. Puedes borrarlas a mano.
+
 [CustomMessages]
+en.OpenNow=Open Raíz now
+es.OpenNow=Abrir Raíz ahora
 en.MenuTask=Add "Uninstall with Raíz" to the File Explorer right-click menu
 es.MenuTask=Añadir «Desinstalar con Raíz» al botón derecho del Explorador
 en.MenuVerb=Uninstall with Raíz
@@ -85,9 +118,52 @@ Root: HKLM; Subkey: "Software\Classes\lnkfile\shell\Raiz\command"; ValueType: st
 Root: HKLM; Subkey: "Software\Classes\lnkfile\shell\Raiz"; Flags: deletekey dontcreatekey; Tasks: not menu
 
 [Run]
-Filename: "{app}\raiz.exe"; Description: "{cm:LaunchProgram,Raíz}"; Flags: postinstall nowait skipifsilent runascurrentuser
+Filename: "{app}\raiz.exe"; Description: "{cm:OpenNow}"; Flags: postinstall nowait skipifsilent runascurrentuser
 
 [Code]
+var
+  MenuSynced: Boolean;
+
+// En silencio nadie puede contestar «cierra Raíz»: se sale con código 1 sin tocar nada.
+function InitializeSetup: Boolean;
+begin
+  Result := not (WizardSilent and CheckForMutexes('{#Mutexes}'));
+end;
+
+// Un programa en marcha no se puede abrir para escribir.
+function CliRunning: Boolean;
+begin
+  Result := False;
+  if FileExists(ExpandConstant('{app}\raiz-cli.exe')) then
+  try
+    TFileStream.Create(ExpandConstant('{app}\raiz-cli.exe'), fmOpenReadWrite or fmShareDenyNone).Free;
+  except
+    Result := True;
+  end;
+end;
+
+// raiz-cli no pone marca y, abierta, el desinstalador la dejaría en el disco diciendo que todo fue bien.
+function InitializeUninstall: Boolean;
+begin
+  Result := not (UninstallSilent and CheckForMutexes('{#Mutexes}'));
+  while Result and CliRunning do
+    Result := not UninstallSilent and
+      (MsgBox(FmtMessage(SetupMessage(msgUninstallAppRunningError), ['Raíz']), mbError, MB_OKCANCEL) = IDOK);
+end;
+
+// El menú también se pone y se quita desde los ajustes de Raíz: al actualizar manda cómo esté ahora.
+procedure SyncMenuTask;
+begin
+  MenuSynced := True;
+  if not RegKeyExists(HKLM, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{{#AppGuid}}_is1') or
+    (ExpandConstant('{param:TASKS}{param:MERGETASKS}') <> '') then
+    Exit;
+  if RegKeyExists(HKLM, 'Software\Classes\exefile\shell\Raiz') then
+    WizardSelectTasks('menu')
+  else
+    WizardSelectTasks('!menu');
+end;
+
 function HasContent(const Dir: String): Boolean;
 var
   Item: TFindRec;
@@ -148,8 +224,11 @@ end;
 // Sin la página de confirmación, el botón de las tareas ya instala y debe decirlo.
 procedure CurPageChanged(CurPageID: Integer);
 begin
-  if CurPageID = wpSelectTasks then
-    WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
+  if CurPageID <> wpSelectTasks then
+    Exit;
+  WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
+  if not MenuSynced then
+    SyncMenuTask;
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
