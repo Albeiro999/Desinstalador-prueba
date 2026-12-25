@@ -11,7 +11,7 @@
 //!
 //! Además: [`orphans`] busca lo que dejaron programas que ya no están, [`cleanup`] vacía
 //! archivos temporales, [`startup`] enseña lo que arranca con Windows y [`history`] recuerda
-//! lo que se quitó. [`text`] tiene los textos que comparten la interfaz y la CLI.
+//! lo que se quitó. [`menu`] pone «Desinstalar con Raíz» en el botón derecho. [`text`] tiene los textos que comparten la interfaz y la CLI.
 //!
 //! Todo el acceso al sistema pasa por [`platform::Platform`], así el motor se prueba
 //! en cualquier sistema con datos en memoria ([`mem`], [`demo`]).
@@ -24,6 +24,7 @@ pub mod history;
 pub mod inventory;
 pub mod lnk;
 pub mod mem;
+pub mod menu;
 pub mod model;
 pub mod names;
 pub mod orphans;

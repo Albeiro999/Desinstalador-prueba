@@ -4,6 +4,7 @@ use egui::epaint::Mesh;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align, Layout, RichText, Sense, Shape, Ui, vec2};
 use raiz_core::update::{REPO, VERSION};
+use raiz_core::{menu, winpath};
 
 use crate::app::{Confirm, RaizApp, ToastKind, logo};
 use crate::i18n::{Lang, fmt_ago};
@@ -52,6 +53,7 @@ impl RaizApp {
             ui.add_space(18.0);
             group(ui, lang.pick("Aspecto", "Look"), |ui| self.look_settings(ui, lang));
             group(ui, lang.pick("Al quitar programas", "When removing programs"), |ui| self.remove_settings(ui, lang));
+            group(ui, lang.pick("En Windows", "In Windows"), |ui| self.windows_settings(ui, lang));
             group(ui, lang.pick("Versiones nuevas", "New versions"), |ui| self.update_settings(ui, lang));
             self.about(ui, lang);
         });
@@ -107,6 +109,30 @@ impl RaizApp {
         switch_row(ui, lang.pick("Crear antes un punto de restauración", "Create a restore point first"), lang.pick("Tarda un minuto. Sirve para volver atrás todo Windows si algo sale mal.", "Takes a minute. It lets you roll back all of Windows if something goes wrong."), &mut s.restore_point);
         switch_row(ui, lang.pick("Marcar también lo que «parece suyo»", "Also tick what “looks like it belongs to it”"), lang.pick("Quita más, pero revisa la lista antes de aceptar.", "Removes more, but check the list before you accept."), &mut s.select_medium);
         switch_row(ui, lang.pick("Enseñar los componentes", "Show components"), lang.pick("Piezas que usan otros programas, como Visual C++ o .NET. Mejor no quitarlas.", "Parts that other programs use, like Visual C++ or .NET. Better not to remove them."), &mut s.show_components);
+    }
+
+    fn windows_settings(&mut self, ui: &mut Ui, lang: Lang) {
+        let mut on = self.menu;
+        let title = lang.pick("«Desinstalar con Raíz» en el botón derecho", "“Uninstall with Raíz” in the right-click menu");
+        let hint = lang.pick("Al pulsar sobre un programa o su acceso directo. En Windows 11 sale en «Mostrar más opciones».", "When you click a program or its shortcut. In Windows 11 it is under “Show more options”.");
+        if switch_row(ui, title, hint, &mut on) {
+            let ctx = ui.ctx().clone();
+            self.set_menu(&ctx, on);
+        }
+    }
+
+    pub fn set_menu(&mut self, ctx: &egui::Context, on: bool) {
+        let (p, lang) = (self.engine.p.clone(), self.lang);
+        let exe = std::env::current_exe().unwrap_or_default().to_string_lossy().into_owned();
+        if on && winpath::is_within(&exe, &p.dirs.temp) {
+            // Abierta desde dentro del ZIP: el menú apuntaría a una copia que Windows borra.
+            self.toast(ctx, ToastKind::Info, lang.pick("Raíz está en una carpeta temporal. Sácala del ZIP a una carpeta tuya y prueba otra vez.", "Raíz is in a temporary folder. Take it out of the ZIP into a folder of yours and try again."));
+            return;
+        }
+        if let Err(e) = menu::set(&p, &exe, menu_text(lang), on) {
+            self.toast(ctx, ToastKind::Error, e.to_string());
+        }
+        self.menu = menu::is_on(&p);
     }
 
     fn update_settings(&mut self, ui: &mut Ui, lang: Lang) {
@@ -184,6 +210,11 @@ impl RaizApp {
             self.toast(&ctx, ToastKind::Error, text);
         }
     }
+}
+
+/// Lo que pone en el menú del botón derecho. El instalador usa el mismo texto.
+pub fn menu_text(lang: Lang) -> &'static str {
+    lang.pick("Desinstalar con Raíz", "Uninstall with Raíz")
 }
 
 /// Fila con interruptor. Devuelve si cambió.

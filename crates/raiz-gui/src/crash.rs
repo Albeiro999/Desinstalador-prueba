@@ -122,7 +122,9 @@ pub fn log(line: &str) {
         let _ = fs::rename(&path, path.with_extension("old.log"));
     }
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = writeln!(f, "{} [{}] {line}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), std::process::id());
+        // De una sola vez: así dos Raíz a la vez no mezclan sus líneas.
+        let line = format!("{} [{}] {line}\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), std::process::id());
+        let _ = f.write_all(line.as_bytes());
     }
 }
 

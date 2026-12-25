@@ -187,6 +187,8 @@ pub struct RaizApp {
     toasts: Vec<Toast>,
     pub update: Option<Release>,
     pub checking_update: bool,
+    /// ¿Está «Desinstalar con Raíz» en el botón derecho?
+    pub menu: bool,
     allow_close: bool,
     /// Archivo cuyo programa hay que enseñar en cuanto se conozca la lista.
     pending: Option<String>,
@@ -202,13 +204,17 @@ impl RaizApp {
         ctx.options_mut(|o| o.zoom_with_keyboard = false);
         let (tx, rx) = mpsc::channel();
         let shot = std::env::var("RAIZ_SCREENSHOT_VIEW").ok().filter(|s| !s.is_empty() && engine.is_demo());
+        let lang = i18n::resolve(settings.language);
+        if let (false, Ok(exe)) = (engine.is_demo(), std::env::current_exe()) {
+            let _ = raiz_core::menu::repair(&engine.p, &exe.to_string_lossy(), crate::views::settings::menu_text(lang));
+        }
         let mut app = Self {
             tx: Tx::new(tx, ctx.clone()),
             rx,
             saved: settings.clone(),
             applied: None,
             title_bar: None,
-            lang: i18n::resolve(settings.language),
+            lang,
             settings,
             page: Page::Home,
             is_admin: engine.p.sys.is_elevated(),
@@ -228,6 +234,7 @@ impl RaizApp {
             toasts: Vec::new(),
             update: None,
             checking_update: false,
+            menu: raiz_core::menu::is_on(&engine.p),
             allow_close: false,
             pending: target,
             shot,
@@ -463,7 +470,14 @@ impl RaizApp {
             return;
         }
         self.apply_look(ctx);
-        self.lang = i18n::resolve(self.settings.language);
+        let lang = i18n::resolve(self.settings.language);
+        if lang != self.lang {
+            self.lang = lang;
+            if self.menu {
+                // El menú del Explorador habla el mismo idioma.
+                self.set_menu(ctx, true);
+            }
+        }
         self.settings.quarantine_days = self.settings.quarantine_days.clamp(1, 90);
         if !ctx.input(|i| i.pointer.any_down()) {
             if self.settings.show_components != self.saved.show_components {
