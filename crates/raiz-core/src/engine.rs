@@ -612,12 +612,10 @@ impl Engine {
     /// Programa al que pertenece un archivo, acceso directo o ejecutable.
     pub fn program_for_path(&self, programs: &[Program], path: &str) -> Option<usize> {
         let mut target = winpath::clean(path);
-        if winpath::extension(&target).as_deref() == Some("lnk") {
-            if let Some(link) = crate::lnk::read(&self.p, &target) {
-                if let Some(t) = link.target.or(link.working_dir) {
-                    target = self.p.expand_path(&t);
-                }
-            }
+        if winpath::extension(&target).as_deref() == Some("lnk")
+            && let Some(link) = crate::lnk::read(&self.p, &target)
+            && let Some(t) = link.target.or(link.working_dir) {
+            target = self.p.expand_path(&t);
         }
         let t = winpath::norm(&target);
         let mut best: Option<(usize, usize)> = None;

@@ -123,7 +123,7 @@ impl Block {
     fn text(&self, sub: &str) -> Option<String> {
         let (p, n) = self.query(sub)?;
         let bytes = self.slice_at(p, n.checked_mul(2)?)?;
-        let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
+        let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|&u| u != 0).collect();
         let s = String::from_utf16_lossy(&units);
         let s = s.trim_matches(|c: char| c.is_whitespace() || c.is_control());
         (!s.is_empty()).then(|| s.to_string())
@@ -139,7 +139,7 @@ impl Block {
         if let Some((p, n)) = self.query(r"\VarFileInfo\Translation")
             && let Some(pairs) = self.slice_at(p, n)
         {
-            tables.extend(pairs.chunks_exact(4).take(16).map(|c| format!("{:04X}{:04X}", u16::from_le_bytes([c[0], c[1]]), u16::from_le_bytes([c[2], c[3]]))));
+            tables.extend(pairs.as_chunks::<4>().0.iter().take(16).map(|c| format!("{:04X}{:04X}", u16::from_le_bytes([c[0], c[1]]), u16::from_le_bytes([c[2], c[3]]))));
         }
         for t in ["040904B0", "040904E4", "000004B0"] {
             if !tables.iter().any(|x| x == t) {
@@ -706,7 +706,7 @@ mod tests {
     // -- recurso de versión armado a mano
 
     fn align4(v: &mut Vec<u8>) {
-        while v.len() % 4 != 0 {
+        while !v.len().is_multiple_of(4) {
             v.push(0);
         }
     }

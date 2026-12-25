@@ -94,10 +94,9 @@ pub fn msi_code_from(uninstall_string: &str) -> Option<String> {
     while let Some(i) = uninstall_string[from..].find('{') {
         let start = from + i;
         let rest = &uninstall_string[start..];
-        if let Some(end) = rest.find('}') {
-            if let Some(g) = parse_guid(&rest[..=end]) {
-                return Some(format!("{{{g}}}"));
-            }
+        if let Some(end) = rest.find('}')
+            && let Some(g) = parse_guid(&rest[..=end]) {
+            return Some(format!("{{{g}}}"));
         }
         from = start + 1;
     }
@@ -136,12 +135,10 @@ pub fn detect_installer(p: &Platform, key_name: &str, values: &[RegValue], unins
     {
         return InstallerKind::InstallShield;
     }
-    if let Some(exe) = uninstall_exe {
-        if let Some(data) = p.fs.read_file(exe, NSIS_SCAN_BYTES) {
-            if contains_bytes(&data, b"Nullsoft") || contains_bytes(&data, b"NSIS") {
-                return InstallerKind::Nsis;
-            }
-        }
+    if let Some(exe) = uninstall_exe
+        && let Some(data) = p.fs.read_file(exe, NSIS_SCAN_BYTES)
+        && (contains_bytes(&data, b"Nullsoft") || contains_bytes(&data, b"NSIS")) {
+        return InstallerKind::Nsis;
     }
     InstallerKind::Unknown
 }

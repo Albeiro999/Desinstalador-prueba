@@ -1475,7 +1475,7 @@ impl System for DemoSystem {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "tarea fuera de Tasks"));
         }
         let bytes = self.fs.read_file(&path, 1 << 20).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no existe: {name}")))?;
-        let units: Vec<u16> = bytes.strip_prefix(&[0xFF, 0xFE]).ok_or_else(|| bad("no es UTF-16"))?.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = bytes.strip_prefix(&[0xFF, 0xFE]).ok_or_else(|| bad("no es UTF-16"))?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         let xml = String::from_utf16_lossy(&units);
         // Solo el <Enabled> de <Settings>: los disparadores tienen el suyo.
         let settings = xml.find("<Settings>").ok_or_else(|| bad("sin <Settings>"))?;
@@ -1855,7 +1855,7 @@ mod tests {
     fn task_xml_is_utf16_with_bom() {
         let b = build_task_xml("Mozilla", r"\Mozilla\X", r"C:\a.exe", "do-task", true);
         assert_eq!(&b[..2], &[0xFF, 0xFE]);
-        let units: Vec<u16> = b[2..].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let units: Vec<u16> = b[2..].as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
         let s = String::from_utf16(&units).unwrap();
         assert!(s.contains("<Command>C:\\a.exe</Command>"));
         assert!(s.contains("<Arguments>do-task</Arguments>"));
