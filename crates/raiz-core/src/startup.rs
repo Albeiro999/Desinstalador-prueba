@@ -361,6 +361,11 @@ impl<'a> Owners<'a> {
         })
     }
 
+    /// ¿Está justo en la carpeta de `i`, que tiene dentro las de otros (Steam y sus juegos)?
+    fn hosts(&self, i: usize, exe: &str) -> bool {
+        winpath::parent(exe).is_some_and(|dir| self.raw[i].iter().any(|d| winpath::eq(d, &dir)) && !scan::validate_with(self.p, &self.programs[i], &[dir], &[]).is_empty())
+    }
+
     /// Programa cuya carpeta (la más honda) contiene el ejecutable.
     fn of(&mut self, exe: &str) -> Option<usize> {
         let n = winpath::norm(exe);
@@ -370,6 +375,7 @@ impl<'a> Owners<'a> {
                 continue;
             }
             let depth = self.valid(i).iter().filter(|d| winpath::within_norm(&n, d)).map(|d| winpath::depth(d)).max();
+            let depth = depth.or_else(|| self.hosts(i, exe).then(|| winpath::depth(&n).saturating_sub(1)));
             if let Some(d) = depth.filter(|d| best.is_none_or(|(bd, _)| *d > bd)) {
                 best = Some((d, i));
             }
@@ -760,15 +766,16 @@ mod tests {
     fn programa_mas_hondo_cuando_una_carpeta_esta_dentro_de_otra() {
         let m = m();
         let progs = [prog("a", "Suite", r"C:\Program Files\Suite"), prog("b", "Suite Pro", r"C:\Program Files\Suite\Pro"), prog("c", "Otro", r"C:\Program Files\Otro")];
-        for (v, exe) in [("pro", r"C:\Program Files\Suite\Pro\bin\p.exe"), ("suite", r"C:\Program Files\Suite\s.exe"), ("otro", r"C:\Program Files\Otro\o.exe"), ("ninguno", r"C:\Program Files\Otro2\o.exe"), ("mayus", r"c:\PROGRAM FILES\suite\PRO\p.EXE")] {
+        for (v, exe) in [("pro", r"C:\Program Files\Suite\Pro\bin\p.exe"), ("suite", r"C:\Program Files\Suite\s.exe"), ("otro", r"C:\Program Files\Otro\o.exe"), ("ninguno", r"C:\Program Files\Otro2\o.exe"), ("dentro", r"C:\Program Files\Suite\extra\x.exe"), ("mayus", r"c:\PROGRAM FILES\suite\PRO\p.EXE")] {
             m.reg.put(CU, RUN_CU, RegValue::sz(v, exe));
         }
         let es = entries(&m.p, &progs);
         let prog_of = |v: &str| by_value(&es, v).program;
         assert_eq!(prog_of("pro").as_deref(), Some("b"));
         assert_eq!(prog_of("mayus").as_deref(), Some("b"));
-        // La carpeta de Suite contiene la de Suite Pro: es compartida y no vale para nadie.
-        assert_eq!(prog_of("suite"), None);
+        // La carpeta de Suite tiene dentro la de Suite Pro: solo es suyo lo que está justo en ella.
+        assert_eq!(prog_of("suite").as_deref(), Some("a"));
+        assert_eq!(prog_of("dentro"), None);
         assert_eq!(prog_of("otro").as_deref(), Some("c"));
         assert_eq!(prog_of("ninguno"), None);
         let e = by_value(&es, "otro");
@@ -995,9 +1002,9 @@ mod tests {
             "Realtek HD Audio Universal Service | Realtek Semiconductor | run HKLM Run | - | activada,mejor dejarlo",
             "SearchBoost Update Service | SearchBoost Ltd. | run HKLM Run | - | activada",
             "Spotify | Spotify AB | run HKCU Run | reg:HKCU:Spotify | activada",
-            "Steam Client Bootstrapper | Valve Corporation | run HKCU Run | - | desactivada",
+            "Steam Client Bootstrapper | Valve Corporation | run HKCU Run | reg:HKLM32:Steam | desactivada",
             "Windows Security notification icon | Microsoft Corporation | run HKLM Run | - | activada,mejor dejarlo",
-            "Xbox | CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US | store | store:Microsoft.GamingApp_2407.1001.14.0_x64__8wekyb3d8bbwe | activada",
+            "Xbox | Microsoft Corporation | store | store:Microsoft.GamingApp_2407.1001.14.0_x64__8wekyb3d8bbwe | activada",
         ];
         assert_eq!(got, want, "{got:#?}");
     }

@@ -24,6 +24,7 @@ use crate::model::{DiskSpace, FileInfo, Hive, IconImage, ProcessInfo, RecycleBin
 use crate::platform::{FileSystem, KnownDirs, Platform, REG_NONE, RegValue, Registry, System};
 use crate::winpath;
 
+mod history;
 mod junk;
 mod orphans;
 mod startup;
@@ -1326,10 +1327,10 @@ fn store_apps_list(c: &Ctx) -> Vec<StoreApp> {
             signature_kind: sig.into(),
         }
     };
-    let ms = "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US";
+    let ms = "Microsoft Corporation";
     vec![
         mk("Microsoft.MicrosoftSolitaireCollection", "Microsoft Solitaire Collection", ms, "4.20.8100.0", "x64", "8wekyb3d8bbwe", false, false, "Store"),
-        mk("Clipchamp.Clipchamp", "Clipchamp", "CN=Microsoft Corporation", "3.1.8470.0", "neutral", "yxz26nhyzhsrt", false, false, "Store"),
+        mk("Clipchamp.Clipchamp", "Clipchamp", ms, "3.1.8470.0", "neutral", "yxz26nhyzhsrt", false, false, "Store"),
         mk("Microsoft.GamingApp", "Xbox", ms, "2407.1001.14.0", "x64", "8wekyb3d8bbwe", false, false, "Store"),
         mk("Microsoft.VCLibs.140.00", "Microsoft Visual C++ 2015 UWP Desktop Runtime Package", ms, "14.0.33519.0", "x64", "8wekyb3d8bbwe", true, false, "Store"),
         mk("Microsoft.WindowsStore", "Microsoft Store", ms, "22409.1401.5.0", "x64", "8wekyb3d8bbwe", false, true, "System"),
@@ -1584,6 +1585,7 @@ pub fn demo_platform() -> Platform {
     startup::add(&c);
     junk::add(&c);
     orphans::add(&c);
+    history::add(&c);
 
     let d = &dirs;
     user_assist(

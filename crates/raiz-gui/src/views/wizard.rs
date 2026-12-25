@@ -763,11 +763,10 @@ impl RaizApp {
             };
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
-                figure(ui, lang.pick("Liberado ya", "Freed now"), &fmt_size(lang, freed), lang.pick("en tu disco", "on your disk"), p.accent);
+                kit::figure(ui, lang.pick("Liberado ya", "Freed now"), &fmt_size(lang, freed), lang.pick("en tu disco", "on your disk"), p.accent);
                 if kept > 0 {
-                    let until = rec.created + chrono::Duration::days(i64::from(self.settings.quarantine_days));
-                    let when = if rec.personal { lang.pick("tiene cosas tuyas: no se vacía solo", "has things of yours: never emptied on its own").to_string() } else { lang.fill("se libera a partir del {}", "freed from {} on", &[&i18n::fmt_date(lang, until.with_timezone(&chrono::Local).date_naive())]) };
-                    figure(ui, lang.pick("Guardado por si acaso", "Kept just in case"), &fmt_size(lang, kept), &when, p.dim);
+                    let when = if rec.personal { lang.pick("tiene cosas tuyas: no se vacía solo", "has things of yours: never emptied on its own").to_string() } else { lang.fill("se libera a partir del {}", "freed from {} on", &[&i18n::fmt_day(lang, rec.created, self.settings.quarantine_days)]) };
+                    kit::figure(ui, lang.pick("Guardado por si acaso", "Kept just in case"), &fmt_size(lang, kept), &when, p.dim);
                 }
             });
             ui.add_space(16.0);
@@ -950,20 +949,6 @@ fn stepper(ui: &mut Ui, names: &[&str], at: usize) {
         }
         x += gap;
     }
-}
-
-/// Cifra grande con su nombre y una aclaración.
-fn figure(ui: &mut Ui, name: &str, value: &str, note: &str, color: Color32) {
-    let p = Palette::of(ui);
-    Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(14).inner_margin(Margin::symmetric(18, 14)).show(ui, |ui| {
-        ui.vertical(|ui| {
-            ui.set_width(192.0);
-            ui.spacing_mut().item_spacing.y = 1.0;
-            ui.label(RichText::new(name).font(theme::strong(13.5)).color(p.dim));
-            ui.label(RichText::new(value).font(theme::display(29.0)).color(color));
-            ui.add(egui::Label::new(RichText::new(note).font(theme::body(13.0)).color(p.dim)).wrap());
-        });
-    });
 }
 
 /// Cuántas cosas hay en un grupo y cómo se llama, bajo su raíz.

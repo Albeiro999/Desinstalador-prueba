@@ -116,14 +116,24 @@ pub fn fmt_ago(lang: Lang, when: DateTime<Utc>) -> String {
 }
 
 pub fn fmt_date(lang: Lang, d: NaiveDate) -> String {
-    d.format(lang.pick("%d/%m/%Y", "%Y-%m-%d")).to_string()
+    d.format(lang.pick("%d/%m/%Y", "%-d %b %Y")).to_string()
+}
+
+/// La conversión a hora local falla (o entra en pánico) con fechas fuera de lo que admite el
+/// sistema: solo se convierte en un rango seguro.
+fn local(d: DateTime<Utc>) -> Option<DateTime<chrono::Local>> {
+    (1971..=2999).contains(&d.year()).then(|| d.with_timezone(&chrono::Local))
 }
 
 pub fn fmt_datetime(lang: Lang, d: DateTime<Utc>) -> String {
-    let pat = lang.pick("%d/%m/%Y %H:%M", "%Y-%m-%d %H:%M");
-    // La conversión a hora local falla (o entra en pánico) con fechas fuera de lo que
-    // admite el sistema: solo se convierte en un rango seguro.
-    if (1971..=2999).contains(&d.year()) { d.with_timezone(&chrono::Local).format(pat).to_string() } else { d.format(pat).to_string() }
+    let pat = lang.pick("%d/%m/%Y %H:%M", "%-d %b %Y %H:%M");
+    local(d).map_or_else(|| d.format(pat).to_string(), |l| l.format(pat).to_string())
+}
+
+/// El día en que cae `d` aquí, unos `days` días después.
+pub fn fmt_day(lang: Lang, d: DateTime<Utc>, days: u32) -> String {
+    let d = d.checked_add_signed(chrono::Duration::days(i64::from(days))).unwrap_or(d);
+    fmt_date(lang, local(d).map_or_else(|| d.date_naive(), |l| l.date_naive()))
 }
 
 /// «marzo de 2025» / «March 2025».
@@ -346,6 +356,7 @@ mod tests {
         for d in [DateTime::<Utc>::MIN_UTC, DateTime::<Utc>::MAX_UTC, now + Duration::days(100_000), now - Duration::days(200_000), DateTime::UNIX_EPOCH] {
             for lang in [Lang::Es, Lang::En] {
                 assert!(!fmt_datetime(lang, d).is_empty());
+                assert!(!fmt_day(lang, d, u32::MAX).is_empty());
                 assert!(!fmt_ago(lang, d).is_empty());
                 assert!(!fmt_month(lang, d).is_empty());
             }
@@ -354,6 +365,7 @@ mod tests {
         assert!(!fmt_date(Lang::Es, NaiveDate::MIN).is_empty());
         assert!(!fmt_date(Lang::En, NaiveDate::MAX).is_empty());
         assert_eq!(fmt_date(Lang::Es, NaiveDate::from_ymd_opt(2024, 3, 9).unwrap()), "09/03/2024");
+        assert_eq!(fmt_date(Lang::En, NaiveDate::from_ymd_opt(2024, 3, 9).unwrap()), "9 Mar 2024");
     }
 
     #[test]

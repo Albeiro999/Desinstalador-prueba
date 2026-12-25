@@ -23,28 +23,28 @@ const COLUMN: f32 = 98.0;
 /// Fronteras entre las capas de tierra.
 const MARKS: [(u64, &str); 3] = [(100 << 20, "100 MB"), (1 << 30, "1 GB"), (10 << 30, "10 GB")];
 /// Del pie de la planta al nacimiento de la raíz: en medio va el icono.
-const SEED: f32 = 34.0;
+pub(super) const SEED: f32 = 34.0;
 const FINDINGS: f32 = 104.0;
 
 /// Hondura de una raíz a escala 1. Logarítmica: un juego de 100 GB cabe junto a una utilidad de 5 MB.
-fn depth(bytes: u64) -> f32 {
+pub(super) fn depth(bytes: u64) -> f32 {
     let mb = bytes as f32 / (1024.0 * 1024.0);
     if mb <= 100.0 { 44.0 + 66.0 * (1.0 + mb).log10() / 101f32.log10() } else { 110.0 + 95.0 * (mb / 100.0).log10() }
 }
 
 /// Con qué se dibujó una planta: mientras no cambie, sirve la misma malla.
 #[derive(Clone, Copy, PartialEq)]
-struct Pose {
-    foot: egui::Pos2,
-    depth: f32,
-    spread: f32,
-    height: f32,
-    grow: f32,
-    sway: f32,
-    lit: f32,
-    vigor: Vigor,
-    dark: bool,
-    feather: f32,
+pub(super) struct Pose {
+    pub foot: egui::Pos2,
+    pub depth: f32,
+    pub spread: f32,
+    pub height: f32,
+    pub grow: f32,
+    pub sway: f32,
+    pub lit: f32,
+    pub vigor: Vigor,
+    pub dark: bool,
+    pub feather: f32,
 }
 
 struct Slot {
@@ -366,7 +366,7 @@ struct Finding {
     go: Go,
 }
 
-fn draw(seed: u64, d: &Pose, s: &Soil, p: &Palette) -> Mesh {
+pub(super) fn draw(seed: u64, d: &Pose, s: &Soil, p: &Palette) -> Mesh {
     let mut m = Mesh::default();
     let warm = |c: Color32| c.lerp_to_gamma(p.accent.lerp_to_gamma(s.tip, 0.5), 0.45 * d.lit);
     // La raíz crece después de la mata.

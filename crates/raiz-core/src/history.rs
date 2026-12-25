@@ -65,7 +65,7 @@ impl HistoryEvent {
     }
 }
 
-const FILE: &str = "history.json";
+pub(crate) const FILE: &str = "history.json";
 const BROKEN: &str = "history.dañado.json";
 /// Las entradas más viejas se van al pasar de aquí.
 const MAX_EVENTS: usize = 2000;
@@ -190,6 +190,13 @@ mod tests {
         }
     }
 
+    /// La demo sin lo que ya trae en su historial.
+    fn demo() -> Engine {
+        let e = Engine::demo();
+        e.p.fs.remove_file(&file(&e.p)).unwrap();
+        e
+    }
+
     fn file(p: &Platform) -> String {
         winpath::join(&winpath::parent(&p.dirs.quarantine).unwrap(), FILE)
     }
@@ -208,7 +215,7 @@ mod tests {
 
     #[test]
     fn ida_y_vuelta_del_historial() {
-        let p = Engine::demo().p;
+        let p = demo().p;
         assert!(load(&p).is_empty());
         add(&p, event("a", 5, 100)).unwrap();
         add(&p, event("c", 1, 300)).unwrap();
@@ -227,7 +234,7 @@ mod tests {
 
     #[test]
     fn archivo_roto_se_aparta_y_se_crea_uno_nuevo() {
-        let p = Engine::demo().p;
+        let p = demo().p;
         add(&p, event("a", 2, 1)).unwrap();
         let path = file(&p);
         p.fs.write_file(&path, b"{ esto no es un historial \xff\xfe").unwrap();
@@ -247,7 +254,7 @@ mod tests {
 
     #[test]
     fn tope_de_2000_entradas_se_van_las_mas_viejas() {
-        let p = Engine::demo().p;
+        let p = demo().p;
         let old: Vec<_> = (0..MAX_EVENTS as i64).map(|i| event(&format!("e{i}"), 4000 - i, 1)).collect();
         p.fs.create_dir_all(&winpath::parent(&file(&p)).unwrap()).unwrap();
         p.fs.write_file(&file(&p), &serde_json::to_vec(&old).unwrap()).unwrap();
@@ -264,7 +271,7 @@ mod tests {
 
     #[test]
     fn importa_lo_que_solo_estaba_en_la_cuarentena() {
-        let p = Engine::demo().p;
+        let p = demo().p;
         let dir = winpath::join(&p.dirs.app_data, "Viejo");
         p.fs.create_dir_all(&dir).unwrap();
         p.fs.write_file(&winpath::join(&dir, "a.dat"), &[1; 50]).unwrap();
@@ -296,7 +303,7 @@ mod tests {
 
     #[test]
     fn desinstalar_vaciar_y_restaurar_dan_kept_freed_y_restored() {
-        let e = Engine::demo();
+        let e = demo();
         let (ev, bytes) = quitar_firefox(&e);
         assert_eq!((ev.fate, ev.kind), (Fate::Kept, EventKind::Uninstall));
         assert_eq!(ev.leftover_bytes, bytes);
@@ -307,7 +314,7 @@ mod tests {
         let ev = e.history().remove(0);
         assert_eq!((ev.fate, ev.freed()), (Fate::Freed, 5000 + bytes));
 
-        let e = Engine::demo();
+        let e = demo();
         let (ev, bytes) = quitar_firefox(&e);
         e.restore(ev.record.as_deref().unwrap()).unwrap();
         let ev = e.history().remove(0);
@@ -321,7 +328,7 @@ mod tests {
 
     #[test]
     fn borrado_definitivo_y_ids_raros_son_freed() {
-        let e = Engine::demo();
+        let e = demo();
         let prog = e.programs().into_iter().find(|p| p.name.starts_with("Mozilla Firefox")).unwrap();
         let anchors = e.prepare(&prog);
         e.run_uninstaller(&prog, false, false, &AtomicBool::new(false)).unwrap();
@@ -336,7 +343,7 @@ mod tests {
 
     #[test]
     fn sin_carpeta_de_cuarentena_no_falla() {
-        let mut p = Engine::demo().p;
+        let mut p = demo().p;
         p.dirs.quarantine = String::new();
         assert!(load(&p).is_empty());
         assert!(add(&p, event("a", 0, 1)).is_err());
@@ -344,7 +351,7 @@ mod tests {
 
     #[test]
     fn archivo_raro_nunca_impide_apuntar() {
-        let p = Engine::demo().p;
+        let p = demo().p;
         let path = file(&p);
         let dir = winpath::parent(&path).unwrap();
         p.fs.create_dir_all(&dir).unwrap();
@@ -369,7 +376,7 @@ mod tests {
 
     #[test]
     fn campos_de_mas_se_ignoran_y_cifras_enormes_no_desbordan() {
-        let p = Engine::demo().p;
+        let p = demo().p;
         let ev = serde_json::to_string(&event("z", 1, 5)).unwrap().replacen('{', r#"{"nuevo":[1,2],"#, 1).replace(r#""leftover_bytes":5"#, r#""leftover_bytes":18446744073709551615"#);
         p.fs.create_dir_all(&winpath::parent(&file(&p)).unwrap()).unwrap();
         p.fs.write_file(&file(&p), format!("[{ev}]").as_bytes()).unwrap();
@@ -380,7 +387,7 @@ mod tests {
 
     #[test]
     fn dos_hilos_no_se_pisan() {
-        let p = std::sync::Arc::new(Engine::demo().p);
+        let p = std::sync::Arc::new(demo().p);
         let hilos: Vec<_> = (0..8).map(|t| {
             let p = p.clone();
             std::thread::spawn(move || (0..15).for_each(|i| add(&p, event(&format!("h{t}-{i}"), 1, 1)).unwrap()))

@@ -116,7 +116,7 @@ pub enum BatchStatus {
     Removing,
     /// `freed`: lo que liberó el desinstalador. `bytes`: restos guardados. `personal`: cosas
     /// del usuario que se dejaron en su sitio.
-    Done { count: usize, bytes: u64, freed: u64, personal: usize },
+    Done { count: usize, bytes: u64, freed: u64, personal: usize, record: String },
     StillInstalled,
     NoUninstaller,
     /// Su desinstalador pide permisos de administrador: hay que hacerlo aparte.
@@ -133,13 +133,16 @@ impl BatchStatus {
 }
 
 pub enum BatchMsg {
+    /// Creando antes el punto de restauración.
+    RestorePoint,
+    RestorePointFailed(String),
     Item(usize, BatchStatus),
     Finished,
 }
 
 pub enum QOp {
-    Restored { name: String, result: Res<RestoreReport> },
-    Deleted { name: String, result: Res<u64> },
+    Restored { id: String, name: String, result: Res<RestoreReport> },
+    Deleted { id: String, name: String, result: Res<u64> },
     AllDeleted(Res<u64>),
 }
 
@@ -447,7 +450,7 @@ fn batch_one(engine: &Engine, prog: &Program, ctl: &BatchControl, permanent: boo
     set(BatchStatus::Removing);
     let personal = report.items.iter().filter(|i| i.personal.is_some()).count();
     match engine.execute(prog, &report, &ExecuteOptions { permanent, forced: false }) {
-        Ok(rec) => set(BatchStatus::Done { count: rec.items.len(), bytes: rec.bytes, freed: report.uninstaller_bytes, personal }),
+        Ok(rec) => set(BatchStatus::Done { count: rec.items.len(), bytes: rec.bytes, freed: report.uninstaller_bytes, personal, record: rec.id }),
         Err(e) => set(BatchStatus::Error(e.to_string())),
     }
 }
@@ -455,7 +458,10 @@ fn batch_one(engine: &Engine, prog: &Program, ctl: &BatchControl, permanent: boo
 pub fn batch_run(engine: Engine, tx: Tx, bid: u64, progs: Vec<Program>, restore_point: bool, permanent: bool, ctl: BatchControl) {
     thread::spawn(move || {
         if let Some(first) = progs.first().filter(|_| restore_point) {
-            let _ = catch(|| engine.create_restore_point(first));
+            tx.send(Msg::Batch(bid, BatchMsg::RestorePoint));
+            if let Err(e) = attempt(|| engine.create_restore_point(first)) {
+                tx.send(Msg::Batch(bid, BatchMsg::RestorePointFailed(e)));
+            }
         }
         for (i, prog) in progs.iter().enumerate() {
             let set = |s: BatchStatus| tx.send(Msg::Batch(bid, BatchMsg::Item(i, s)));
@@ -480,7 +486,7 @@ pub fn batch_run(engine: Engine, tx: Tx, bid: u64, progs: Vec<Program>, restore_
 pub fn q_restore(engine: Engine, tx: Tx, id: String, name: String) {
     thread::spawn(move || {
         let result = attempt(|| engine.restore(&id));
-        tx.send(Msg::Quarantine(QOp::Restored { name, result }));
+        tx.send(Msg::Quarantine(QOp::Restored { id, name, result }));
         send_records(&engine, &tx);
     });
 }
@@ -488,7 +494,7 @@ pub fn q_restore(engine: Engine, tx: Tx, id: String, name: String) {
 pub fn q_delete(engine: Engine, tx: Tx, id: String, name: String) {
     thread::spawn(move || {
         let result = attempt(|| engine.delete_record(&id));
-        tx.send(Msg::Quarantine(QOp::Deleted { name, result }));
+        tx.send(Msg::Quarantine(QOp::Deleted { id, name, result }));
         send_records(&engine, &tx);
         send_disk(&engine, &tx);
     });

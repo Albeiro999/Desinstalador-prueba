@@ -1,17 +1,95 @@
-//! Varios programas seguidos, sin preguntar en cada uno.
+//! Varios programas seguidos, sin preguntar en cada uno. Cada planta sale de la tierra cuando su
+//! programa ya no está.
 
-use egui::Ui;
+use std::sync::Arc;
+
+use egui::epaint::Mesh;
+use egui::{Align, Align2, CentralPanel, Color32, Frame, Id, Key, Layout, Margin, Panel, Rect, RichText, Role, ScrollArea, Sense, Shape, Stroke, TextureHandle, Ui, Vec2, WidgetInfo, pos2, vec2};
 use raiz_core::model::Program;
 
-use crate::app::RaizApp;
-use crate::kit;
+use super::home::{self, Pose, SEED};
+use super::wizard::Mode;
+use crate::app::{RaizApp, plant_seed};
+use crate::garden::{Ground, Plot, Vigor, disc, sky};
+use crate::i18n::{self, Lang, fmt_size};
+use crate::rootmap::crumbs;
+use crate::theme::{self, Palette, Soil};
 use crate::worker::{self, BatchControl, BatchMsg, BatchStatus};
+use crate::{icons, kit};
+
+struct Item {
+    prog: Program,
+    /// El inventario olvida los iconos de lo que se va.
+    icon: Option<TextureHandle>,
+    vigor: Vigor,
+    bytes: u64,
+    status: BatchStatus,
+    /// Cuándo salió de la tierra (segundos de la interfaz).
+    pulled: Option<f64>,
+    drawn: Option<(Pose, Arc<Mesh>)>,
+}
+
+/// Lo que se guardó por si acaso, si se quiere liberar también.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kept {
+    Yes,
+    Emptying,
+    Emptied,
+}
 
 pub struct BatchState {
     id: u64,
-    items: Vec<(Program, BatchStatus)>,
+    items: Vec<Item>,
     ctl: BatchControl,
     pub finished: bool,
+    permanent: bool,
+    kept: Kept,
+    /// Creando antes el punto de restauración, o por qué no se pudo.
+    point: Option<Result<(), String>>,
+    plot: Plot,
+    /// Fila a la que ya se movió la lista.
+    seen: usize,
+}
+
+impl BatchState {
+    /// El que toca ahora o, si no hay ninguno en marcha, el último que se hizo.
+    fn current(&self) -> usize {
+        let running = self.items.iter().position(|i| i.status.running());
+        running.or_else(|| self.items.iter().rposition(|i| i.status != BatchStatus::Pending)).unwrap_or(0)
+    }
+
+    fn gone(&self) -> usize {
+        self.items.iter().filter(|i| matches!(i.status, BatchStatus::Done { .. })).count()
+    }
+
+    /// (liberado ya, guardado por si acaso, cosas del usuario que se quedan).
+    fn sums(&self) -> (u64, u64, usize) {
+        let (mut free, mut kept, mut mine) = (0u64, 0u64, 0);
+        for i in &self.items {
+            if let BatchStatus::Done { bytes, freed, personal, .. } = i.status {
+                free = free.saturating_add(freed);
+                kept = kept.saturating_add(bytes);
+                mine += personal;
+            }
+        }
+        if self.permanent || self.kept == Kept::Emptied { (free.saturating_add(kept), 0, mine) } else { (free, kept, mine) }
+    }
+
+    /// Se vació lo guardado (o no se pudo).
+    pub fn on_emptied(&mut self, ok: bool) {
+        if self.kept == Kept::Emptying {
+            self.kept = if ok { Kept::Emptied } else { Kept::Yes };
+        }
+    }
+}
+
+enum Act {
+    Skip,
+    Stop,
+    Empty,
+    Back,
+    /// Hacer este aparte, con el asistente.
+    Open(usize),
 }
 
 impl RaizApp {
@@ -24,16 +102,23 @@ impl RaizApp {
         }
         let id = self.next_id();
         let ctl = BatchControl::default();
-        self.batch = Some(BatchState { id, items: progs.iter().cloned().map(|p| (p, BatchStatus::Pending)).collect(), ctl: ctl.clone(), finished: false });
-        worker::batch_run(self.engine.clone(), self.tx.clone(), id, progs, self.settings.restore_point, self.settings.permanent_delete, ctl);
+        let item = |p: &Program| Item { icon: self.inv.icons.get(&p.id).cloned(), vigor: self.inv.vigor(p), bytes: self.inv.size(p).unwrap_or(0), prog: p.clone(), status: BatchStatus::Pending, pulled: None, drawn: None };
+        let permanent = self.settings.permanent_delete;
+        self.batch = Some(BatchState { id, items: progs.iter().map(item).collect(), ctl: ctl.clone(), finished: false, permanent, kept: Kept::Yes, point: None, plot: Plot::default(), seen: 0 });
+        worker::batch_run(self.engine.clone(), self.tx.clone(), id, progs, self.settings.restore_point, permanent, ctl);
     }
 
     pub fn on_batch_msg(&mut self, bid: u64, msg: BatchMsg) {
+        let now = self.tx.now();
         let Some(b) = self.batch.as_mut().filter(|b| b.id == bid) else { return };
         match msg {
+            BatchMsg::RestorePoint => b.point = Some(Ok(())),
+            BatchMsg::RestorePointFailed(e) => b.point = Some(Err(e)),
             BatchMsg::Item(i, s) => {
-                if let Some(slot) = b.items.get_mut(i) {
-                    slot.1 = s;
+                b.point = b.point.take().filter(Result::is_err);
+                if let Some(it) = b.items.get_mut(i) {
+                    it.pulled = matches!(s, BatchStatus::Done { .. }).then_some(now);
+                    it.status = s;
                 }
             }
             BatchMsg::Finished => b.finished = true,
@@ -41,6 +126,348 @@ impl RaizApp {
     }
 
     pub fn ui_batch(&mut self, ui: &mut Ui) {
-        kit::title(ui, "Varios", 27.0);
+        let Some(mut b) = self.batch.take() else { return };
+        let p = Palette::of(ui);
+        let strip = (ui.available_height() * 0.36).clamp(214.0, 340.0);
+        let mut act = None;
+        Panel::top("plantas").exact_size(strip).resizable(false).show_separator_line(false).frame(Frame::NONE).show(ui, |ui| self.batch_garden(ui, &mut b));
+        Panel::bottom("acciones-varios").exact_size(74.0).resizable(false).show_separator_line(false).frame(Frame::new().fill(p.panel).inner_margin(Margin::symmetric(34, 0))).show(ui, |ui| self.batch_bar(ui, &b, &mut act));
+        CentralPanel::default().frame(Frame::new().fill(p.bg).inner_margin(Margin { left: 34, right: 20, top: 20, bottom: 0 })).show(ui, |ui| self.batch_list(ui, &mut b, &mut act));
+        if b.finished && self.confirm.is_none() && ui.input(|i| i.key_pressed(Key::Escape)) {
+            act = Some(Act::Back);
+        }
+        match act {
+            Some(Act::Skip) => b.ctl.skip(),
+            Some(Act::Stop) => b.ctl.stop(),
+            Some(Act::Empty) => {
+                b.kept = Kept::Emptying;
+                let ids = b.items.iter().filter_map(|i| if let BatchStatus::Done { record, .. } = &i.status { Some(record.clone()) } else { None }).filter(|r| self.records.iter().any(|x| x.id == *r)).collect();
+                worker::q_delete_all(self.engine.clone(), self.tx.clone(), ids);
+            }
+            Some(Act::Back) => return self.reload_inventory(),
+            Some(Act::Open(i)) => {
+                let it = b.items.swap_remove(i);
+                return self.start_wizard(it.prog, if it.status == BatchStatus::NoUninstaller { Mode::Forced } else { Mode::Normal });
+            }
+            None => {}
+        }
+        self.batch = Some(b);
+    }
+
+    fn batch_bar(&self, ui: &mut Ui, b: &BatchState, act: &mut Option<Act>) {
+        let lang = self.lang;
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            if b.finished {
+                if kit::btn(lang.pick("Volver a la lista", "Back to the list")).icon(icons::CHECK).primary().show(ui).clicked() {
+                    *act = Some(Act::Back);
+                }
+                let kept = b.sums().1;
+                if kept > 0 {
+                    let text = if b.kept == Kept::Emptying { lang.pick("Vaciando…", "Emptying…").to_string() } else { lang.fill("Liberar también esos {}", "Free those {} too", &[&fmt_size(lang, kept)]) };
+                    if kit::btn(&text).enabled(b.kept == Kept::Yes).show(ui).on_hover_text(lang.pick("Borra para siempre lo guardado de estos programas. Ya no se podrá devolver.", "Permanently deletes what is kept from these programs. It cannot be put back.")).clicked() {
+                        *act = Some(Act::Empty);
+                    }
+                }
+                return;
+            }
+            let stopping = b.ctl.stopping();
+            let waiting = b.items.iter().any(|i| matches!(i.status, BatchStatus::Uninstalling | BatchStatus::Launcher(_)));
+            if kit::btn(lang.pick("Saltar este", "Skip this one")).icon(icons::SKIP_FORWARD).enabled(waiting && !stopping).show(ui).on_hover_text(lang.pick("Deja este como esté y pasa al siguiente. Si su desinstalador sigue abierto, puedes terminarlo a mano.", "Leaves this one as it is and goes on to the next. If its uninstaller is still open, you can finish it by hand.")).clicked() {
+                *act = Some(Act::Skip);
+            }
+            if kit::btn(if stopping { lang.pick("Parando…", "Stopping…") } else { lang.pick("Parar", "Stop") }).icon(icons::STOP).ghost().enabled(!stopping).show(ui).on_hover_text(lang.pick("Termina lo que está haciendo y no sigue con los demás.", "Finishes what it is doing and does not go on with the rest.")).clicked() {
+                *act = Some(Act::Stop);
+            }
+        });
+    }
+
+    fn batch_list(&self, ui: &mut Ui, b: &mut BatchState, act: &mut Option<Act>) {
+        let (p, lang) = (Palette::of(ui), self.lang);
+        let (n, gone, at) = (b.items.len(), b.gone(), b.current());
+        let (freed, kept, mine) = b.sums();
+        let (title, sub) = if !b.finished {
+            (
+                lang.fill("Desinstalando {} de {}", "Uninstalling {} of {}", &[&(at + 1), &n]),
+                match &b.point {
+                    Some(Ok(())) => lang.pick("Antes, un punto de restauración de Windows. Tarda un minuto…", "First, a Windows restore point. It takes a minute…"),
+                    _ => lang.pick("Van uno detrás de otro. Puedes seguir usando el equipo.", "They go one after another. You can keep using the computer."),
+                }
+                .to_string(),
+            )
+        } else {
+            let title = match gone {
+                0 => lang.pick("No se ha quitado ninguno", "None was removed").to_string(),
+                g if g == n => lang.count(g, ("programa ya no está", "programas ya no están"), ("program is gone", "programs are gone")),
+                g => lang.fill("{} de {} programas ya no están", "{} of {} programs are gone", &[&g, &n]),
+            };
+            let sub = if mine > 0 {
+                lang.fill("Se queda lo que es tuyo: {}.", "What is yours stays: {}.", &[&lang.count(mine, ("cosa", "cosas"), ("thing", "things"))])
+            } else if gone < n {
+                lang.pick("Los que faltan puedes hacerlos aparte.", "You can do the remaining ones separately.").to_string()
+            } else {
+                lang.pick("Limpio de raíz.", "Clean down to the root.").to_string()
+            };
+            (title, sub)
+        };
+        kit::title(ui, &title, 27.0);
+        kit::dim(ui, sub);
+        ui.add_space(12.0);
+        if let Some(Err(e)) = &b.point {
+            kit::notice(ui, icons::WARNING, p.warn, &lang.fill("No se pudo crear el punto de restauración: {}", "The restore point could not be created: {}", &[&i18n::reason(lang, e)]));
+            ui.add_space(8.0);
+        }
+        let mut area = ScrollArea::vertical().auto_shrink([false, false]);
+        if b.finished && b.seen != usize::MAX {
+            // Al acabar, lo primero es lo que se ha ganado.
+            b.seen = usize::MAX;
+            area = area.vertical_scroll_offset(0.0);
+        }
+        area.show(ui, |ui| {
+            ui.set_width(ui.available_width() - 14.0);
+            if b.finished && gone > 0 {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    kit::figure(ui, lang.pick("Liberado ya", "Freed now"), &fmt_size(lang, freed), lang.pick("en tu disco", "on your disk"), p.accent);
+                    if kept > 0 {
+                        let days = lang.count(self.settings.quarantine_days as usize, ("día", "días"), ("day", "days"));
+                        kit::figure(ui, lang.pick("Guardado por si acaso", "Kept just in case"), &fmt_size(lang, kept), &lang.fill("se libera solo en {}", "freed by itself in {}", &[&days]), p.dim);
+                    }
+                });
+                ui.add_space(12.0);
+            }
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let finished = b.finished;
+            for (i, it) in b.items.iter().enumerate() {
+                let rect = batch_row(ui, lang, it, i, finished, act);
+                if i == at && !finished && b.seen != at {
+                    b.seen = at;
+                    ui.scroll_to_rect(rect.expand(30.0), None);
+                }
+            }
+            ui.add_space(20.0);
+        });
+    }
+
+    /// La hilera de plantas: la que toca se mueve, las hechas dejan su hueco.
+    fn batch_garden(&self, ui: &mut Ui, b: &mut BatchState) {
+        let r = ui.max_rect();
+        let (p, s) = (Palette::of(ui), Soil::of(ui));
+        let f = kit::feather(ui);
+        let now = ui.input(|i| i.time);
+        let still = ui.style().animation_time == 0.0;
+        let painter = ui.painter().clone();
+        let n = b.items.len().max(1) as f32;
+        let surface = r.top() + r.height() * 0.45;
+        let wide = r.width() - 80.0;
+        let col = (wide / n).clamp(66.0, 150.0);
+        let spare = col * n - wide;
+        // Si no caben todas, la que toca queda en el centro.
+        let shift = if spare > 0.0 { (col * (b.current() as f32 + 0.5) - wide / 2.0).clamp(0.0, spare) } else { spare / 2.0 };
+        let shift = if still { shift } else { ui.ctx().animate_value_with_time(Id::unique("hilera"), shift, 0.7) };
+        let xs: Vec<f32> = (0..b.items.len()).map(|i| r.left() + 40.0 - shift + col * (i as f32 + 0.5)).collect();
+        let ground = Ground { rect: Rect::from_min_max(pos2(r.left(), surface), r.max), surface, bounds: vec![surface + (r.bottom() - surface) * 0.55], mounds: xs.clone(), seed: 23 };
+        let mut air = Mesh::default();
+        sky(&mut air, r, surface, p.bg.lerp_to_gamma(p.panel, 0.5), p.horizon());
+        painter.add(Shape::mesh(air));
+        let (soil, grass) = b.plot.meshes(&ground, p.dark, f);
+        painter.add(Shape::Mesh(soil));
+
+        let room = r.bottom() - surface - SEED - 12.0;
+        let most = b.items.iter().map(|i| home::depth(i.bytes)).fold(1.0, f32::max);
+        let mut seeds = Vec::new();
+        for (it, &x) in b.items.iter_mut().zip(&xs) {
+            if x < r.left() - col || x > r.right() + col {
+                continue;
+            }
+            let foot = pos2(x, ground.top(x) + 2.0);
+            let t = it.pulled.map(|at| if still { 99.0 } else { (now - at) as f32 });
+            let up = t.map_or(0.0, |t| ((t - 0.35) / 0.8).clamp(0.0, 1.0));
+            let away = vec2(0.0, -up * up * (r.height() + 90.0));
+            if let Some(t) = t.filter(|t| *t > 0.3) {
+                let mut hole = Mesh::default();
+                disc(&mut hole, foot + vec2(0.0, 6.0), vec2(19.0, 5.5) * ((t - 0.3) * 4.0).min(1.0), 0.0, s.layers[3].lerp_to_gamma(Color32::BLACK, 0.35), s.layers[2], f);
+                crumbs(&mut hole, foot, plant_seed(&it.prog), t - 0.35, &s, f);
+                painter.add(Shape::mesh(hole));
+                let k = ((t - 1.0) * 3.0).clamp(0.0, 1.0);
+                painter.text(foot + vec2(0.0, 30.0), Align2::CENTER_CENTER, icons::CHECK_CIRCLE, theme::icon_fill(21.0), s.grass.lerp_to_gamma(s.text, 0.25).gamma_multiply(k));
+            }
+            if t.is_some_and(|t| t < 1.8) {
+                ui.ctx().request_repaint();
+            }
+            if up >= 1.0 {
+                continue;
+            }
+            let running = it.status.running() && !still;
+            let sway = match t {
+                Some(t) if t < 0.5 => (t * 46.0).sin() * 0.32,
+                None if running => (now * 2.6).sin() as f32 * 0.13,
+                _ => 0.0,
+            };
+            if running {
+                let mut glow = Mesh::default();
+                let k = 0.32 + 0.12 * (now * 2.6).cos() as f32;
+                disc(&mut glow, foot + vec2(0.0, 18.0), Vec2::splat(44.0), 0.0, p.accent.gamma_multiply(k), Color32::TRANSPARENT, f);
+                painter.add(Shape::mesh(glow));
+            }
+            let deep = room * (0.35 + 0.65 * home::depth(it.bytes) / most);
+            let pose = Pose { foot: foot + away, depth: deep, spread: (col * 0.40).min(46.0), height: (surface - r.top() - 26.0).min(92.0), grow: 1.0, sway, lit: 0.0, vigor: it.vigor, dark: p.dark, feather: f };
+            if it.drawn.as_ref().is_none_or(|(d, _)| *d != pose) {
+                it.drawn = Some((pose, Arc::new(home::draw(plant_seed(&it.prog), &pose, &s, &p))));
+            }
+            if let Some((_, mesh)) = &it.drawn {
+                painter.add(Shape::Mesh(mesh.clone()));
+            }
+            seeds.push((foot + vec2(0.0, 18.0) + away, it));
+        }
+        painter.add(Shape::Mesh(grass));
+        for (c, it) in seeds {
+            kit::seed(&painter, Rect::from_center_size(c, Vec2::splat(32.0)), &it.prog.name, it.icon.as_ref(), p.dark);
+            if failed(&it.status) {
+                painter.circle_filled(c + vec2(15.0, -14.0), 9.5, s.layers[2]);
+                painter.text(c + vec2(15.0, -14.0), Align2::CENTER_CENTER, icons::WARNING_CIRCLE, theme::icon_fill(18.0), p.warn);
+            }
+        }
+        let resp = ui.interact(r, Id::unique("hilera-dibujo"), Sense::hover());
+        resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, self.lang.fill("Dibujo: {} de {} plantas fuera de la tierra", "Drawing: {} of {} plants out of the ground", &[&b.gone(), &b.items.len()])));
+    }
+}
+
+/// No salió: se puede intentar aparte.
+fn failed(s: &BatchStatus) -> bool {
+    matches!(s, BatchStatus::StillInstalled | BatchStatus::NoUninstaller | BatchStatus::NeedsAdmin | BatchStatus::Error(_))
+}
+
+fn status_text(lang: Lang, s: &BatchStatus) -> String {
+    match s {
+        BatchStatus::Pending => lang.pick("Espera su turno", "Waiting its turn").into(),
+        BatchStatus::Uninstalling => lang.pick("Desinstalando. Si abre una ventana, sigue sus pasos.", "Uninstalling. If it opens a window, follow its steps.").into(),
+        BatchStatus::Launcher(who) => lang.fill("Confirma en la ventana de {}", "Confirm in the {} window", &[who]),
+        BatchStatus::Scanning => lang.pick("Buscando lo que ha dejado…", "Looking for what it left…").into(),
+        BatchStatus::Removing => lang.pick("Quitando sus restos…", "Removing its leftovers…").into(),
+        BatchStatus::Done { count, personal, .. } => {
+            let mut t = match count {
+                0 => lang.pick("Ya no está. No dejó nada.", "Gone. It left nothing.").to_string(),
+                n => lang.fill("Ya no está. {}.", "Gone. {}.", &[&lang.count(*n, ("resto quitado", "restos quitados"), ("leftover removed", "leftovers removed"))]),
+            };
+            if *personal > 0 {
+                t += &lang.fill(" Se queda lo tuyo: {}.", " What is yours stays: {}.", &[&lang.count(*personal, ("cosa", "cosas"), ("thing", "things"))]);
+            }
+            t
+        }
+        BatchStatus::StillInstalled => lang.pick("Sigue instalado: su desinstalador no llegó al final.", "Still installed: its uninstaller did not finish.").into(),
+        BatchStatus::NoUninstaller => lang.pick("No tiene desinstalador. Raíz puede quitarlo sin él.", "It has no uninstaller. Raíz can remove it without one.").into(),
+        BatchStatus::NeedsAdmin => lang.pick("Su desinstalador pide permisos de administrador: hazlo aparte.", "Its uninstaller asks for administrator permissions: do it separately.").into(),
+        BatchStatus::Error(e) => i18n::reason(lang, e),
+        BatchStatus::Skipped => lang.pick("Saltado", "Skipped").into(),
+        BatchStatus::Cancelled => lang.pick("No se ha tocado", "Not touched").into(),
+    }
+}
+
+fn batch_row(ui: &mut Ui, lang: Lang, it: &Item, i: usize, finished: bool, act: &mut Option<Act>) -> Rect {
+    let p = Palette::of(ui);
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
+    let status = status_text(lang, &it.status);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{}: {status}", it.prog.name)));
+    if !ui.is_rect_visible(rect) {
+        return rect;
+    }
+    let painter = ui.painter().clone();
+    if i > 0 {
+        painter.hline(rect.x_range(), rect.top(), Stroke::new(1.0, p.border.gamma_multiply(0.6)));
+    }
+    let y = rect.center().y;
+    let running = it.status.running();
+    let quiet = matches!(it.status, BatchStatus::Pending | BatchStatus::Skipped | BatchStatus::Cancelled);
+    kit::seed(&painter, Rect::from_center_size(pos2(rect.left() + 18.0, y), Vec2::splat(32.0)), &it.prog.name, it.icon.as_ref(), p.dark);
+
+    // ---- A la derecha: cuánto se fue, o qué se puede hacer
+    let mut right = rect.right() - 4.0;
+    let mark = |icon: &str, c: Color32| painter.text(pos2(right - 10.0, y), Align2::CENTER_CENTER, icon, theme::icon_fill(20.0), c);
+    match &it.status {
+        s if s.running() => {
+            ui.put(Rect::from_center_size(pos2(right - 10.0, y), Vec2::splat(20.0)), egui::Spinner::new().size(18.0).color(p.accent));
+        }
+        BatchStatus::Done { bytes, freed, .. } => {
+            mark(icons::CHECK_CIRCLE, p.accent);
+            let total = freed.saturating_add(*bytes);
+            if total > 0 {
+                let t = painter.text(pos2(right - 30.0, y), Align2::RIGHT_CENTER, fmt_size(lang, total), theme::strong(14.5), p.text);
+                right = t.left();
+            }
+        }
+        s if failed(s) => {
+            mark(icons::WARNING_CIRCLE, p.warn);
+            if finished {
+                let slot = Rect::from_min_max(pos2(right - 190.0, rect.top()), pos2(right - 30.0, rect.bottom()));
+                let mut sub = ui.new_child(egui::UiBuilder::new().max_rect(slot).layout(Layout::right_to_left(Align::Center)));
+                let b = kit::btn(lang.pick("Hacerlo aparte", "Do it separately")).small().show(&mut sub);
+                if b.clicked() {
+                    *act = Some(Act::Open(i));
+                }
+                right = b.rect.left();
+            }
+        }
+        _ => {}
+    }
+    if right > rect.right() - 30.0 {
+        right = rect.right() - 30.0;
+    }
+    let x = rect.left() + 46.0;
+    let w = right - x - 14.0;
+    kit::text_fit(&painter, pos2(x, y - 9.5), Align2::LEFT_CENTER, &it.prog.name, theme::strong(14.5), if quiet { p.dim } else { p.text }, w);
+    let color = if matches!(it.status, BatchStatus::Launcher(_)) || failed(&it.status) { p.warn } else if running { p.text } else { p.dim };
+    kit::text_fit(&painter, pos2(x, y + 10.0), Align2::LEFT_CENTER, &status, theme::body(13.0), color, w);
+    if ui.rect_contains_pointer(Rect::from_min_max(pos2(x, rect.top()), pos2(right, rect.bottom()))) && matches!(it.status, BatchStatus::Error(_)) {
+        resp.on_hover_ui_at_pointer(|ui| {
+            ui.set_max_width(420.0);
+            ui.label(RichText::new(&status).font(theme::body(13.5)).color(p.text));
+        });
+    }
+    rect
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(list: Vec<BatchStatus>) -> BatchState {
+        let items = list.into_iter().map(|status| Item { prog: Program::default(), icon: None, vigor: Vigor::Stump, bytes: 0, status, pulled: None, drawn: None }).collect();
+        BatchState { id: 1, items, ctl: BatchControl::default(), finished: true, permanent: false, kept: Kept::Yes, point: None, plot: Plot::default(), seen: 0 }
+    }
+
+    #[test]
+    fn cuentas_del_final() {
+        let done = |freed, bytes, personal| BatchStatus::Done { count: 1, bytes, freed, personal, record: "r".into() };
+        let mut b = state(vec![done(100, 20, 1), BatchStatus::Skipped, done(u64::MAX, 5, 2)]);
+        assert_eq!(b.gone(), 2);
+        assert_eq!(b.sums(), (u64::MAX, 25, 3));
+        // Solo cuenta como liberado cuando de verdad se vació.
+        b.kept = Kept::Emptying;
+        b.on_emptied(false);
+        assert_eq!(b.sums().1, 25);
+        b.kept = Kept::Emptying;
+        b.on_emptied(true);
+        assert_eq!(b.sums().1, 0);
+    }
+
+    #[test]
+    fn el_que_toca() {
+        use BatchStatus::*;
+        assert_eq!(state(vec![Pending, Pending]).current(), 0);
+        assert_eq!(state(vec![Skipped, Scanning, Pending]).current(), 1);
+        assert_eq!(state(vec![Skipped, StillInstalled, Pending]).current(), 1);
+        assert_eq!(state(vec![]).current(), 0);
+    }
+
+    #[test]
+    fn todos_los_estados_tienen_texto() {
+        use BatchStatus::*;
+        for s in [Pending, Uninstalling, Launcher("Steam".into()), Scanning, Removing, StillInstalled, NoUninstaller, NeedsAdmin, Error("x".into()), Skipped, Cancelled, Done { count: 0, bytes: 0, freed: 0, personal: 1, record: String::new() }] {
+            for lang in [Lang::Es, Lang::En] {
+                assert!(!status_text(lang, &s).is_empty());
+            }
+            assert!(!(s.running() && failed(&s)));
+        }
     }
 }

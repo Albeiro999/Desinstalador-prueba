@@ -86,6 +86,7 @@ impl RootMap {
     }
 
     /// Ajusta el dibujo al hueco de tierra (ancho y alto bajo la semilla).
+    #[allow(clippy::manual_clamp)]
     pub fn fit(&mut self, size: Vec2) {
         // `max` y `min` dejan fuera también lo que no es un número.
         let size = vec2(size.x.max(120.0).min(900.0).round(), size.y.max(90.0).min(1400.0).round());
@@ -182,6 +183,7 @@ impl RootMap {
     }
 
     /// Dibuja las ramitas para las que `look` da un aspecto, y las raíces de sus grupos.
+    #[allow(clippy::too_many_arguments)]
     pub fn paint(&self, mesh: &mut Mesh, origin: Pos2, now: f64, look: &dyn Fn(&str) -> Option<TwigLook>, soil: &Soil, p: &Palette, feather: f32) {
         let looks: Vec<Option<TwigLook>> = self.twigs.iter().map(|t| look(&t.key)).collect();
         for (i, main) in self.mains.iter().enumerate() {

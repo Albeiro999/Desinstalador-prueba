@@ -2,19 +2,20 @@
 
 use std::collections::HashSet;
 
-use egui::{Context, Ui};
+use egui::{Align2, Color32, Context, Frame, Margin, Rect, RichText, Role, Sense, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2};
 use raiz_core::startup::{StartupEntry, StartupSource};
 
-use crate::app::{RaizApp, ToastKind};
-use crate::i18n;
-use crate::kit;
-use crate::worker;
+use crate::app::{Confirm, Page, RaizApp, ToastKind};
+use crate::i18n::{self, startup_source_label};
+use crate::theme::{self, Palette};
+use crate::{icons, kit, worker};
 
 #[derive(Default)]
 pub struct StartupState {
     entries: Option<Vec<StartupEntry>>,
     /// Los que se están cambiando ahora mismo.
     working: HashSet<String>,
+    show_services: bool,
 }
 
 impl StartupState {
@@ -25,8 +26,20 @@ impl StartupState {
 
     /// Cuántos programas se abren solos (los servicios no cuentan: no se ven).
     pub fn enabled(&self) -> Option<usize> {
-        self.entries.as_ref().map(|v| v.iter().filter(|e| e.enabled && !e.missing && !matches!(e.source, StartupSource::Service { .. })).count())
+        self.entries.as_ref().map(|v| v.iter().filter(|e| e.enabled && !e.missing && !is_service(e)).count())
     }
+}
+
+fn is_service(e: &StartupEntry) -> bool {
+    matches!(e.source, StartupSource::Service { .. })
+}
+
+enum Act {
+    Refresh,
+    Toggle(String),
+    Program(String),
+    Cleanup,
+    Services,
 }
 
 impl RaizApp {
@@ -50,6 +63,213 @@ impl RaizApp {
     }
 
     pub fn ui_startup(&mut self, ui: &mut Ui) {
-        kit::page(ui, 900.0, |ui| kit::title(ui, "Arranque", 27.0));
+        let mut act = None;
+        kit::page(ui, 900.0, |ui| self.startup_page(ui, &mut act));
+        match act {
+            Some(Act::Refresh) => self.refresh(),
+            Some(Act::Toggle(id)) => {
+                let Some(e) = self.startup.entries.iter().flatten().find(|e| e.id == id) else { return };
+                if e.enabled && e.keep {
+                    self.confirm = Some(Confirm::StartupKeep { id, name: e.name.clone() });
+                } else {
+                    let on = !e.enabled;
+                    self.set_startup(&id, on);
+                }
+            }
+            Some(Act::Program(id)) => self.focus_program(&id),
+            Some(Act::Cleanup) => self.page = Page::Cleanup,
+            Some(Act::Services) => self.startup.show_services = !self.startup.show_services,
+            None => {}
+        }
+    }
+
+    fn startup_page(&self, ui: &mut Ui, act: &mut Option<Act>) {
+        let (p, lang) = (Palette::of(ui), self.lang);
+        let sub = lang.pick("Lo que se abre solo al encender. Apagarlo no lo desinstala: se nota la próxima vez que enciendas y puedes volver atrás.", "What opens by itself at startup. Turning it off does not uninstall it: you will notice next time you start, and you can undo it.");
+        kit::page_head(ui, lang.pick("Arranque", "Startup"), sub, |ui| {
+            if kit::icon_btn(ui, icons::ARROWS_CLOCKWISE, lang.pick("Volver a mirar (F5)", "Look again (F5)"), self.startup.entries.is_some()).clicked() {
+                *act = Some(Act::Refresh);
+            }
+        });
+        ui.add_space(18.0);
+        let Some(all) = &self.startup.entries else {
+            return kit::waiting(ui, lang.pick("Mirando lo que se abre solo…", "Looking at what opens by itself…"));
+        };
+        let pick = |f: &dyn Fn(&StartupEntry) -> bool| -> Vec<&StartupEntry> { all.iter().filter(|e| f(e)).collect() };
+        let own = pick(&|e| !e.missing && !is_service(e) && !e.keep);
+        let keep = pick(&|e| !e.missing && !is_service(e) && e.keep);
+        let services = pick(&|e| !e.missing && is_service(e));
+        let missing = pick(&|e| e.missing);
+        if own.is_empty() && keep.is_empty() && services.is_empty() && missing.is_empty() {
+            return kit::empty(ui, "arranque", lang.pick("Nada se abre solo", "Nothing opens by itself"), lang.pick("Al encender el equipo no se abre ningún programa por su cuenta.", "No program opens on its own when you start the computer."));
+        }
+
+        if !own.is_empty() {
+            let on = own.iter().filter(|e| e.enabled).count();
+            let head = match on {
+                0 => lang.pick("Todos apagados", "All turned off").to_string(),
+                n => lang.count(n, ("se abre solo", "se abren solos"), ("opens by itself", "open by themselves")),
+            };
+            section(ui, &head, "");
+            self.startup_group(ui, &own, act);
+            ui.add_space(26.0);
+        }
+        if !keep.is_empty() {
+            section(ui, lang.pick("Mejor dejarlos encendidos", "Better left on"), lang.pick("Son de seguridad o de tu hardware: sonido, gráfica, antivirus.", "They belong to security or your hardware: sound, graphics, antivirus."));
+            self.startup_group(ui, &keep, act);
+            ui.add_space(26.0);
+        }
+        if !missing.is_empty() {
+            let names: Vec<&str> = missing.iter().map(|e| e.name.as_str()).collect();
+            let list = kit::truncate_chars(&names.join(", "), 160);
+            Frame::new().fill(p.soft(p.warn)).corner_radius(12).inner_margin(Margin::symmetric(14, 9)).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    ui.label(RichText::new(icons::GHOST).font(theme::icon_fill(19.0)).color(p.warn));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if kit::btn(lang.pick("Ver en Limpieza", "See in Clean-up")).small().show(ui).clicked() {
+                            *act = Some(Act::Cleanup);
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), |ui| {
+                            let text = lang.fill("Ya no abren nada, porque su programa no está: {}.", "They no longer open anything, because their program is gone: {}.", &[&list]);
+                            ui.add(egui::Label::new(RichText::new(text).font(theme::body(14.0)).color(p.text)).wrap());
+                        });
+                    });
+                });
+            });
+            ui.add_space(26.0);
+        }
+        if !services.is_empty() {
+            let open = self.startup.show_services;
+            let text = lang.count(services.len(), ("servicio trabaja por detrás", "servicios trabajan por detrás"), ("service works in the background", "services work in the background"));
+            if fold_head(ui, &text, open).clicked() {
+                *act = Some(Act::Services);
+            }
+            if open {
+                kit::dim(ui, lang.pick("No abren ninguna ventana y sus programas los necesitan. Aquí solo se enseñan: se van al desinstalar su programa.", "They open no window and their programs need them. They are only shown here: they go away when you uninstall their program."));
+                ui.add_space(8.0);
+                self.startup_group(ui, &services, act);
+            }
+        }
+    }
+
+    fn startup_group(&self, ui: &mut Ui, list: &[&StartupEntry], act: &mut Option<Act>) {
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (i, e) in list.iter().enumerate() {
+                self.startup_row(ui, e, i == 0, i + 1 == list.len(), act);
+            }
+        });
+    }
+
+    fn startup_row(&self, ui: &mut Ui, e: &StartupEntry, first: bool, last: bool, act: &mut Option<Act>) {
+        let (p, lang) = (Palette::of(ui), self.lang);
+        let prog = e.program.as_deref().and_then(|id| self.inv.get(id));
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
+        let state = if e.enabled { lang.pick("encendido", "on") } else { lang.pick("apagado", "off") };
+        resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{}, {state}", e.name)));
+        if !ui.is_rect_visible(rect) {
+            return;
+        }
+        let r = |b: bool| if b { 13 } else { 0 };
+        let painter = ui.painter().clone();
+        painter.rect_filled(rect, egui::CornerRadius { nw: r(first), ne: r(first), sw: r(last), se: r(last) }, p.card);
+        if !first {
+            painter.hline(rect.shrink2(vec2(16.0, 0.0)).x_range(), rect.top(), Stroke::new(1.0, p.border.gamma_multiply(0.6)));
+        }
+        let y = rect.center().y;
+        let fade = |c: Color32| if e.enabled { c } else { c.gamma_multiply(0.6) };
+        kit::seed(&painter, Rect::from_center_size(pos2(rect.left() + 32.0, y), Vec2::splat(32.0)), prog.map_or(e.name.as_str(), |q| q.name.as_str()), prog.and_then(|q| self.inv.icons.get(&q.id)), p.dark);
+
+        // ---- Interruptor y atajo a su programa
+        let mut right = rect.right() - 16.0;
+        if !is_service(e) {
+            let slot = Rect::from_center_size(pos2(right - 21.0, y), vec2(42.0, 24.0));
+            let mut sub = ui.new_child(egui::UiBuilder::new().max_rect(slot).id_salt(&e.id));
+            if self.startup.working.contains(&e.id) {
+                sub.put(Rect::from_center_size(slot.center(), Vec2::splat(18.0)), egui::Spinner::new().size(18.0).color(p.accent));
+            } else if kit::switch(&mut sub, e.enabled, true, &lang.fill("Abrir {} al encender", "Open {} at startup", &[&e.name])).clicked() {
+                *act = Some(Act::Toggle(e.id.clone()));
+            }
+            right = slot.left() - 8.0;
+        }
+        if let Some(q) = prog {
+            let slot = Rect::from_center_size(pos2(right - 17.0, y), Vec2::splat(34.0));
+            let mut sub = ui.new_child(egui::UiBuilder::new().max_rect(slot).id_salt((&e.id, 1)));
+            if kit::icon_btn(&mut sub, icons::ARROW_SQUARE_OUT, &lang.fill("Ver {} en Programas", "See {} in Programs", &[&q.name]), true).clicked() {
+                *act = Some(Act::Program(q.id.clone()));
+            }
+            right = slot.left();
+        }
+
+        // ---- Nombre, de quién es y desde dónde se abre
+        let x = rect.left() + 60.0;
+        let w = right - x - 14.0;
+        kit::text_fit(&painter, pos2(x, y - 9.5), Align2::LEFT_CENTER, &e.name, theme::strong(14.5), fade(p.text), w);
+        let mut facts: Vec<&str> = Vec::new();
+        if let Some(q) = prog.filter(|q| !q.name.eq_ignore_ascii_case(&e.name)) {
+            facts.push(&q.name);
+        }
+        facts.extend(e.publisher.as_deref());
+        if !is_service(e) {
+            facts.push(startup_source_label(lang, &e.source));
+        }
+        kit::text_fit(&painter, pos2(x, y + 10.0), Align2::LEFT_CENTER, &facts.join(" · "), theme::body(13.0), fade(p.dim), w);
+        let text = Rect::from_min_max(pos2(x, rect.top()), pos2(right, rect.bottom()));
+        if ui.rect_contains_pointer(text) && !e.command.is_empty() {
+            // Qué se ejecuta exactamente, para quien quiera saberlo.
+            ui.interact(text, ui.scope_id().with(("orden", &e.id)), Sense::hover()).on_hover_ui_at_pointer(|ui| {
+                ui.set_max_width(520.0);
+                ui.label(RichText::new(kit::truncate_chars(&e.command, 400)).font(theme::mono(12.0)).color(p.dim));
+            });
+        }
+    }
+}
+
+fn section(ui: &mut Ui, title: &str, hint: &str) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        kit::title(ui, title, 18.0);
+        if !hint.is_empty() {
+            kit::dim(ui, hint);
+        }
+    });
+    ui.add_space(4.0);
+}
+
+/// Título que se pliega.
+fn fold_head(ui: &mut Ui, text: &str, open: bool) -> egui::Response {
+    let p = Palette::of(ui);
+    let g = kit::galley(ui.painter(), text, theme::display(18.0), p.text);
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 30.0, 30.0), Sense::click());
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, open, text));
+    let w = g.size().x;
+    ui.painter().galley(pos2(rect.left(), rect.center().y - g.size().y / 2.0), g, p.text);
+    let c = if resp.hovered() { p.text } else { p.dim };
+    ui.painter().text(pos2(rect.left() + w + 17.0, rect.center().y), Align2::CENTER_CENTER, if open { icons::CARET_DOWN } else { icons::CARET_RIGHT }, theme::icon(16.0), c);
+    if resp.has_focus() {
+        ui.painter().rect_stroke(rect.expand(3.0), 8, Stroke::new(2.0, p.info), egui::StrokeKind::Outside);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use raiz_core::Engine;
+
+    #[test]
+    fn cuenta_solo_lo_que_se_abre() {
+        let e = Engine::demo();
+        let mut st = StartupState::default();
+        assert_eq!(st.enabled(), None);
+        let mut list = e.startup_entries(&e.programs());
+        assert!(list.iter().any(is_service) && list.iter().any(|e| e.missing) && list.iter().any(|e| e.keep));
+        st.set(list.clone());
+        let n = st.enabled().unwrap();
+        assert!(n > 0 && n < list.len());
+        list.iter_mut().for_each(|e| e.enabled = false);
+        st.set(list);
+        assert_eq!(st.enabled(), Some(0));
     }
 }

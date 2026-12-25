@@ -1448,7 +1448,8 @@ mod tests {
     fn fechas_rotas_no_hacen_saltar_a_nadie() {
         assert!(utc(UNIX_EPOCH - Duration::from_secs(11_644_473_600)).is_some());
         assert_eq!(utc(UNIX_EPOCH + Duration::from_secs(86_400)).unwrap().timestamp(), 86_400);
-        assert!(utc(UNIX_EPOCH + Duration::from_secs(u64::MAX / 2)).is_none());
+        // En Windows una fecha tan lejana ni siquiera se puede escribir.
+        assert!(UNIX_EPOCH.checked_add(Duration::from_secs(u64::MAX / 2)).is_none_or(|t| utc(t).is_none()));
         assert!(absolute("C:") && !absolute("") && !absolute(r"\\srv\x") && !absolute("Temp"));
     }
 

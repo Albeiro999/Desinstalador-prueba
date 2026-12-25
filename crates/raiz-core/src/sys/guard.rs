@@ -421,7 +421,9 @@ pub(super) fn missing(path: &str) -> bool {
 
 fn file_time(ft: i64) -> Option<SystemTime> {
     const UNIX: i64 = 116_444_736_000_000_000;
-    (ft > UNIX).then(|| SystemTime::UNIX_EPOCH + Duration::from_nanos((ft - UNIX) as u64 * 100))
+    // Segundos y fracción por separado: en nanosegundos no caben las fechas muy lejanas.
+    let t = u64::try_from(ft - UNIX).ok().filter(|t| *t > 0)?;
+    SystemTime::UNIX_EPOCH.checked_add(Duration::new(t / 10_000_000, (t % 10_000_000) as u32 * 100))
 }
 
 fn newest_of(creation: i64, write: i64, change: i64) -> Option<SystemTime> {

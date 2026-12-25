@@ -368,13 +368,22 @@ impl RaizApp {
 
     fn on_quarantine_op(&mut self, ctx: &Context, op: QOp) {
         let lang = self.lang;
+        match &op {
+            QOp::Restored { id, .. } | QOp::Deleted { id, .. } => self.history.working(id, false),
+            QOp::AllDeleted(r) => {
+                self.history.all_done();
+                if let Some(b) = &mut self.batch {
+                    b.on_emptied(r.is_ok());
+                }
+            }
+        }
         match op {
-            QOp::Restored { name, result: Ok(rep) } => {
+            QOp::Restored { name, result: Ok(rep), .. } => {
                 self.toast(ctx, ToastKind::Info, lang.fill("{} vuelve a estar como estaba.", "{} is back the way it was.", &[&name]));
                 self.restore_notes(ctx, &rep);
                 self.reload_inventory();
             }
-            QOp::Deleted { name, result: Ok(b) } => self.toast(ctx, ToastKind::Info, lang.fill("Vaciado lo de {}: {} libres.", "Emptied {}: {} freed.", &[&name, &fmt_size(lang, b)])),
+            QOp::Deleted { name, result: Ok(b), .. } => self.toast(ctx, ToastKind::Info, lang.fill("Vaciado lo de {}: {} libres.", "Emptied {}: {} freed.", &[&name, &fmt_size(lang, b)])),
             QOp::AllDeleted(Ok(b)) => self.toast(ctx, ToastKind::Info, lang.fill("Todo vacío: {} libres.", "All emptied: {} freed.", &[&fmt_size(lang, b)])),
             QOp::Restored { result: Err(e), .. } | QOp::Deleted { result: Err(e), .. } | QOp::AllDeleted(Err(e)) => self.toast(ctx, ToastKind::Error, i18n::reason(lang, &e)),
         }
@@ -724,10 +733,14 @@ impl RaizApp {
             _ if !yes => {}
             Confirm::BatchStart => self.start_batch(),
             Confirm::EmptyAll => {
-                let ids = self.records.iter().filter(|r| !r.restored && !r.permanent).map(|r| r.id.clone()).collect();
+                let ids: Vec<String> = self.records.iter().filter(|r| !r.restored && !r.permanent).map(|r| r.id.clone()).collect();
+                ids.iter().for_each(|id| self.history.working(id, true));
                 worker::q_delete_all(engine, tx, ids);
             }
-            Confirm::EmptyOne { id, name } => worker::q_delete(engine, tx, id, name),
+            Confirm::EmptyOne { id, name } => {
+                self.history.working(&id, true);
+                worker::q_delete(engine, tx, id, name);
+            }
             Confirm::CleanJunk => self.clean_junk(),
             Confirm::PermanentOn => self.settings.permanent_delete = true,
             Confirm::StartupKeep { id, .. } => self.set_startup(&id, false),
@@ -772,7 +785,16 @@ impl RaizApp {
         match (view.as_str(), pick) {
             ("cleanup" | "orphans", _) => self.page = Page::Cleanup,
             ("startup", _) => self.page = Page::Startup,
-            ("history", _) => self.page = Page::History,
+            ("history", _) => {
+                // Con algo guardado, para que se vea cómo se devuelve.
+                for name in ["Zoom", "Free PDF", "Node"] {
+                    let Some(q) = self.inv.programs.iter().find(|q| q.name.contains(name)) else { continue };
+                    let report = self.engine.scan(q, &self.engine.prepare(q), ScanMode::Forced, &|_| {});
+                    let _ = self.engine.execute(q, &report, &raiz_core::engine::ExecuteOptions { permanent: false, forced: true });
+                }
+                self.page = Page::History;
+                self.refresh();
+            }
             ("settings", _) => self.page = Page::Settings,
             ("programs", _) => self.page = Page::Programs,
             ("details", Some(p)) => self.focus_program(&p.id),

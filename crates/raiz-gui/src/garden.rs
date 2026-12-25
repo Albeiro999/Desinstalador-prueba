@@ -213,6 +213,7 @@ impl Strand {
     }
 
     /// Añade a la malla la parte que ya ha crecido.
+    #[allow(clippy::too_many_arguments)]
     pub fn paint(&self, mesh: &mut Mesh, origin: Pos2, grow: f32, base: Color32, tip: Color32, scale: f32, feather: f32) {
         let g = ease_out((grow - self.t0) / (self.t1 - self.t0).max(1e-3));
         let total = self.len();
@@ -336,6 +337,7 @@ impl Roots {
         Self { strands }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn paint(&self, mesh: &mut Mesh, origin: Pos2, grow: f32, base: Color32, tip: Color32, scale: f32, feather: f32) {
         for s in &self.strands {
             let fade = [1.0, 0.94, 0.80, 0.42][s.level.min(3) as usize];

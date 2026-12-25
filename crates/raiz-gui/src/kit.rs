@@ -54,8 +54,6 @@ pub enum Look {
     Secondary,
     Ghost,
     Danger,
-    /// Sobre la tierra del jardín, igual en los dos temas.
-    Soil,
 }
 
 #[must_use]
@@ -112,10 +110,6 @@ impl Btn<'_> {
             Look::Secondary => (p.card_hover, p.press(), p.text, p.border),
             Look::Ghost => (Color32::TRANSPARENT, p.card_hover, p.dim, Color32::TRANSPARENT),
             Look::Danger => (p.danger, p.danger.lerp_to_gamma(p.text, 0.12), p.on_danger, Color32::TRANSPARENT),
-            Look::Soil => {
-                let s = Soil::get(p.dark);
-                (s.text.gamma_multiply(0.13), s.text.gamma_multiply(0.24), s.text, s.text.gamma_multiply(0.22))
-            }
         }
     }
 
@@ -295,16 +289,6 @@ pub fn paint_tick(painter: &Painter, c: Pos2, tick: Tick, hovered: bool, p: &Pal
     }
 }
 
-/// Casilla suelta, sin texto.
-pub fn tick(ui: &mut Ui, state: Tick, label: &str) -> Response {
-    let p = Palette::of(ui);
-    let (rect, resp) = ui.allocate_exact_size(vec2(26.0, 28.0), Sense::click());
-    resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, state == Tick::On, label));
-    paint_tick(ui.painter(), rect.center(), state, resp.hovered(), &p);
-    focus_ring(ui, &p, rect.shrink(1.0), 7, &resp);
-    resp.on_hover_cursor(CursorIcon::PointingHand)
-}
-
 /// Casilla con título y, debajo, una explicación. Devuelve si cambió.
 pub fn check_row(ui: &mut Ui, value: &mut bool, title: &str, hint: &str) -> bool {
     let p = Palette::of(ui);
@@ -334,11 +318,6 @@ pub fn title(ui: &mut Ui, text: &str, size: f32) {
     let p = Palette::of(ui);
     let r = ui.add(egui::Label::new(RichText::new(text).font(theme::display(size)).color(p.text)).wrap());
     r.widget_info(|| WidgetInfo::labeled(Role::Heading, true, text));
-}
-
-pub fn heading(ui: &mut Ui, text: &str) {
-    let p = Palette::of(ui);
-    ui.label(RichText::new(text).font(theme::strong(15.5)).color(p.text));
 }
 
 pub fn dim(ui: &mut Ui, text: impl Into<String>) -> Response {
@@ -377,16 +356,6 @@ pub fn tag_width(painter: &Painter, text: &str) -> f32 {
     galley(painter, text, theme::strong(11.5), Color32::WHITE).size().x + 14.0
 }
 
-pub fn tag(ui: &mut Ui, text: &str, color: Color32) -> Response {
-    let p = Palette::of(ui);
-    let g = galley(ui.painter(), text, theme::strong(12.0), color);
-    let (rect, resp) = ui.allocate_exact_size(g.size() + vec2(16.0, 7.0), Sense::hover());
-    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
-    ui.painter().rect_filled(rect, 8, p.soft(color));
-    ui.painter().galley(rect.center() - g.size() / 2.0, g, color);
-    resp
-}
-
 /// Aviso con icono, de lado a lado.
 pub fn notice(ui: &mut Ui, icon: &str, color: Color32, text: &str) {
     let p = Palette::of(ui);
@@ -416,8 +385,9 @@ pub fn empty(ui: &mut Ui, seed: &str, title_text: &str, text: &str) {
         ui.painter().add(Shape::mesh(m));
         ui.add_space(8.0);
         ui.label(RichText::new(title_text).font(theme::display(20.0)).color(p.text));
-        ui.set_max_width(440.0);
-        ui.add(egui::Label::new(RichText::new(text).font(theme::body(14.5)).color(p.dim)).wrap());
+        ui.allocate_ui_with_layout(vec2(460.0, 0.0), Layout::top_down(Align::Center), |ui| {
+            ui.add(egui::Label::new(RichText::new(text).font(theme::body(14.5)).color(p.dim)).wrap());
+        });
     });
 }
 
@@ -439,6 +409,20 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerRespon
     Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(14).inner_margin(Margin::same(18)).show(ui, add)
 }
 
+/// Cifra grande con su nombre y una aclaración.
+pub fn figure(ui: &mut Ui, name: &str, value: &str, note: &str, color: Color32) {
+    let p = Palette::of(ui);
+    Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(14).inner_margin(Margin::symmetric(18, 14)).show(ui, |ui| {
+        ui.vertical(|ui| {
+            ui.set_width(192.0);
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.label(RichText::new(name).font(theme::strong(13.5)).color(p.dim));
+            ui.label(RichText::new(value).font(theme::display(29.0)).color(color));
+            ui.add(egui::Label::new(RichText::new(note).font(theme::body(13.0)).color(p.dim)).wrap());
+        });
+    });
+}
+
 /// Página que se desplaza, con sus márgenes y una columna de ancho cómodo.
 pub fn page<R>(ui: &mut Ui, max_w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     egui::ScrollArea::vertical()
@@ -447,22 +431,12 @@ pub fn page<R>(ui: &mut Ui, max_w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
             Frame::new()
                 .inner_margin(Margin { left: 28, right: 28, top: 22, bottom: 32 })
                 .show(ui, |ui| {
-                    ui.set_max_width(max_w);
-                    ui.set_min_width(ui.available_width());
+                    ui.set_width(ui.available_width().min(max_w));
                     add(ui)
                 })
                 .inner
         })
         .inner
-}
-
-/// Columna centrada con ancho máximo.
-pub fn centered<R>(ui: &mut Ui, max_w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let avail = ui.available_rect_before_wrap();
-    let fin = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
-    let w = fin(avail.width().min(max_w));
-    let rect = Rect::from_min_size(pos2(avail.left() + (fin(avail.width()) - w) / 2.0, avail.top()), vec2(w, fin(avail.height())));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)), add).inner
 }
 
 pub fn shadow(p: &Palette) -> egui::Shadow {
