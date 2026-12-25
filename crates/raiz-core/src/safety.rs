@@ -328,7 +328,7 @@ pub fn validate_anchor(p: &Platform, dir: &str, prog: &Program, other_dirs: &[(S
     }
     // En otras unidades, una carpeta de primer nivel (D:\Juegos) solo vale si se llama como el programa.
     if winpath::depth(&n) < 2 {
-        let keys = crate::names::NameKeys::new(&prog.name, prog.publisher.as_deref());
+        let keys = crate::names::NameKeys::new(prog.search_name(), prog.publisher.as_deref());
         if keys.product_match(&winpath::file_name(dir)) < crate::names::NameMatch::ExactShort {
             return Err("demasiado general".into());
         }

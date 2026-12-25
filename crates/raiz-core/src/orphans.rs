@@ -472,7 +472,7 @@ struct Installed {
 impl Installed {
     fn new(p: &Platform, all: &[&Program]) -> Self {
         let dirs = all.iter().flat_map(|o| scan::raw_anchor_dirs(p, o).into_iter().chain(o.install_location.clone())).map(|d| winpath::norm(&d)).filter(|d| winpath::depth(d) > 0);
-        Self { dirs: dirs.collect(), names: all.iter().map(|o| (NameKeys::new(&o.name, o.publisher.as_deref()), o.name.clone())).collect() }
+        Self { dirs: dirs.collect(), names: all.iter().map(|o| (NameKeys::new(o.search_name(), o.publisher.as_deref()), o.name.clone())).collect() }
     }
 
     /// ¿Se parece, aunque sea en parte, a algo instalado?

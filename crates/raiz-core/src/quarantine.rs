@@ -528,7 +528,7 @@ impl<'a> Guard<'a> {
             .flat_map(|o| scan::declared_dirs(p, o).into_iter().map(|d| (winpath::norm(&d), o.name.clone())))
             .collect();
         let other_keys =
-            others.iter().map(|o| (crate::names::NameKeys::new(&o.name, o.publisher.as_deref()), o.name.clone())).collect();
+            others.iter().map(|o| (crate::names::NameKeys::new(o.search_name(), o.publisher.as_deref()), o.name.clone())).collect();
         Self { p, other_dirs, other_keys, others }
     }
 
