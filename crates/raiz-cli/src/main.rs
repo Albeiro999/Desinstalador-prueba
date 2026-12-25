@@ -3,98 +3,241 @@
 mod fmt;
 mod resolve;
 
+use std::cell::{Cell, RefCell};
 use std::io::{BufRead, Write};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Result, bail};
-use chrono::Utc;
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use raiz_core::cleanup::JunkGroup;
 use raiz_core::engine::{Engine, ExecuteOptions};
+use raiz_core::history::Fate;
 use raiz_core::model::*;
 use raiz_core::quarantine::{ItemStatus, Record};
+use raiz_core::startup::{StartupEntry, StartupSource};
+use raiz_core::text::{self, Lang};
+use serde_json::json;
 
-use fmt::{human_size, pad, relative_time, truncate};
+use fmt::{pad, truncate};
 use resolve::{Resolution, resolve};
 
 #[derive(Parser)]
-#[command(name = "raiz-cli", version, about = "Raíz: desinstala programas y quita todos sus restos")]
+#[command(name = "raiz-cli", version, about = "Raíz: desinstala programas y quita todos sus restos · Raíz: uninstall programs and remove all their leftovers")]
 struct Cli {
-    /// Usa datos de demostración (Windows simulado; no toca el equipo)
+    /// Usa datos de demostración (Windows simulado; no toca el equipo) · Use demo data (simulated Windows; touches nothing)
     #[arg(long, global = true)]
     demo: bool,
+    /// Idioma de los mensajes (por defecto, el de Windows) · Language of the messages (default: Windows')
+    #[arg(long, global = true, value_enum)]
+    lang: Option<LangArg>,
     #[command(subcommand)]
     cmd: Cmd,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum LangArg {
+    Es,
+    En,
+}
+
 #[derive(Subcommand)]
 enum Cmd {
-    /// Lista los programas instalados
+    /// Lista los programas instalados · List installed programs
     List {
-        /// Salida en JSON
+        /// Salida en JSON · JSON output
         #[arg(long)]
         json: bool,
-        /// Incluye runtimes y aplicaciones de Microsoft Store
+        /// Incluye los que usan otros programas y las apps de la Store · Include programs used by others and Store apps
         #[arg(long)]
         all: bool,
     },
-    /// Muestra los restos de un programa sin desinstalar nada
+    /// Muestra los restos de un programa sin desinstalar nada · Show a program's leftovers without uninstalling
     Scan {
-        /// Id o parte del nombre
+        /// Id o parte del nombre · Id or part of the name
         programa: String,
+        /// Salida en JSON · JSON output
         #[arg(long)]
         json: bool,
     },
-    /// Desinstala un programa y quita sus restos
-    Uninstall {
-        /// Id o parte del nombre
-        programa: String,
-        /// Pide al desinstalador que no haga preguntas
-        #[arg(long)]
-        silent: bool,
-        /// No pregunta (y cierra los procesos que bloqueen)
-        #[arg(long, short = 'y')]
-        yes: bool,
-        /// Solo muestra lo que se haría
-        #[arg(long)]
-        dry_run: bool,
-        /// Borra definitivamente, sin cuarentena
-        #[arg(long)]
-        permanent: bool,
-        /// Marca también los restos de confianza media
-        #[arg(long)]
-        medium: bool,
-    },
-    /// Gestiona la cuarentena
+    /// Desinstala un programa y quita sus restos · Uninstall a program and remove its leftovers
+    Uninstall(UninstallArgs),
+    /// Lo guardado por si acaso · What is kept just in case
     #[command(subcommand)]
     Quarantine(Q),
+    /// Sobras de programas que ya no están · Leftovers from programs that are gone
+    Orphans {
+        /// Quita las sobras marcadas (sin esto solo las lista) · Remove the marked ones (without it, only lists them)
+        #[arg(long)]
+        remove: bool,
+        /// No pregunta · Don't ask
+        #[arg(long, short = 'y')]
+        yes: bool,
+        /// Salida en JSON · JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Borra archivos temporales para siempre · Delete temporary files for good
+    Clean {
+        /// No pregunta · Don't ask
+        #[arg(long, short = 'y')]
+        yes: bool,
+        /// Salida en JSON · JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Lo que arranca con Windows; «on» y «off» lo activan o desactivan · What starts with Windows; "on" and "off" switch it
+    Startup {
+        /// Salida en JSON · JSON output
+        #[arg(long, global = true)]
+        json: bool,
+        #[command(subcommand)]
+        action: Option<Switch>,
+    },
+    /// Todo lo que Raíz quitó y lo que liberó · Everything Raíz removed and what it freed
+    History {
+        /// Salida en JSON · JSON output
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Args)]
+struct UninstallArgs {
+    /// Id o parte del nombre · Id or part of the name
+    programa: String,
+    /// Pide al desinstalador que no haga preguntas · Ask the uninstaller not to ask questions
+    #[arg(long)]
+    silent: bool,
+    /// No pregunta (y cierra lo que esté abierto y bloquee) · Don't ask (and close what is open and blocking)
+    #[arg(long, short = 'y')]
+    yes: bool,
+    /// Solo muestra lo que se haría · Only show what would be done
+    #[arg(long)]
+    dry_run: bool,
+    /// Borra del todo, sin guardar nada por si acaso · Delete for good, keep nothing just in case
+    #[arg(long)]
+    permanent: bool,
+    /// Marca también lo que «parece suyo» · Also mark what "looks like it"
+    #[arg(long)]
+    medium: bool,
+    /// Salida en JSON · JSON output
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Subcommand)]
 enum Q {
-    /// Lista las entradas
-    List,
-    /// Restaura una entrada
+    /// Lista lo guardado · List what is kept
+    List {
+        /// Salida en JSON · JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Devuelve todo a su sitio · Put everything back
     Restore { id: String },
-    /// Borra definitivamente una entrada
+    /// Borra del todo una entrada · Delete an entry for good
     Delete { id: String },
-    /// Borra lo que lleve más de N días
+    /// Borra del todo lo que lleve más de N días · Delete for good what is older than N days
     Purge {
         #[arg(long, default_value_t = 7)]
         days: u32,
     },
 }
 
+#[derive(Subcommand)]
+enum Switch {
+    /// Activa una entrada de arranque · Turn a startup entry on
+    On {
+        /// Id (o nombre exacto) · Id (or exact name)
+        id: String,
+    },
+    /// Desactiva una entrada de arranque sin borrarla · Turn a startup entry off without deleting it
+    Off {
+        /// Id (o nombre exacto) · Id (or exact name)
+        id: String,
+        /// No pregunta si es mejor dejarla · Don't ask if it is better left alone
+        #[arg(long, short = 'y')]
+        yes: bool,
+    },
+}
+
 /// El usuario abortó (código de salida 2).
 #[derive(Debug)]
-struct Abort;
+struct Abort(String);
 impl std::fmt::Display for Abort {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Cancelado.")
+        f.write_str(&self.0)
     }
 }
 impl std::error::Error for Abort {}
+
+/// Motor, idioma y por dónde se habla con quien usa la orden.
+struct Ctx {
+    engine: Engine,
+    lang: Lang,
+    out: RefCell<Box<dyn Write>>,
+    input: RefCell<Box<dyn BufRead>>,
+    /// Con `--json` solo sale el JSON: lo demás se calla.
+    quiet: Cell<bool>,
+    cancel: Arc<AtomicBool>,
+}
+
+macro_rules! say {
+    ($cx:expr, $($a:tt)*) => { $cx.say(&format!($($a)*)) };
+}
+
+impl Ctx {
+    fn new(engine: Engine, lang: Lang) -> Self {
+        Self::with_io(engine, lang, Box::new(std::io::stdout()), Box::new(std::io::stdin().lock()))
+    }
+
+    fn with_io(engine: Engine, lang: Lang, out: Box<dyn Write>, input: Box<dyn BufRead>) -> Self {
+        Self { engine, lang, out: RefCell::new(out), input: RefCell::new(input), quiet: Cell::new(false), cancel: Arc::default() }
+    }
+
+    fn say(&self, s: &str) {
+        if !self.quiet.get() {
+            self.raw(s);
+        }
+    }
+
+    fn raw(&self, s: &str) {
+        let _ = writeln!(self.out.borrow_mut(), "{s}");
+    }
+
+    fn json(&self, v: &serde_json::Value) -> Result<()> {
+        self.raw(&serde_json::to_string_pretty(v)?);
+        Ok(())
+    }
+
+    fn t<T>(&self, es: T, en: T) -> T {
+        self.lang.pick(es, en)
+    }
+
+    fn size(&self, bytes: u64) -> String {
+        text::fmt_size(self.lang, bytes)
+    }
+
+    fn cancelled(&self) -> anyhow::Error {
+        Abort(self.t("Cancelado.", "Cancelled.").into()).into()
+    }
+
+    fn confirm(&self, question: &str) -> Result<bool> {
+        eprint!("{question} [{}] ", self.t("s/N", "y/N"));
+        std::io::stderr().flush().ok();
+        let mut line = String::new();
+        self.input.borrow_mut().read_line(&mut line)?;
+        Ok(matches!(line.trim().to_lowercase().as_str(), "s" | "si" | "sí" | "y" | "yes"))
+    }
+
+    /// Ctrl+C no mata la orden: avisa a quien espera para que pare con orden.
+    fn watch_ctrlc(&self) {
+        let c = self.cancel.clone();
+        let _ = ctrlc::set_handler(move || c.store(true, Ordering::SeqCst));
+    }
+}
 
 /// ¿Se abrió con doble clic desde el Explorador? Entonces la consola es solo nuestra y se
 /// cerraría al terminar sin dejar leer nada.
@@ -112,89 +255,115 @@ fn opened_by_double_click() -> bool {
     false
 }
 
-fn wait_for_enter() {
-    print!("\nPulsa Enter para cerrar esta ventana…");
+fn wait_for_enter(lang: Lang) {
+    print!("\n{}", lang.pick("Pulsa Enter para cerrar esta ventana…", "Press Enter to close this window…"));
     let _ = std::io::stdout().flush();
     let mut line = String::new();
     let _ = std::io::stdin().read_line(&mut line);
 }
 
+/// Idioma de Windows, para cuando todavía no hay motor.
+fn system_lang() -> Lang {
+    Engine::native().map(|e| Lang::from_tag(&e.p.sys.user_language())).unwrap_or(Lang::En)
+}
+
 fn main() -> ExitCode {
     let double_click = opened_by_double_click();
     if double_click && std::env::args().len() <= 1 {
-        println!("Raíz, versión para la línea de comandos.\n");
-        println!("Para usar Raíz con ventanas, abre raiz.exe (no raiz-cli.exe).\n");
-        println!("Esta versión se usa escribiendo órdenes en una terminal, por ejemplo:");
-        println!("  raiz-cli list                 lista los programas instalados");
-        println!("  raiz-cli scan firefox         muestra los restos que encontraría");
-        println!("  raiz-cli uninstall firefox    desinstala y quita los restos");
-        println!("  raiz-cli --help               todas las opciones");
-        wait_for_enter();
+        let l = system_lang();
+        println!("{}\n", l.pick("Raíz, versión para la línea de comandos.", "Raíz, command line version."));
+        println!("{}\n", l.pick("Para usar Raíz con ventanas, abre raiz.exe (no raiz-cli.exe).", "To use Raíz with windows, open raiz.exe (not raiz-cli.exe)."));
+        println!("{}", l.pick("Esta versión se usa escribiendo órdenes en una terminal, por ejemplo:", "This version is used by typing commands in a terminal, for example:"));
+        println!("  raiz-cli list                 {}", l.pick("lista los programas instalados", "lists the installed programs"));
+        println!("  raiz-cli scan firefox         {}", l.pick("muestra los restos que encontraría", "shows the leftovers it would find"));
+        println!("  raiz-cli uninstall firefox    {}", l.pick("desinstala y quita los restos", "uninstalls and removes the leftovers"));
+        println!("  raiz-cli --help               {}", l.pick("todas las opciones", "all the options"));
+        wait_for_enter(l);
         return ExitCode::SUCCESS;
     }
     let cli = Cli::parse();
-    let code = match run(cli) {
+    let lang = cli.lang.map(|l| match l {
+        LangArg::Es => Lang::Es,
+        LangArg::En => Lang::En,
+    });
+    let (code, lang) = match make_engine(cli.demo, lang) {
+        Ok((engine, lang)) => {
+            let cx = Ctx::new(engine, lang);
+            (finish(&cx, run(&cx, cli.cmd)), lang)
+        }
+        Err(e) => {
+            eprintln!("Error: {e:#}");
+            (ExitCode::from(1), lang.unwrap_or(Lang::En))
+        }
+    };
+    if double_click {
+        wait_for_enter(lang);
+    }
+    code
+}
+
+fn finish(cx: &Ctx, r: Result<()>) -> ExitCode {
+    match r {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) if e.downcast_ref::<Abort>().is_some() => {
             eprintln!("{e}");
             ExitCode::from(2)
         }
         Err(e) => {
-            eprintln!("Error: {e:#}");
+            eprintln!("{}: {e:#}", cx.t("Error", "Error"));
             ExitCode::from(1)
         }
-    };
-    if double_click {
-        wait_for_enter();
     }
-    code
 }
 
-fn make_engine(demo: bool) -> Result<Engine> {
+/// El motor y el idioma: el pedido con `--lang` o, si no, el de Windows.
+fn make_engine(demo: bool, lang: Option<Lang>) -> Result<(Engine, Lang)> {
     if demo {
-        return Ok(Engine::demo());
+        let engine = Engine::demo();
+        let lang = lang.unwrap_or_else(|| Lang::from_tag(&engine.p.sys.user_language()));
+        return Ok((engine, lang));
     }
     let engine = match Engine::native() {
         Ok(e) => e,
-        Err(e) => bail!("{e:#}\nSugerencia: usa --demo para probar Raíz con datos simulados."),
+        Err(e) => {
+            let l = lang.unwrap_or_else(|| Lang::from_tag(&std::env::var("LANG").unwrap_or_default()));
+            bail!("{e:#}\n{}", l.pick("Sugerencia: usa --demo para probar Raíz con datos simulados.", "Tip: use --demo to try Raíz with simulated data."));
+        }
     };
+    let lang = lang.unwrap_or_else(|| Lang::from_tag(&engine.p.sys.user_language()));
     if !engine.p.sys.is_elevated() {
-        eprintln!("Aviso: no tienes permisos de administrador; algunos restos no se podrán encontrar ni quitar.");
+        eprintln!("{}", lang.pick(
+            "Aviso: no tienes permisos de administrador; algunos restos no se podrán encontrar ni quitar.",
+            "Warning: you are not an administrator; some leftovers can't be found or removed.",
+        ));
     }
-    Ok(engine)
+    Ok((engine, lang))
 }
 
-fn run(cli: Cli) -> Result<()> {
-    let engine = make_engine(cli.demo)?;
-    if cli.demo {
-        eprintln!("[modo demostración: nada se toca en tu equipo]");
+fn run(cx: &Ctx, cmd: Cmd) -> Result<()> {
+    if cx.engine.is_demo() {
+        eprintln!("{}", cx.t("[modo demostración: nada se toca en tu equipo]", "[demo mode: nothing on your computer is touched]"));
     }
-    match cli.cmd {
-        Cmd::List { json, all } => cmd_list(&engine, json, all),
-        Cmd::Scan { programa, json } => cmd_scan(&engine, &programa, json),
-        Cmd::Uninstall { programa, silent, yes, dry_run, permanent, medium } => {
-            cmd_uninstall(&engine, &programa, silent, yes, dry_run, permanent, medium)
-        }
-        Cmd::Quarantine(q) => cmd_quarantine(&engine, q),
+    match cmd {
+        Cmd::List { json, all } => cmd_list(cx, json, all),
+        Cmd::Scan { programa, json } => cmd_scan(cx, &programa, json),
+        Cmd::Uninstall(a) => cmd_uninstall(cx, &a),
+        Cmd::Quarantine(q) => cmd_quarantine(cx, q),
+        Cmd::Orphans { remove, yes, json } => cmd_orphans(cx, remove, yes, json),
+        Cmd::Clean { yes, json } => cmd_clean(cx, yes, json),
+        Cmd::Startup { json, action } => cmd_startup(cx, json, action),
+        Cmd::History { json } => cmd_history(cx, json),
     }
 }
 
 // ---------------------------------------------------------------- utilidades
 
-fn confirm(question: &str) -> Result<bool> {
-    eprint!("{question} [s/N] ");
-    std::io::stderr().flush().ok();
-    let mut line = String::new();
-    std::io::stdin().lock().read_line(&mut line)?;
-    Ok(matches!(line.trim().to_lowercase().as_str(), "s" | "si" | "sí" | "y" | "yes"))
-}
-
 /// Busca el programa. Si no hay coincidencias entre los clásicos, prueba con Microsoft Store.
-fn find_program(engine: &Engine, query: &str) -> Result<Program> {
-    let mut progs = engine.programs();
+fn find_program(cx: &Ctx, query: &str) -> Result<Program> {
+    let mut progs = cx.engine.programs();
     let mut res = resolve(&progs, query);
     if matches!(res, Resolution::None(_)) {
-        let store = engine.store_programs();
+        let store = cx.engine.store_programs();
         if !store.is_empty() {
             progs.extend(store);
             res = resolve(&progs, query);
@@ -203,9 +372,9 @@ fn find_program(engine: &Engine, query: &str) -> Result<Program> {
     match res {
         Resolution::One(i) => Ok(progs.swap_remove(i)),
         Resolution::None(s) => {
-            let mut msg = format!("No hay ningún programa que coincida con «{query}».");
+            let mut msg = cx.t(format!("No hay ningún programa que coincida con «{query}»."), format!("No program matches “{query}”."));
             if !s.is_empty() {
-                msg.push_str("\n¿Quisiste decir?");
+                msg.push_str(cx.t("\n¿Quisiste decir?", "\nDid you mean?"));
                 for i in s {
                     msg.push_str(&format!("\n  - {}", progs[i].name));
                 }
@@ -213,7 +382,7 @@ fn find_program(engine: &Engine, query: &str) -> Result<Program> {
             bail!(msg)
         }
         Resolution::Many(v) => {
-            let mut msg = format!("«{query}» coincide con varios programas; usa el id exacto:");
+            let mut msg = cx.t(format!("«{query}» coincide con varios programas; usa el id exacto:"), format!("“{query}” matches several programs; use the exact id:"));
             for i in v {
                 msg.push_str(&format!("\n  {}  ({})", progs[i].id, progs[i].name));
             }
@@ -222,364 +391,808 @@ fn find_program(engine: &Engine, query: &str) -> Result<Program> {
     }
 }
 
-fn kind_label(k: LeftoverKind) -> &'static str {
-    match k {
-        LeftoverKind::Folder => "Carpetas",
-        LeftoverKind::File => "Archivos",
-        LeftoverKind::Shortcut => "Accesos directos",
-        LeftoverKind::RegistryKey => "Claves del registro",
-        LeftoverKind::RegistryValue => "Valores del registro",
-        LeftoverKind::UninstallEntry => "Entradas de desinstalación",
-        LeftoverKind::InstallerData => "Datos del instalador",
-        LeftoverKind::Startup => "Arranque con Windows",
-        LeftoverKind::Service => "Servicios",
-        LeftoverKind::ScheduledTask => "Tareas programadas",
-        LeftoverKind::PathEntry => "Entradas del PATH",
-        LeftoverKind::FileAssociation => "Asociaciones de archivos",
-        LeftoverKind::ComObject => "Componentes COM",
-        LeftoverKind::ShellExtension => "Extensiones del explorador",
-        LeftoverKind::Trace => "Rastros de uso",
+/// Lo del usuario nunca se marca, ni con `--yes` ni con `--medium`.
+fn protect_personal(report: &mut ScanReport) {
+    for it in report.items.iter_mut().filter(|i| i.personal.is_some()) {
+        it.selected = false;
     }
 }
 
-fn conf_label(c: Confidence) -> &'static str {
-    match c {
-        Confidence::High => "alta",
-        Confidence::Medium => "media",
-        Confidence::Low => "baja",
-    }
-}
-
-fn evidence_text(e: &Evidence) -> String {
-    match e {
-        Evidence::UninstallEntry => "entrada en «Agregar o quitar programas»".into(),
-        Evidence::IsInstallDir => "carpeta de instalación".into(),
-        Evidence::InsideInstallDir { dir } => format!("dentro de {dir}"),
-        Evidence::ReferencesInstallDir { .. } => "apunta a la carpeta de instalación".into(),
-        Evidence::ShortcutTarget { target } => format!("acceso directo a {target}"),
-        Evidence::ServiceBinary { image } => format!("el servicio ejecuta {image}"),
-        Evidence::TaskCommand { command } => format!("la tarea ejecuta {command}"),
-        Evidence::ExactName { name } => format!("el nombre coincide: {name}"),
-        Evidence::VendorAndProduct { vendor, product } => format!("fabricante y producto: {vendor}\\{product}"),
-        Evidence::CreatedWithInstall { .. } => "creado a la vez que la instalación".into(),
-        Evidence::PartialName { name } => format!("nombre parecido: {name}"),
-        Evidence::EmptyAfterCleanup => "quedará vacío".into(),
-        Evidence::MsiProductCode { code } => format!("registro de Windows Installer {code}"),
-        Evidence::ProgIdOfProgram { progid } => format!("tipo de archivo {progid}"),
-        Evidence::ClsidOfProgram { clsid } => format!("componente COM {clsid}"),
-        Evidence::StoreFamily { family } => format!("aplicación de Store {family}"),
-        Evidence::UsageTrace { .. } => "rastro de uso de Windows".into(),
-        Evidence::MissingTarget { path } => format!("apunta a algo que ya no existe: {path}"),
-        Evidence::GhostProgram { name, exe } => format!("Windows recuerda «{name}» en {exe} y ya no está"),
-        Evidence::Untouched { days } => format!("sin cambios desde hace {days} días"),
-    }
-}
-
-fn exclude_text(r: &ExcludeReason) -> String {
-    match r {
-        ExcludeReason::Protected => "protegido del sistema".into(),
-        ExcludeReason::SharedWith { program } => format!("lo usa también {program}"),
-        ExcludeReason::SharedDll => "archivo compartido (SharedDLLs)".into(),
-    }
-}
-
-fn print_report(report: &ScanReport) {
+fn print_report(cx: &Ctx, report: &ScanReport) {
+    let l = cx.lang;
     if report.items.is_empty() {
-        println!("No se encontraron restos.");
+        say!(cx, "{}", cx.t("No se encontraron restos.", "No leftovers found."));
     }
     let mut kinds: Vec<LeftoverKind> = report.items.iter().map(|i| i.kind).collect();
     kinds.sort();
     kinds.dedup();
     for k in kinds {
         let items: Vec<&Leftover> = report.items.iter().filter(|i| i.kind == k).collect();
-        println!("\n{} ({})", kind_label(k), items.len());
+        say!(cx, "\n{} ({})", text::kind_label(l, k), items.len());
         for it in items {
             let mark = if it.selected { "[x]" } else { "[ ]" };
-            let size = if it.size > 0 { format!(", {}", human_size(it.size)) } else { String::new() };
-            let ud = if it.user_data { "  ** DATOS DE USUARIO **" } else { "" };
-            println!("  {mark} {} (confianza {}{size}){ud}", it.location(), conf_label(it.confidence));
+            let size = if it.size > 0 { format!(", {}", cx.size(it.size)) } else { String::new() };
+            let mine = match it.personal {
+                Some(p) => format!("  ** {}: {} **", cx.t("Es tuyo", "Yours"), text::personal_label(l, p)),
+                None if it.user_data => format!("  ({})", cx.t("ajustes del programa", "program settings")),
+                None => String::new(),
+            };
+            say!(cx, "  {mark} {} ({}{size}){mine}", text::location(l, &it.target), text::confidence_label(l, it.confidence));
+            if let Some(o) = &it.owner {
+                say!(cx, "        {}: {o}", cx.t("de", "from"));
+            }
             if let Some(e) = it.evidence.first() {
-                println!("        motivo: {}", evidence_text(e));
+                say!(cx, "        {}", text::evidence_text(l, e));
             }
         }
     }
     if !report.excluded.is_empty() {
-        println!("\nExcluidos, no se tocarán ({})", report.excluded.len());
+        say!(cx, "\n{} ({})", cx.t("No se tocarán", "Won't be touched"), report.excluded.len());
         for x in &report.excluded {
-            println!("  [-] {}  ({})", x.location, exclude_text(&x.reason));
+            say!(cx, "  [-] {}  ({})", x.location, text::exclude_reason(l, &x.reason));
         }
     }
-    println!(
-        "\nSeleccionados: {} de {} elementos, {}.",
-        report.selected_count(),
-        report.items.len(),
-        human_size(report.selected_bytes())
-    );
+    if report.items.iter().any(|i| i.personal.is_some()) {
+        say!(cx, "\n{}", cx.t("Lo que es tuyo no se marca nunca: se queda donde está.", "What is yours is never marked: it stays where it is."));
+    }
+    say!(cx, "\n{}", cx.t(
+        format!("Marcados: {} de {}, {}.", report.selected_count(), report.items.len(), cx.size(report.selected_bytes())),
+        format!("Marked: {} of {}, {}.", report.selected_count(), report.items.len(), cx.size(report.selected_bytes())),
+    ));
 }
 
-fn progress_fn(quiet: bool) -> impl Fn(ScanEvent) {
+fn progress_fn(lang: Lang, quiet: bool) -> impl Fn(ScanEvent) {
     move |ev| {
-        let ScanEvent::Stage(s) = ev else { return };
-        if quiet {
-            return;
+        if let (false, ScanEvent::Stage(s)) = (quiet, ev) {
+            eprintln!("  {}: {}…", lang.pick("buscando", "searching"), text::stage_label(lang, s));
         }
-        let t = match s {
-            ScanStage::Files => "archivos",
-            ScanStage::Shortcuts => "accesos directos",
-            ScanStage::Registry => "registro",
-            ScanStage::Classes => "tipos de archivo y componentes",
-            ScanStage::Services => "servicios",
-            ScanStage::Tasks => "tareas programadas",
-            ScanStage::Finishing => "últimos detalles",
-        };
-        eprintln!("  buscando: {t}…");
     }
 }
 
 // ---------------------------------------------------------------- list
 
-fn cmd_list(engine: &Engine, json: bool, all: bool) -> Result<()> {
-    let mut progs = engine.programs();
+fn cmd_list(cx: &Ctx, json: bool, all: bool) -> Result<()> {
+    let e = &cx.engine;
+    let mut progs = e.programs();
     if all {
-        progs.extend(engine.store_programs());
+        progs.extend(e.store_programs());
     }
-    let procs = engine.processes();
-    let usage = engine.usage_index();
+    let procs = e.processes();
+    let usage = e.usage_index();
     let mut visible: Vec<&Program> = progs.iter().filter(|p| all || !p.is_runtime).collect();
     visible.sort_by_key(|p| p.name.to_lowercase());
-    let rows: Vec<(&Program, ProgramStats)> =
-        visible.into_iter().map(|p| (p, engine.stats(p, &progs, &procs, &usage))).collect();
+    let rows: Vec<(&Program, ProgramStats)> = visible.into_iter().map(|p| (p, e.stats(p, &progs, &procs, &usage))).collect();
 
     if json {
-        let v: Vec<_> = rows.iter().map(|(p, s)| serde_json::json!({ "program": p, "stats": s })).collect();
-        println!("{}", serde_json::to_string_pretty(&v)?);
-        return Ok(());
+        let v: Vec<_> = rows.iter().map(|(p, s)| json!({ "program": p, "stats": s })).collect();
+        return cx.json(&json!(v));
     }
-    let now = Utc::now();
-    println!(
-        "{} {} {} {} {} Estado",
-        pad("Nombre", 34),
-        pad("Versión", 12),
-        pad("Editor", 24),
-        pad("Tamaño", 9),
-        pad("Último uso", 16)
-    );
+    say!(cx, "{} {} {} {} {} {}", pad(cx.t("Nombre", "Name"), 34), pad(cx.t("Versión", "Version"), 12), pad(cx.t("Editor", "Publisher"), 24), pad(cx.t("Tamaño", "Size"), 9), pad(cx.t("Último uso", "Last used"), 16), cx.t("Estado", "Status"));
     for (p, s) in &rows {
         let mut flags = Vec::new();
         if s.running_processes > 0 {
-            flags.push("en ejecución");
+            flags.push(cx.t("está abierto", "is open"));
         }
         if s.autostart {
-            flags.push("arranca con Windows");
+            flags.push(cx.t("arranca con Windows", "starts with Windows"));
         }
         if p.is_broken {
-            flags.push("roto");
+            flags.push(cx.t("no se desinstala bien", "can't uninstall properly"));
         }
-        let size = s.size_bytes.map(human_size).unwrap_or_else(|| "-".into());
-        println!(
+        if p.is_runtime {
+            flags.push(cx.t("lo usan otros programas", "used by other programs"));
+        }
+        let size = s.size_bytes.map(|b| cx.size(b)).unwrap_or_else(|| "-".into());
+        let used = s.last_used.map(|t| text::fmt_ago(cx.lang, t)).unwrap_or_else(|| cx.t("nunca", "never").into());
+        say!(
+            cx,
             "{} {} {} {} {} {}",
             pad(&truncate(&p.name, 34), 34),
             pad(&truncate(p.version.as_deref().unwrap_or("-"), 12), 12),
             pad(&truncate(p.publisher.as_deref().unwrap_or("-"), 24), 24),
             pad(&size, 9),
-            pad(&relative_time(s.last_used, now), 16),
+            pad(&used, 16),
             flags.join(", ")
         );
     }
-    println!("\n{} programas.", rows.len());
+    say!(cx, "\n{}.", cx.lang.count(rows.len(), ("programa", "programas"), ("program", "programs")));
     Ok(())
 }
 
 // ---------------------------------------------------------------- scan
 
-fn cmd_scan(engine: &Engine, query: &str, json: bool) -> Result<()> {
-    let prog = find_program(engine, query)?;
-    let anchors = engine.prepare(&prog);
-    let report = engine.scan(&prog, &anchors, ScanMode::Forced, &progress_fn(json));
+fn cmd_scan(cx: &Ctx, query: &str, json: bool) -> Result<()> {
+    cx.quiet.set(json);
+    let prog = find_program(cx, query)?;
+    let anchors = cx.engine.prepare(&prog);
+    let report = cx.engine.scan(&prog, &anchors, ScanMode::Forced, &progress_fn(cx.lang, json));
     if json {
-        println!("{}", serde_json::to_string_pretty(&report)?);
-    } else {
-        println!("Restos de {}:", prog.name);
-        print_report(&report);
+        return cx.json(&json!(report));
     }
+    say!(cx, "{}", cx.t(format!("Restos de {}:", prog.name), format!("Leftovers of {}:", prog.name)));
+    print_report(cx, &report);
     Ok(())
 }
 
 // ---------------------------------------------------------------- uninstall
 
-fn cmd_uninstall(
-    engine: &Engine,
-    query: &str,
-    silent: bool,
-    yes: bool,
-    dry_run: bool,
-    permanent: bool,
-    medium: bool,
-) -> Result<()> {
-    let prog = find_program(engine, query)?;
-    println!("Programa: {} {}", prog.name, prog.version.as_deref().unwrap_or(""));
-    let anchors = engine.prepare(&prog);
+fn cmd_uninstall(cx: &Ctx, a: &UninstallArgs) -> Result<()> {
+    cx.quiet.set(a.json);
+    let prog = find_program(cx, &a.programa)?;
+    say!(cx, "{} {} {}", cx.t("Programa:", "Program:"), prog.name, prog.version.as_deref().unwrap_or(""));
+    let anchors = cx.engine.prepare(&prog);
 
-    let blocking = engine.blocking_processes(&anchors);
+    let blocking = cx.engine.blocking_processes(&anchors);
     if !blocking.is_empty() {
-        println!("Procesos abiertos que bloquean la desinstalación:");
+        say!(cx, "{}", cx.t("Hay programas abiertos que bloquean la desinstalación:", "These programs are open and block the uninstall:"));
         for pr in &blocking {
-            println!("  - {} (pid {}, {})", pr.name, pr.pid, human_size(pr.memory));
+            say!(cx, "  - {}", pr.name);
         }
-        if !dry_run {
-            if !yes {
-                eprintln!("Ciérralos o ejecuta de nuevo con --yes para que Raíz los cierre.");
-                return Err(Abort.into());
+        if !a.dry_run {
+            if !a.yes {
+                eprintln!("{}", cx.t("Ciérralos o ejecuta de nuevo con --yes para que Raíz los cierre.", "Close them, or run again with --yes so Raíz closes them."));
+                return Err(cx.cancelled());
             }
             for pr in &blocking {
-                match engine.kill(pr.pid) {
-                    Ok(()) => println!("  cerrado: {}", pr.name),
-                    Err(e) => eprintln!("  no se pudo cerrar {}: {e:#}", pr.name),
+                match cx.engine.kill(pr.pid) {
+                    Ok(()) => say!(cx, "  {}: {}", cx.t("cerrado", "closed"), pr.name),
+                    Err(e) => eprintln!("  {} {}: {e:#}", cx.t("no se pudo cerrar", "couldn't close"), pr.name),
                 }
             }
         }
     }
 
-    let mode = if dry_run {
-        println!("(simulación) no se ejecuta el desinstalador.");
+    let mode = if a.dry_run {
+        say!(cx, "{}", cx.t("(simulación) no se ejecuta el desinstalador.", "(dry run) the uninstaller is not run."));
         ScanMode::Forced
     } else {
-        let cancel = Arc::new(AtomicBool::new(false));
-        let c = cancel.clone();
-        let _ = ctrlc::set_handler(move || c.store(true, Ordering::SeqCst));
-        match engine.launcher_of(&prog, silent) {
-            Some(l) => println!("Lo desinstala {l}: confirma en su ventana. Raíz sigue sola cuando termine (Ctrl+C para dejar de esperar)."),
-            None => println!("Ejecutando el desinstalador oficial…"),
+        cx.watch_ctrlc();
+        match cx.engine.launcher_of(&prog, a.silent) {
+            Some(l) => say!(cx, "{}", cx.t(
+                format!("Lo desinstala {l}: confirma en su ventana. Raíz sigue sola cuando termine (Ctrl+C para dejar de esperar)."),
+                format!("{l} uninstalls it: confirm in its window. Raíz carries on when it is done (Ctrl+C to stop waiting)."),
+            )),
+            None => say!(cx, "{}", cx.t("Ejecutando el desinstalador oficial…", "Running the official uninstaller…")),
         }
-        match engine.run_uninstaller(&prog, silent, &cancel)? {
+        match cx.engine.run_uninstaller(&prog, a.silent, &cx.cancel)? {
             UninstallOutcome::Finished { exit_code } => {
                 match exit_code {
-                    Some(0) | None => println!("El desinstalador terminó."),
-                    Some(c) => println!("El desinstalador terminó con código {c}."),
+                    Some(0) | None => say!(cx, "{}", cx.t("El desinstalador terminó.", "The uninstaller finished.")),
+                    Some(c) => say!(cx, "{}", cx.t(format!("El desinstalador terminó con código {c}."), format!("The uninstaller finished with code {c}."))),
                 }
                 ScanMode::AfterUninstall
             }
             UninstallOutcome::Cancelled => {
-                eprintln!("Desinstalación cancelada.");
-                return Err(Abort.into());
+                eprintln!("{}", cx.t("Desinstalación cancelada.", "Uninstall cancelled."));
+                return Err(cx.cancelled());
             }
             UninstallOutcome::NoUninstaller => {
-                println!("No hay desinstalador: se hará una limpieza forzada.");
+                say!(cx, "{}", cx.t("No hay desinstalador: se quitará sin él.", "There is no uninstaller: it will be removed without it."));
                 ScanMode::Forced
             }
         }
     };
 
-    println!("Buscando restos…");
-    let mut report = engine.scan(&prog, &anchors, mode, &progress_fn(false));
+    say!(cx, "{}", cx.t("Buscando restos…", "Looking for leftovers…"));
+    let mut report = cx.engine.scan(&prog, &anchors, mode, &progress_fn(cx.lang, a.json));
     if report.still_installed {
-        println!("Aviso: el programa sigue instalado (el desinstalador falló o se canceló).");
+        say!(cx, "{}", cx.t("Aviso: el programa sigue instalado (el desinstalador falló o se canceló).", "Warning: the program is still installed (the uninstaller failed or was cancelled)."));
     }
-    if medium {
+    if a.medium {
         for it in report.items.iter_mut().filter(|i| i.confidence >= Confidence::Medium) {
             it.selected = true;
         }
     }
-    print_report(&report);
+    protect_personal(&mut report);
+    print_report(cx, &report);
 
     let n = report.selected_count();
-    if n == 0 {
-        println!("\nNo hay nada que quitar.");
-        return Ok(());
+    if a.dry_run {
+        say!(cx, "\n{}", cx.t("(simulación) no se ha quitado nada.", "(dry run) nothing was removed."));
+        return if a.json { cx.json(&json!({ "dry_run": true, "report": report })) } else { Ok(()) };
     }
-    if dry_run {
-        println!("\n(simulación) no se ha quitado nada.");
-        return Ok(());
-    }
-    if !yes {
-        let q = format!("\n¿Quitar {n} elementos ({})?", human_size(report.selected_bytes()));
-        if !confirm(&q)? {
-            return Err(Abort.into());
+    if n > 0 && !a.yes {
+        let q = cx.t(format!("\n¿Quitar {n} elementos ({})?", cx.size(report.selected_bytes())), format!("\nRemove {n} items ({})?", cx.size(report.selected_bytes())));
+        if !cx.confirm(&q)? {
+            return Err(cx.cancelled());
         }
     }
-    let record = engine.execute(&prog, &report, &ExecuteOptions { permanent, forced: mode == ScanMode::Forced })?;
-    print_record(&record);
+    // Si el desinstalador falló y no hay nada que quitar, no se apunta nada en el historial.
+    let record = if n > 0 || !report.still_installed {
+        let record = cx.engine.execute(&prog, &report, &ExecuteOptions { permanent: a.permanent, forced: mode == ScanMode::Forced })?;
+        print_outcome(cx, &report, Some(&record));
+        Some(record)
+    } else {
+        print_outcome(cx, &report, None);
+        None
+    };
+    if a.json {
+        let left: Vec<String> = report.items.iter().filter(|i| i.personal.is_some()).map(|i| i.location()).collect();
+        let freed = report.uninstaller_bytes.saturating_add(record.as_ref().filter(|r| r.permanent).map_or(0, |r| r.bytes));
+        let kept = record.as_ref().filter(|r| !r.permanent && !r.id.is_empty()).map_or(0, |r| r.bytes);
+        cx.json(&json!({ "program": prog.name, "uninstaller_bytes": report.uninstaller_bytes, "freed_bytes": freed, "kept_bytes": kept, "record": record, "left_untouched": left }))?;
+    }
     Ok(())
 }
 
-fn status_text(s: &ItemStatus) -> String {
-    match s {
-        ItemStatus::Done => "hecho".into(),
-        ItemStatus::PendingReboot => "pendiente de reinicio".into(),
-        ItemStatus::Failed(e) => format!("falló: {e}"),
-        ItemStatus::Restored => "restaurado".into(),
-        ItemStatus::RestoreFailed(e) => format!("no se pudo restaurar: {e}"),
+/// Lo que quedó: lo que liberó el desinstalador, lo guardado por si acaso (con su id) y lo
+/// tuyo que se dejó donde estaba.
+fn print_outcome(cx: &Ctx, report: &ScanReport, record: Option<&Record>) {
+    if let Some(r) = record {
+        let done = r.items.iter().filter(|i| i.status == ItemStatus::Done).count();
+        let reboot = r.items.iter().filter(|i| i.status == ItemStatus::PendingReboot).count();
+        let failed = r.items.iter().filter(|i| matches!(i.status, ItemStatus::Failed(_))).count();
+        if !r.items.is_empty() {
+            say!(cx, "\n{}", cx.t(
+                format!("Resumen: {done} quitados, {reboot} al reiniciar, {failed} con error."),
+                format!("Summary: {done} removed, {reboot} on restart, {failed} with errors."),
+            ));
+        }
+        for i in r.items.iter().filter(|i| i.status != ItemStatus::Done) {
+            say!(cx, "  {} → {}", i.location, text::item_status(cx.lang, &i.status));
+        }
+    }
+    say!(cx, "");
+    if report.uninstaller_bytes > 0 {
+        say!(cx, "{}", cx.t(format!("Liberado por el desinstalador: {}.", cx.size(report.uninstaller_bytes)), format!("Freed by the uninstaller: {}.", cx.size(report.uninstaller_bytes))));
+    }
+    // Sin id no hay nada guardado; con él, aunque solo sean claves del registro (0 bytes), se puede devolver.
+    if let Some(r) = record.filter(|r| !r.id.is_empty() && r.items.iter().any(|i| matches!(i.status, ItemStatus::Done | ItemStatus::PendingReboot))) {
+        if r.permanent {
+            say!(cx, "{}", cx.t(format!("Borrado del todo: {}. No se puede deshacer.", cx.size(r.bytes)), format!("Deleted for good: {}. It can't be undone.", cx.size(r.bytes))));
+        } else {
+            say!(cx, "{}", cx.t(
+                format!("Guardado por si acaso: {}. Aún ocupa sitio en el disco hasta que lo vacíes (raiz-cli quarantine purge).", cx.size(r.bytes)),
+                format!("Kept just in case: {}. It still takes up disk space until you empty it (raiz-cli quarantine purge).", cx.size(r.bytes)),
+            ));
+            say!(cx, "{}", cx.t(
+                format!("Para devolverlo: raiz-cli quarantine restore {}  (el programa en sí no vuelve: habría que instalarlo otra vez).", r.id),
+                format!("To put it back: raiz-cli quarantine restore {}  (the program itself doesn't come back: you would have to install it again).", r.id),
+            ));
+        }
+    }
+    let mut mine: Vec<&str> = report.items.iter().filter_map(|i| i.personal).map(|p| text::personal_label(cx.lang, p)).collect();
+    mine.sort_unstable();
+    mine.dedup();
+    if !mine.is_empty() {
+        say!(cx, "{}", cx.t(format!("Se dejó sin tocar lo tuyo: {}.", mine.join(", ")), format!("What is yours was left untouched: {}.", mine.join(", "))));
     }
 }
 
-fn print_record(r: &Record) {
-    let done = r.items.iter().filter(|i| i.status == ItemStatus::Done).count();
-    let reboot = r.items.iter().filter(|i| i.status == ItemStatus::PendingReboot).count();
-    let failed: Vec<_> = r.items.iter().filter(|i| matches!(i.status, ItemStatus::Failed(_))).collect();
-    println!("\nResumen: {done} quitados, {reboot} pendientes de reinicio, {} con error; {}.", failed.len(), human_size(r.bytes));
-    for i in r.items.iter().filter(|i| i.status != ItemStatus::Done) {
-        println!("  {} → {}", i.location, status_text(&i.status));
-    }
-    if r.permanent {
-        println!("Borrado definitivo: no se puede deshacer.");
-    } else {
-        println!("Los restos quedan 7 días en la cuarentena. Para deshacerlo: raiz-cli quarantine restore {}", r.id);
-    }
-}
+// ---------------------------------------------------------------- guardado por si acaso
 
-// ---------------------------------------------------------------- quarantine
-
-fn cmd_quarantine(engine: &Engine, q: Q) -> Result<()> {
+fn cmd_quarantine(cx: &Ctx, q: Q) -> Result<()> {
     match q {
-        Q::List => {
-            let mut records = engine.records();
+        Q::List { json } => {
+            let mut records = cx.engine.records();
             records.sort_by_key(|r| std::cmp::Reverse(r.created));
+            if json {
+                return cx.json(&json!(records));
+            }
             if records.is_empty() {
-                println!("La cuarentena está vacía.");
+                say!(cx, "{}", cx.t("No hay nada guardado por si acaso.", "Nothing is kept just in case."));
                 return Ok(());
             }
-            let now = Utc::now();
-            println!("{} {} {} {} Estado", pad("Id", 18), pad("Programa", 30), pad("Elementos", 9), pad("Tamaño", 9));
+            say!(cx, "{} {} {} {} {}", pad("Id", 18), pad(cx.t("Programa", "Program"), 30), pad(cx.t("Elementos", "Items"), 9), pad(cx.t("Tamaño", "Size"), 9), cx.t("Estado", "Status"));
             for r in &records {
                 let state = if r.restored {
-                    "restaurado"
+                    text::fate_label(cx.lang, Fate::Restored)
                 } else if r.permanent {
-                    "borrado definitivo"
+                    cx.t("borrado del todo", "deleted for good")
                 } else {
-                    "en cuarentena"
+                    text::fate_label(cx.lang, Fate::Kept)
                 };
-                println!(
-                    "{} {} {} {} {state} ({})",
-                    pad(&r.id, 18),
-                    pad(&truncate(&r.program_name, 30), 30),
-                    pad(&r.items.len().to_string(), 9),
-                    pad(&human_size(r.bytes), 9),
-                    relative_time(Some(r.created), now)
-                );
+                say!(cx, "{} {} {} {} {state} ({})", pad(&r.id, 18), pad(&truncate(&r.program_name, 30), 30), pad(&r.items.len().to_string(), 9), pad(&cx.size(r.bytes), 9), text::fmt_ago(cx.lang, r.created));
             }
-            println!("\nOcupa {} en total.", human_size(engine.quarantine_bytes()));
+            say!(cx, "\n{}", cx.t(format!("Ocupa {} en total.", cx.size(cx.engine.quarantine_bytes())), format!("Takes up {} in total.", cx.size(cx.engine.quarantine_bytes()))));
         }
         Q::Restore { id } => {
-            let r = engine.restore(&id)?;
-            println!("Restaurados: {}.", r.restored);
+            let r = cx.engine.restore(&id)?;
+            say!(cx, "{}", cx.t(format!("Devueltos a su sitio: {}.", r.restored), format!("Put back: {}.", r.restored)));
             for (loc, err) in &r.failed {
-                println!("  no se pudo restaurar {loc}: {err}");
+                say!(cx, "  {} {loc}: {err}", cx.t("no se pudo devolver", "couldn't put back"));
             }
             if r.needs_reboot {
-                println!("Hace falta reiniciar Windows para terminar.");
+                say!(cx, "{}", cx.t("Hace falta reiniciar Windows para terminar.", "Windows needs to restart to finish."));
             }
             if !r.failed.is_empty() {
-                bail!("{} elementos no se pudieron restaurar", r.failed.len());
+                bail!(cx.t(format!("{} elementos no se pudieron devolver", r.failed.len()), format!("{} items couldn't be put back", r.failed.len())));
             }
         }
         Q::Delete { id } => {
-            let freed = engine.delete_record(&id)?;
-            println!("Entrada borrada; liberados {}.", human_size(freed));
+            let freed = cx.engine.delete_record(&id)?;
+            say!(cx, "{}", cx.t(format!("Borrado del todo; liberados {}.", cx.size(freed)), format!("Deleted for good; freed {}.", cx.size(freed))));
         }
         Q::Purge { days } => {
-            let freed = engine.purge_older_than(days)?;
-            println!("Vaciado lo que tenía más de {days} días; liberados {}.", human_size(freed));
+            let freed = cx.engine.purge_older_than(days)?;
+            say!(cx, "{}", cx.t(format!("Borrado lo que llevaba más de {days} días; liberados {}.", cx.size(freed)), format!("Deleted what was older than {days} days; freed {}.", cx.size(freed))));
         }
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------- sobras
+
+fn cmd_orphans(cx: &Ctx, remove: bool, yes: bool, json: bool) -> Result<()> {
+    cx.quiet.set(json);
+    let mut report = cx.engine.orphans(&progress_fn(cx.lang, json));
+    protect_personal(&mut report);
+    if json && !remove {
+        return cx.json(&json!(report));
+    }
+    say!(cx, "{}:", cx.t("Sobras de programas que ya no están", "Leftovers from programs that are gone"));
+    print_report(cx, &report);
+    if !remove {
+        if !report.items.is_empty() {
+            say!(cx, "\n{}", cx.t("Para quitar las marcadas: raiz-cli orphans --remove", "To remove the marked ones: raiz-cli orphans --remove"));
+        }
+        return Ok(());
+    }
+    let n = report.selected_count();
+    if n == 0 {
+        say!(cx, "\n{}", cx.t("No hay nada que quitar.", "Nothing to remove."));
+        return if json { cx.json(&json!({ "record": null })) } else { Ok(()) };
+    }
+    if !yes {
+        let q = cx.t(format!("\n¿Quitar {n} elementos ({})? Se guardan por si acaso.", cx.size(report.selected_bytes())), format!("\nRemove {n} items ({})? They are kept just in case.", cx.size(report.selected_bytes())));
+        if !cx.confirm(&q)? {
+            return Err(cx.cancelled());
+        }
+    }
+    let name = cx.t("Sobras de programas que ya no están", "Leftovers from programs that are gone");
+    let record = cx.engine.execute_orphans(name, &report, &ExecuteOptions::default())?;
+    print_outcome(cx, &report, Some(&record));
+    if json {
+        cx.json(&json!({ "record": record }))?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- temporales
+
+fn group_name(cx: &Ctx, g: &JunkGroup) -> String {
+    let base = text::junk_label(cx.lang, g.kind);
+    match &g.app {
+        Some(a) => format!("{base} ({a})"),
+        None => base.to_string(),
+    }
+}
+
+fn cmd_clean(cx: &Ctx, yes: bool, json: bool) -> Result<()> {
+    cx.quiet.set(json);
+    let mut groups = cx.engine.junk(&|k| {
+        if !json {
+            eprintln!("  {}: {}…", cx.t("buscando", "searching"), text::junk_label(cx.lang, k));
+        }
+    });
+    // Lo que tiene un programa abierto encima no se toca ahora.
+    for g in groups.iter_mut().filter(|g| g.busy.is_some()) {
+        g.selected = false;
+    }
+    let marked = groups.iter().filter(|g| g.selected).count();
+    let bytes: u64 = groups.iter().filter(|g| g.selected).map(|g| g.bytes).sum();
+    for g in &groups {
+        let mark = if g.selected { "[x]" } else { "[ ]" };
+        let busy = g.busy.as_ref().map(|b| cx.t(format!("  — está abierto: {b}"), format!("  — it is open: {b}"))).unwrap_or_default();
+        say!(cx, "  {mark} {} — {}, {}{busy}", group_name(cx, g), cx.lang.count(g.items.len(), ("elemento", "elementos"), ("item", "items")), cx.size(g.bytes));
+    }
+    if marked == 0 {
+        say!(cx, "\n{}", cx.t("No hay nada que limpiar.", "Nothing to clean."));
+        return if json { cx.json(&clean_json(cx, &groups, None)) } else { Ok(()) };
+    }
+    say!(cx, "\n{}", cx.t(format!("Marcados: {marked} grupos, {}.", cx.size(bytes)), format!("Marked: {marked} groups, {}.", cx.size(bytes))));
+    if !yes {
+        let q = cx.t("Se borran para siempre y no se pueden devolver. ¿Seguir?", "They are deleted for good and can't be put back. Continue?");
+        if !cx.confirm(q)? {
+            return Err(cx.cancelled());
+        }
+    }
+    cx.watch_ctrlc();
+    let out = cx.engine.clean_junk(&groups, &cx.cancel, &|_| {});
+    say!(cx, "{}", cx.t(
+        format!("Liberado: {} ({} borrados).", cx.size(out.freed), out.removed),
+        format!("Freed: {} ({} deleted).", cx.size(out.freed), out.removed),
+    ));
+    if out.skipped > 0 {
+        say!(cx, "{}", cx.t(format!("Se saltaron {} que estaban en uso o sin permiso.", out.skipped), format!("{} were skipped because they are in use or not allowed.", out.skipped)));
+    }
+    if json {
+        cx.json(&clean_json(cx, &groups, Some(out)))?;
+    }
+    if cx.cancel.load(Ordering::SeqCst) { Err(cx.cancelled()) } else { Ok(()) }
+}
+
+fn clean_json(cx: &Ctx, groups: &[JunkGroup], out: Option<raiz_core::cleanup::CleanOutcome>) -> serde_json::Value {
+    let g: Vec<_> = groups
+        .iter()
+        .map(|g| {
+            let items: Vec<_> = g.items.iter().map(|i| json!({ "path": i.path, "is_dir": i.is_dir, "size": i.size })).collect();
+            json!({ "kind": format!("{:?}", g.kind), "name": group_name(cx, g), "bytes": g.bytes, "selected": g.selected, "busy": g.busy, "items": items })
+        })
+        .collect();
+    json!({ "groups": g, "outcome": out.map(|o| json!({ "freed": o.freed, "removed": o.removed, "skipped": o.skipped })) })
+}
+
+// ---------------------------------------------------------------- arranque
+
+fn source_key(s: &StartupSource) -> &'static str {
+    match s {
+        StartupSource::Run { .. } => "run",
+        StartupSource::Folder { .. } => "folder",
+        StartupSource::Task { .. } => "task",
+        StartupSource::Store { .. } => "store",
+        StartupSource::Service { .. } => "service",
+    }
+}
+
+/// El id exacto o, si no, un nombre exacto que no se repita.
+fn find_entry<'a>(cx: &Ctx, entries: &'a [StartupEntry], query: &str) -> Result<&'a StartupEntry> {
+    if let Some(e) = entries.iter().find(|e| e.id == query) {
+        return Ok(e);
+    }
+    let q = query.trim().to_lowercase();
+    let same: Vec<&StartupEntry> = entries.iter().filter(|e| e.name.to_lowercase() == q).collect();
+    match same.as_slice() {
+        [one] => Ok(one),
+        [] => bail!(cx.t(format!("No hay nada que arranque con Windows que coincida con «{query}»."), format!("Nothing that starts with Windows matches “{query}”."))),
+        many => {
+            let mut msg = cx.t(format!("«{query}» coincide con varias entradas; usa el id exacto:"), format!("“{query}” matches several entries; use the exact id:"));
+            for e in many {
+                msg.push_str(&format!("\n  {}", e.id));
+            }
+            bail!(msg)
+        }
+    }
+}
+
+fn cmd_startup(cx: &Ctx, json: bool, action: Option<Switch>) -> Result<()> {
+    cx.quiet.set(json);
+    let mut programs = cx.engine.programs();
+    programs.extend(cx.engine.store_programs());
+    let entries = cx.engine.startup_entries(&programs);
+    let (id, enable, yes) = match action {
+        None => return list_startup(cx, &entries, &programs, json),
+        Some(Switch::On { id }) => (id, true, true),
+        Some(Switch::Off { id, yes }) => (id, false, yes),
+    };
+    let e = find_entry(cx, &entries, &id)?;
+    if matches!(e.source, StartupSource::Service { .. }) {
+        bail!(cx.t("Los servicios solo se enseñan: se cambian desde los servicios de Windows.", "Services are view only: change them from Windows services."));
+    }
+    if e.enabled == enable {
+        say!(cx, "{}", cx.t(format!("{} ya estaba así.", e.name), format!("{} was already like that.", e.name)));
+        return if json { cx.json(&json!({ "id": e.id, "enabled": enable, "changed": false })) } else { Ok(()) };
+    }
+    if !enable && e.keep && !yes && !cx.confirm(&cx.t(format!("«{}» es de seguridad, de controladores o de Windows: mejor dejarlo. ¿Desactivarlo igual?", e.name), format!("“{}” is security, a driver or part of Windows: better left alone. Turn it off anyway?", e.name)))? {
+        return Err(cx.cancelled());
+    }
+    cx.engine.set_startup_enabled(e, enable)?;
+    if enable {
+        say!(cx, "{}", cx.t(format!("Activado: {}.", e.name), format!("Turned on: {}.", e.name)));
+    } else {
+        say!(cx, "{}", cx.t(
+            format!("Desactivado: {}. No se ha borrado; para volver a activarlo: raiz-cli startup on \"{}\"", e.name, e.id),
+            format!("Turned off: {}. Nothing was deleted; to turn it back on: raiz-cli startup on \"{}\"", e.name, e.id),
+        ));
+    }
+    if json {
+        cx.json(&json!({ "id": e.id, "enabled": enable, "changed": true }))?;
+    }
+    Ok(())
+}
+
+fn list_startup(cx: &Ctx, entries: &[StartupEntry], programs: &[Program], json: bool) -> Result<()> {
+    let program_name = |e: &StartupEntry| e.program.as_ref().and_then(|id| programs.iter().find(|p| &p.id == id)).map(|p| p.name.clone());
+    if json {
+        let v: Vec<_> = entries
+            .iter()
+            .map(|e| json!({ "id": e.id, "name": e.name, "publisher": e.publisher, "command": e.command, "program": program_name(e), "enabled": e.enabled, "missing": e.missing, "keep": e.keep, "source": source_key(&e.source) }))
+            .collect();
+        return cx.json(&json!(v));
+    }
+    if entries.is_empty() {
+        say!(cx, "{}", cx.t("No hay nada que arranque con Windows.", "Nothing starts with Windows."));
+        return Ok(());
+    }
+    for e in entries {
+        let mut notes = vec![text::startup_source_label(cx.lang, &e.source)];
+        if e.missing {
+            notes.push(cx.t("ya no existe", "it is gone"));
+        }
+        if e.keep {
+            notes.push(cx.t("mejor dejarlo", "better left alone"));
+        }
+        let mark = if e.enabled { "[x]" } else { "[ ]" };
+        say!(cx, "{mark} {} {}  ({})", pad(&truncate(&e.name, 34), 34), pad(&truncate(&program_name(e).unwrap_or_default(), 24), 24), notes.join(", "));
+        say!(cx, "      id: {}", e.id);
+    }
+    say!(cx, "\n{}", cx.t(
+        format!("{} activas de {}. Para cambiar una: raiz-cli startup off|on <id>", entries.iter().filter(|e| e.enabled).count(), entries.len()),
+        format!("{} on out of {}. To change one: raiz-cli startup off|on <id>", entries.iter().filter(|e| e.enabled).count(), entries.len()),
+    ));
+    Ok(())
+}
+
+// ---------------------------------------------------------------- historial
+
+fn cmd_history(cx: &Ctx, json: bool) -> Result<()> {
+    let events = cx.engine.history();
+    if json {
+        return cx.json(&json!(events));
+    }
+    if events.is_empty() {
+        say!(cx, "{}", cx.t("Todavía no se ha quitado nada.", "Nothing has been removed yet."));
+        return Ok(());
+    }
+    let l = cx.lang;
+    for e in &events {
+        let mut parts = Vec::new();
+        if e.freed() > 0 {
+            parts.push(format!("{} {}", text::fate_label(l, Fate::Freed), cx.size(e.freed())));
+        }
+        if e.fate == Fate::Kept && e.leftover_bytes > 0 {
+            parts.push(format!("{} {}", text::fate_label(l, Fate::Kept), cx.size(e.leftover_bytes)));
+        }
+        if e.fate == Fate::Restored {
+            parts.push(text::fate_label(l, Fate::Restored).into());
+        }
+        let what = if e.name.is_empty() { text::event_label(l, e.kind) } else { &e.name };
+        say!(cx, "{} {} {}  {}", pad(&text::fmt_ago(l, e.when), 16), pad(&truncate(what, 34), 34), pad(&truncate(text::event_label(l, e.kind), 36), 36), if parts.is_empty() { "-".into() } else { parts.join(", ") });
+    }
+    let freed = events.iter().fold(0u64, |t, e| t.saturating_add(e.freed()));
+    let kept = events.iter().filter(|e| e.fate == Fate::Kept).fold(0u64, |t, e| t.saturating_add(e.leftover_bytes));
+    say!(cx, "\n{}", cx.t(format!("Liberado en total: {}.", cx.size(freed)), format!("Freed in total: {}.", cx.size(freed))));
+    if kept > 0 {
+        say!(cx, "{}", cx.t(
+            format!("Guardado por si acaso ahora: {}. Se libera al vaciarlo (raiz-cli quarantine purge).", cx.size(kept)),
+            format!("Kept just in case right now: {}. It is freed when you empty it (raiz-cli quarantine purge).", cx.size(kept)),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::rc::Rc;
+
+    use raiz_core::cleanup::{JunkItem, JunkKind};
+
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct Sink(Rc<RefCell<Vec<u8>>>);
+
+    impl Write for Sink {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.borrow_mut().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Sink {
+        fn text(&self) -> String {
+            String::from_utf8(self.0.borrow().clone()).unwrap()
+        }
+    }
+
+    fn cx(engine: &Engine, lang: Lang, input: &str) -> (Ctx, Sink) {
+        let sink = Sink::default();
+        let cx = Ctx::with_io(engine.clone(), lang, Box::new(sink.clone()), Box::new(std::io::Cursor::new(input.as_bytes().to_vec())));
+        (cx, sink)
+    }
+
+    /// Ejecuta una orden como si se hubiera escrito, y devuelve su resultado y lo que imprimió.
+    fn exec(engine: &Engine, lang: Lang, input: &str, args: &[&str]) -> (Result<()>, String) {
+        let cli = Cli::try_parse_from(std::iter::once("raiz-cli").chain(args.iter().copied())).unwrap();
+        let (cx, out) = cx(engine, lang, input);
+        let r = run(&cx, cli.cmd);
+        (r, out.text())
+    }
+
+    fn ok(engine: &Engine, lang: Lang, args: &[&str]) -> String {
+        let (r, out) = exec(engine, lang, "", args);
+        r.unwrap();
+        out
+    }
+
+    fn profile(e: &Engine) -> String {
+        raiz_core::winpath::join(&e.p.dirs.app_data, r"Mozilla\Firefox\Profiles\x1y2z3.default-release\prefs.js")
+    }
+
+    #[test]
+    fn el_idioma_sale_de_la_orden_y_si_no_de_windows() {
+        assert!(Cli::try_parse_from(["raiz-cli", "--lang", "fr", "list"]).is_err());
+        assert!(matches!(Cli::try_parse_from(["raiz-cli", "list", "--lang", "en"]).unwrap().lang, Some(LangArg::En)));
+        assert_eq!(make_engine(true, None).unwrap().1, Lang::Es);
+        assert_eq!(make_engine(true, Some(Lang::En)).unwrap().1, Lang::En);
+        let e = Engine::demo();
+        let es = ok(&e, Lang::Es, &["list"]);
+        let en = ok(&e, Lang::En, &["list"]);
+        assert!(es.contains("Nombre") && es.contains("nunca") && es.contains("programas.") && es.contains("5,0 MB"), "{es}");
+        assert!(en.contains("Name") && en.contains("never") && en.contains("programs.") && en.contains("5.0 MB"), "{en}");
+        assert_eq!(es.lines().count(), en.lines().count());
+    }
+
+    #[test]
+    fn desinstalar_separa_lo_liberado_de_lo_guardado_y_se_puede_devolver() {
+        let e = Engine::demo();
+        let (r, out) = exec(&e, Lang::Es, "", &["uninstall", "firefox", "--yes"]);
+        r.unwrap();
+        assert!(!out.to_lowercase().contains("cuarentena"), "{out}");
+        let freed = out.lines().find(|l| l.starts_with("Liberado por el desinstalador: 250 MB")).expect("liberado");
+        assert!(freed.ends_with('.'));
+        let kept = out.lines().find(|l| l.starts_with("Guardado por si acaso: 300 MB")).expect("guardado");
+        assert!(kept.contains("Aún ocupa"));
+        let id = e.history()[0].record.clone().unwrap();
+        assert!(out.contains(&format!("raiz-cli quarantine restore {id}")));
+        let h = ok(&e, Lang::Es, &["history"]);
+        assert!(h.contains("Desinstalado") && h.contains("Liberado 250 MB") && h.contains("Guardado por si acaso 300 MB"), "{h}");
+        assert!(h.contains("Liberado en total: 250 MB.") && h.contains("Guardado por si acaso ahora: 300 MB"), "{h}");
+        let q = ok(&e, Lang::En, &["quarantine", "list"]);
+        assert!(q.contains(&id) && q.contains("Kept just in case"), "{q}");
+        // Devolverlo cambia el historial: ya no ocupa y no cuenta como liberado.
+        ok(&e, Lang::En, &["quarantine", "restore", &id]);
+        let h = ok(&e, Lang::En, &["history"]);
+        assert!(h.contains("Put back") && h.contains("Freed in total: 250 MB.") && !h.contains("right now"), "{h}");
+    }
+
+    #[test]
+    fn lo_del_usuario_no_se_marca_ni_con_yes_ni_con_medium() {
+        let e = Engine::demo();
+        assert!(e.p.fs.exists(&profile(&e)));
+        let scan = ok(&e, Lang::En, &["scan", "firefox", "--json"]);
+        let v: serde_json::Value = serde_json::from_str(&scan).unwrap();
+        let personal: Vec<_> = v["items"].as_array().unwrap().iter().filter(|i| !i["personal"].is_null()).collect();
+        assert!(!personal.is_empty() && personal.iter().all(|i| i["selected"] == false));
+        let (r, out) = exec(&e, Lang::En, "", &["uninstall", "firefox", "--yes", "--medium"]);
+        r.unwrap();
+        assert!(e.p.fs.exists(&profile(&e)), "el perfil se quitó");
+        assert!(out.contains("** Yours: Bookmarks and passwords **") && out.contains("What is yours was left untouched: Bookmarks and passwords."), "{out}");
+        let mut report = ScanReport::default();
+        report.items.push(Leftover { personal: Some(Personal::Wallet), selected: true, ..personal_item() });
+        protect_personal(&mut report);
+        assert_eq!(report.selected_count(), 0);
+    }
+
+    fn personal_item() -> Leftover {
+        Leftover {
+            id: 1,
+            kind: LeftoverKind::Folder,
+            target: Target::Path { path: r"C:\x".into(), is_dir: true },
+            confidence: Confidence::High,
+            evidence: vec![],
+            size: 0,
+            user_data: false,
+            personal: None,
+            selected: false,
+            owner: None,
+        }
+    }
+
+    #[test]
+    fn simular_no_quita_nada_y_json_es_json() {
+        let e = Engine::demo();
+        let out = ok(&e, Lang::Es, &["uninstall", "firefox", "--dry-run", "--json"]);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(v["dry_run"], true);
+        assert!(e.history().is_empty() && e.records().is_empty());
+        let out = ok(&e, Lang::Es, &["uninstall", "firefox", "--yes", "--json"]);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert!(v["uninstaller_bytes"].as_u64().unwrap() > 0);
+        assert_eq!(v["freed_bytes"], v["uninstaller_bytes"]);
+        assert!(v["kept_bytes"].as_u64().unwrap() > 0 && v["record"]["id"].is_string() && !v["left_untouched"].as_array().unwrap().is_empty());
+        for args in [&["list", "--json"][..], &["quarantine", "list", "--json"], &["history", "--json"], &["orphans", "--json"], &["clean", "--json"], &["startup", "--json"]] {
+            serde_json::from_str::<serde_json::Value>(&ok(&e, Lang::En, args)).unwrap_or_else(|err| panic!("{args:?}: {err}"));
+        }
+        let h: serde_json::Value = serde_json::from_str(&ok(&e, Lang::En, &["history", "--json"])).unwrap();
+        assert_eq!(h[0]["fate"], "Kept");
+    }
+
+    #[test]
+    fn ordenes_nuevas_sin_datos_en_los_dos_idiomas() {
+        let e = Engine::demo();
+        for (lang, orphans, clean, startup, history) in [
+            (Lang::Es, "No se encontraron restos.", "No hay nada que limpiar.", "No hay nada que arranque con Windows.", "Todavía no se ha quitado nada."),
+            (Lang::En, "No leftovers found.", "Nothing to clean.", "Nothing starts with Windows.", "Nothing has been removed yet."),
+        ] {
+            assert!(ok(&e, lang, &["orphans"]).contains(orphans));
+            // Sin nada que quitar, `--remove` no pregunta ni apunta nada.
+            let (r, out) = exec(&e, lang, "", &["orphans", "--remove"]);
+            r.unwrap();
+            assert!(out.contains(orphans) && e.history().is_empty());
+            assert!(ok(&e, lang, &["clean"]).contains(clean));
+            assert!(ok(&e, lang, &["startup"]).contains(startup));
+            assert!(ok(&e, lang, &["history"]).contains(history));
+        }
+        let (r, _) = exec(&e, Lang::En, "", &["startup", "off", "nada"]);
+        assert!(r.unwrap_err().to_string().contains("Nothing that starts with Windows matches “nada”"));
+        let (r, _) = exec(&e, Lang::Es, "", &["quarantine", "restore", "../x"]);
+        assert!(r.is_err());
+    }
+
+    #[test]
+    fn preguntar_acepta_si_y_rechaza_todo_lo_demas() {
+        let e = Engine::demo();
+        for (input, want) in [("s\n", true), ("Sí\n", true), ("y\n", true), ("YES\n", true), ("n\n", false), ("\n", false), ("", false), ("quizá\n", false)] {
+            assert_eq!(cx(&e, Lang::Es, input).0.confirm("¿?").unwrap(), want, "{input:?}");
+        }
+        // Una desinstalación sin --yes que se rechaza no quita ni apunta nada.
+        let (r, _) = exec(&e, Lang::Es, "n\n", &["uninstall", "firefox"]);
+        assert!(r.unwrap_err().downcast_ref::<Abort>().is_some());
+        assert!(e.history().is_empty() && e.records().is_empty());
+    }
+
+    fn startup_entry(name: &str, source: StartupSource, enabled: bool, keep: bool) -> StartupEntry {
+        StartupEntry {
+            id: format!("id:{name}"),
+            name: name.into(),
+            publisher: None,
+            command: r"C:\x.exe".into(),
+            exe: None,
+            program: None,
+            enabled,
+            missing: false,
+            keep,
+            source,
+        }
+    }
+
+    #[test]
+    fn arranque_se_lista_y_se_busca_por_id_o_nombre() {
+        let e = Engine::demo();
+        let run_src = StartupSource::Run { hive: Hive::CurrentUser, key: "k".into(), value: "v".into(), approved: "a".into() };
+        let entries = vec![
+            startup_entry("Spotify", run_src.clone(), true, false),
+            startup_entry("Driver", StartupSource::Service { name: "d".into() }, true, true),
+            startup_entry("Twin", run_src.clone(), false, false),
+            startup_entry("twin", run_src, false, false),
+        ];
+        let (c, out) = cx(&e, Lang::En, "");
+        list_startup(&c, &entries, &[], false).unwrap();
+        let t = out.text();
+        assert!(t.contains("[x] Spotify") && t.contains("[ ] Twin") && t.contains("better left alone") && t.contains("Service (view only)"), "{t}");
+        assert!(t.contains("id: id:Spotify") && t.contains("2 on out of 4"), "{t}");
+        assert_eq!(find_entry(&c, &entries, "id:Twin").unwrap().id, "id:Twin");
+        assert_eq!(find_entry(&c, &entries, " SPOTIFY ").unwrap().id, "id:Spotify");
+        let err = find_entry(&c, &entries, "TWIN").unwrap_err().to_string();
+        assert!(err.contains("id:Twin") && err.contains("id:twin"), "{err}");
+        let (c, out) = cx(&e, Lang::Es, "");
+        list_startup(&c, &entries, &[], true).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&out.text()).unwrap();
+        assert_eq!((v[1]["keep"].clone(), v[1]["source"].clone()), (true.into(), "service".into()));
+    }
+
+    #[test]
+    fn limpieza_nombra_los_grupos_y_el_json_los_lleva() {
+        let e = Engine::demo();
+        let g = JunkGroup {
+            kind: JunkKind::BrowserCache,
+            app: Some("Chrome".into()),
+            items: vec![JunkItem { path: r"C:\c".into(), is_dir: true, size: 7, modified: None }],
+            bytes: 7,
+            selected: false,
+            busy: Some("Chrome".into()),
+        };
+        let (c, _) = cx(&e, Lang::Es, "");
+        assert_eq!(group_name(&c, &g), "Caché de navegadores (Chrome)");
+        let v = clean_json(&c, &[g], None);
+        assert_eq!((v["groups"][0]["kind"].clone(), v["groups"][0]["busy"].clone(), v["outcome"].clone()), ("BrowserCache".into(), "Chrome".into(), serde_json::Value::Null));
+    }
+
+    #[test]
+    fn lo_guardado_sin_bytes_tambien_dice_como_devolverlo() {
+        let e = Engine::demo();
+        let item = |status| raiz_core::quarantine::RecordItem { kind: LeftoverKind::RegistryKey, location: "HKCU\\Software\\Ñandú 测试".into(), size: 0, status };
+        let record = |id: &str, permanent, status| Record { id: id.into(), program_name: "x".into(), created: chrono::Utc::now(), permanent, items: vec![item(status)], bytes: 0, restored: false, personal: false };
+        let (c, out) = cx(&e, Lang::Es, "");
+        print_outcome(&c, &ScanReport::default(), Some(&record("20240101-000000-abc", false, ItemStatus::Done)));
+        assert!(out.text().contains("quarantine restore 20240101-000000-abc"), "{}", out.text());
+        // Si todo falló no hay nada guardado que devolver.
+        let (c, out) = cx(&e, Lang::Es, "");
+        print_outcome(&c, &ScanReport::default(), Some(&record("20240101-000000-abc", false, ItemStatus::Failed("x".into()))));
+        assert!(!out.text().contains("restore"), "{}", out.text());
+    }
 }

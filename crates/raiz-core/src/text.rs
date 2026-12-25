@@ -5,8 +5,11 @@ use std::fmt::Display;
 
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 
+use crate::cleanup::JunkKind;
+use crate::history::{EventKind, Fate};
 use crate::model::*;
 use crate::quarantine::ItemStatus;
+use crate::startup::StartupSource;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lang {
@@ -258,6 +261,53 @@ pub fn item_status(lang: Lang, s: &ItemStatus) -> String {
     }
 }
 
+/// Qué se limpia en la pantalla «Limpieza».
+pub fn junk_label(lang: Lang, k: JunkKind) -> &'static str {
+    let (es, en) = match k {
+        JunkKind::UserTemp => ("Temporales del usuario", "Your temporary files"),
+        JunkKind::WindowsTemp => ("Temporales de Windows", "Windows temporary files"),
+        JunkKind::CrashReports => ("Volcados e informes de errores", "Crash dumps and error reports"),
+        JunkKind::DriverSetups => ("Instaladores de controladores ya usados", "Used driver installers"),
+        JunkKind::BrowserCache => ("Caché de navegadores", "Browser cache"),
+        JunkKind::AppCache => ("Caché de otros programas", "Other programs' cache"),
+        JunkKind::GpuCache => ("Sombreadores de la tarjeta gráfica", "Graphics card shader cache"),
+        JunkKind::RecycleBin => ("Papelera", "Recycle Bin"),
+    };
+    lang.pick(es, en)
+}
+
+/// De dónde arranca algo con Windows.
+pub fn startup_source_label(lang: Lang, s: &StartupSource) -> &'static str {
+    let (es, en) = match s {
+        StartupSource::Run { .. } => ("Orden de arranque", "Startup entry"),
+        StartupSource::Folder { .. } => ("Carpeta Inicio", "Startup folder"),
+        StartupSource::Task { .. } => ("Tarea programada", "Scheduled task"),
+        StartupSource::Store { .. } => ("App de la Store", "Store app"),
+        StartupSource::Service { .. } => ("Servicio (solo se enseña)", "Service (view only)"),
+    };
+    lang.pick(es, en)
+}
+
+/// Qué clase de cosa quitó Raíz, para el historial.
+pub fn event_label(lang: Lang, k: EventKind) -> &'static str {
+    let (es, en) = match k {
+        EventKind::Uninstall => ("Desinstalado", "Uninstalled"),
+        EventKind::Forced => ("Quitado sin su desinstalador", "Removed without its uninstaller"),
+        EventKind::Orphans => ("Sobras de programas que ya no están", "Leftovers from programs that are gone"),
+        EventKind::Junk => ("Archivos temporales", "Temporary files"),
+    };
+    lang.pick(es, en)
+}
+
+/// Qué fue de lo que se quitó.
+pub fn fate_label(lang: Lang, f: Fate) -> &'static str {
+    match f {
+        Fate::Kept => lang.pick("Guardado por si acaso", "Kept just in case"),
+        Fate::Freed => lang.pick("Liberado", "Freed"),
+        Fate::Restored => lang.pick("Devuelto a su sitio", "Put back"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,5 +369,19 @@ mod tests {
             assert_eq!(lang.fill("{} y {}", "{} y {}", &[]), " y ");
             assert_eq!(lang.fill("solo", "solo", &[&1, &2]), "solo");
         }
+    }
+
+    #[test]
+    fn palabras_del_diseno_en_los_nombres_nuevos() {
+        use crate::cleanup::JunkKind::*;
+        for k in [UserTemp, WindowsTemp, CrashReports, DriverSetups, BrowserCache, AppCache, GpuCache, RecycleBin] {
+            assert_ne!(junk_label(Lang::Es, k), junk_label(Lang::En, k));
+        }
+        for f in [Fate::Kept, Fate::Freed, Fate::Restored] {
+            assert!(!fate_label(Lang::Es, f).to_lowercase().contains("cuarentena"));
+        }
+        assert_eq!(fate_label(Lang::Es, Fate::Kept), "Guardado por si acaso");
+        assert_eq!(event_label(Lang::En, EventKind::Orphans), "Leftovers from programs that are gone");
+        assert_eq!(startup_source_label(Lang::En, &StartupSource::Task { name: "x".into() }), "Scheduled task");
     }
 }
