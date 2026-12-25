@@ -61,6 +61,9 @@ function Clean {
 }
 
 if ($Part -eq "ventanas") {
+  Build "1.0.0" "idioma"
+  Start-Process idioma\Raiz-instalador.exe; Start-Sleep 6; Shot "idioma"; Texts "Raiz-instalador*"
+  Get-Process "Raiz-instalador*" | Stop-Process -Force; Start-Sleep 2
   # Copia del instalador que se queda un rato en «Instalando» para poder verlo.
   Copy-Item installer\raiz.iss installer\lento.iss
   Add-Content installer\lento.iss "`r`nprocedure CurStepChanged(CurStep: TSetupStep);`r`nbegin`r`n  if CurStep = ssPostInstall then Sleep(7000);`r`nend;" -Encoding utf8
@@ -91,7 +94,7 @@ if ($Part -eq "ventanas") {
       # Reinstalar (sin página de carpeta) y desinstalar preguntando.
       New-Item -ItemType Directory -Force "$q\uno" | Out-Null; Set-Content "$q\uno\a.txt" x
       Start-Process "$app\unins000.exe"
-      Start-Sleep 4
+      Start-Sleep 4; Shot "$n-0-confirmar"
       Press "_*" "^(&)?S(í|i)$|^(&)?Yes$"
       Start-Sleep 7; Shot "$n-5-pregunta"; Texts "_*"
       Press "_*" "^(&)?S(í|i)$|^(&)?Yes$"
@@ -123,7 +126,7 @@ if ($Part -eq "casos") {
   Write-Host "=== menú puesto en Ajustes, actualizar en ventana"
   Run "sin menú" $setup ($silent + "/MERGETASKS=`"!menu`""); $keys | ForEach-Object { New-Item "$_\command" -Force | Out-Null }
   Start-Process $setup -ArgumentList "/LANG=es"; Start-Sleep 6; Shot "es-actualizar-tareas"; Texts "Raiz-instalador*"
-  Press "Raiz-instalador*" "Cancelar"; Start-Sleep 2; Press "Raiz-instalador*" "^(&)?S(í|i)$"; Start-Sleep 3
+  Press "Raiz-instalador*" "Cancelar"; Start-Sleep 2; Press "Raiz-instalador*" "^(&)?S(í|i)$|^(&)?Yes$"; Start-Sleep 3
   Clean
 
   Write-Host "=== Raíz abierta"
