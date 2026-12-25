@@ -102,6 +102,8 @@ Y además:
 
 **No encuentro «Desinstalar con Raíz» en el botón derecho.** En Windows 11 está dentro de **Mostrar más opciones**. Se activa y se quita en **Ajustes**.
 
+**¿Cómo quito Raíz?** Como cualquier programa, desde la **Configuración** de Windows. No deja nada: si aún guarda cosas por si acaso, te pregunta si las borra o las deja. Si usas la versión sin instalar, lo explica su `LEEME.txt`.
+
 **Algo ha fallado.** Cuéntalo en [Issues](https://github.com/Albeiro999/Desinstalador-prueba/issues) y adjunta el archivo de registro (**Ajustes → Archivo de registro**).
 
 ## Para la línea de comandos
