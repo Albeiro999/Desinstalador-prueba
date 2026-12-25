@@ -84,7 +84,7 @@ And also:
 
 1. Download **[Raiz-instalador.exe](https://github.com/Albeiro999/Desinstalador-prueba/releases/latest/download/Raiz-instalador.exe)** and open it. It is in English if your Windows is.
 2. If Windows says it “protected your PC”, click **More info** and then **Run anyway**.
-3. Click **Install**.
+3. Click **Next** and then **Install**.
 
 > **Why does Windows warn me?** Because Raíz is new and doesn't carry a paid signature. It doesn't mean anything bad was found. To check that the file is the original, see [how to verify it](#check-the-download).
 
