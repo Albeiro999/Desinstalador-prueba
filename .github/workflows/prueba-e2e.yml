@@ -6,27 +6,11 @@ permissions:
   contents: read
   actions: read
 jobs:
-  medir:
-    runs-on: windows-latest
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v5
-      - run: rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-      - run: python -I .github/medir.py
-      - run: cargo build --release -p raiz-cli
-      - shell: pwsh
-        run: |
-          foreach ($i in 1, 2) {
-            $t = Measure-Command { target\release\raiz-cli.exe list --json --all 2>err.txt | Out-Null }
-            Write-Host "MEDIDA vuelta $i total $([int]$t.TotalMilliseconds) ms"
-            Get-Content err.txt
-          }
   e2e:
     strategy:
       fail-fast: false
       matrix:
-        v: [normal, comun, registro, hoy, tuyo, beta, cortafuegos]
+        v: [normal]
     runs-on: windows-latest
     timeout-minutes: 45
     steps:

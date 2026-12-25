@@ -86,6 +86,14 @@ foreach ($r in $puestos) {
   if (-not $ensayo) { continue }
   Muestra $ensayo.report
   $items = @($ensayo.report.items)
+  if ($n -eq "WinSCP") {
+    foreach ($l in $lnk, "$StartCommon\WinSCP.lnk") { Write-Host "DEPURA $l=$(Test-Path $l) -> $((New-Object -ComObject WScript.Shell).CreateShortcut($l).TargetPath)" }
+    Write-Host "DEPURA apppaths $((Get-Item 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\winscp.exe' -ErrorAction SilentlyContinue).GetValue(''))"
+    Write-Host "DEPURA kinds $(($items | Group-Object kind | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' ') excl $(@($ensayo.report.excluded).Count)"
+    $again = Raiz @("uninstall", $n, "--dry-run", "--json")
+    Write-Host "DEPURA otra vez: $(($again.out | ConvertFrom-Json -Depth 40).report.items.Count) elementos, err $($again.err)"
+    Write-Host "DEPURA scan: $((Raiz @('scan', $n, '--json')).out)"
+  }
   $marca = { param($texto) @($items | Where-Object { $_.selected -and (Donde $_) -like "*$texto*" }).Count -gt 0 }
   foreach ($c in @(@("$n acceso.lnk", "el acceso del escritorio"), @("CurrentVersion\Run -> $n", "el valor de Run"), @("Tarea: \$tarea", "la tarea"))) {
     Comprueba (& $marca $c[0]) "$n marca $($c[1])"
