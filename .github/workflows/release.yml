@@ -1,10 +1,13 @@
 name: Release
 
-# Al crear una etiqueta v* publica la versión. Lanzado a mano es un ensayo: hace todo menos publicar.
+# Al crear una etiqueta publica la versión. Lanzado a mano es un ensayo: hace todo menos firmar y publicar.
 on:
   push:
     tags:
       - "v*"
+      # Mal escritas: se lanzan para que fallen con un mensaje en vez de no hacer nada.
+      - "V*"
+      - "[0-9]*"
   workflow_dispatch:
 
 permissions:
@@ -38,7 +41,6 @@ jobs:
           }
           "VERSION=$version" >> $env:GITHUB_ENV
           "TAG=$tag" >> $env:GITHUB_ENV
-      - uses: Swatinem/rust-cache@v2
       - name: Licencias de terceros al día
         run: python tools/licencias.py --check
       - name: Compilar
@@ -63,7 +65,9 @@ jobs:
           Compress-Archive -Path $carpeta -DestinationPath dist\Raiz-portable.zip
           $sumas = Get-Item dist\Raiz-instalador.exe, dist\Raiz-portable.zip | ForEach-Object { "$((Get-FileHash $_ -Algorithm SHA256).Hash.ToLower())  $($_.Name)`n" }
           Set-Content -Path dist\SHA256SUMS.txt -Value ($sumas -join "") -NoNewline -Encoding utf8NoBOM
+      # La firma queda en un registro público: solo para lo que se publica.
       - name: Procedencia firmada
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         uses: actions/attest-build-provenance@v3
         with:
           subject-path: dist/*
@@ -87,3 +91,18 @@ jobs:
             dist/Raiz-instalador.exe
             dist/Raiz-portable.zip
             dist/SHA256SUMS.txt
+      # La release se crea desde la web antes de que esto empiece. Sin sus archivos no puede ser "la última":
+      # Raíz avisaría de una versión nueva que no se puede descargar. Volver a lanzar el flujo lo arregla.
+      - name: Si algo falla, dejar la release como versión de prueba
+        if: (failure() || cancelled()) && github.event_name == 'push' && github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $release = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$env:GITHUB_REF_NAME" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { Write-Host "No hay release de $env:GITHUB_REF_NAME."; exit 0 }
+          $nombres = @($release.assets.name)
+          $faltan = "Raiz-instalador.exe", "Raiz-portable.zip", "SHA256SUMS.txt" | Where-Object { $_ -notin $nombres }
+          if (-not $faltan) { exit 0 }
+          gh api -X PATCH "repos/$env:GITHUB_REPOSITORY/releases/$($release.id)" -F prerelease=true --silent
+          Write-Host "::warning::La release $env:GITHUB_REF_NAME queda como «Pre-release» porque le faltan archivos. Si el fallo fue pasajero, vuelve a lanzar este flujo. Si no, borra la release y su etiqueta, corrige y publica otra vez."

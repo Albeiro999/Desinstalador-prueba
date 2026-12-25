@@ -66,21 +66,19 @@ def permitida(expresion: str, validas: set[str]) -> bool:
     return bool(piezas) and alternativas()
 
 
+def cargo(*orden: str) -> str:
+    return subprocess.run(["cargo", *orden, "--locked"], cwd=RAIZ, check=True, stdout=subprocess.PIPE, encoding="utf-8").stdout
+
+
 def paquetes() -> list[dict]:
-    """Los paquetes ajenos a los que se llega desde los dos programas por dependencias normales."""
-    orden = ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", "x86_64-pc-windows-msvc"]
-    meta = json.loads(subprocess.run(orden, cwd=RAIZ, check=True, stdout=subprocess.PIPE, encoding="utf-8").stdout)
-    todos = {p["id"]: p for p in meta["packages"]}
-    nodos = {n["id"]: n for n in meta["resolve"]["nodes"]}
-    vistos, pendientes = {}, list(meta["workspace_members"])
-    while pendientes:
-        i = pendientes.pop()
-        # Las macros solo se usan al compilar: ni ellas ni lo que usan va en el .exe.
-        if i in vistos or any("proc-macro" in t["kind"] for t in todos[i]["targets"]):
-            continue
-        vistos[i] = todos[i]
-        pendientes += [d["pkg"] for d in nodos[i]["deps"] if any(k["kind"] is None for k in d["dep_kinds"])]
-    return sorted((p for p in vistos.values() if p["source"]), key=lambda p: (p["name"], p["version"]))
+    """Los paquetes ajenos que se compilan dentro de los dos programas."""
+    destino = "x86_64-pc-windows-msvc"
+    # La lista sale de "cargo tree": "cargo metadata" suma paquetes de opciones que no se usan.
+    # Sin macros: ellas y lo que usan solo sirven al compilar.
+    arbol = cargo("tree", "-p", "raiz-gui", "-p", "raiz-cli", "-e", "normal,no-proc-macro", "--target", destino, "--prefix", "none", "-f", "{p}")
+    dentro = {(trozos[0], trozos[1][1:]) for trozos in map(str.split, arbol.splitlines()) if trozos}
+    meta = json.loads(cargo("metadata", "--format-version", "1", "--filter-platform", destino))
+    return sorted((p for p in meta["packages"] if p["source"] and (p["name"], p["version"]) in dentro), key=lambda p: (p["name"], p["version"]))
 
 
 def lee(ruta: Path) -> str:
