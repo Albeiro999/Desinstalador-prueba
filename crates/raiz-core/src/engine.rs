@@ -15,7 +15,7 @@ use crate::platform::Platform;
 use crate::quarantine::{self, ItemStatus, Record, RecordItem, RestoreReport};
 use crate::startup::{self, StartupEntry};
 use crate::update::{self, Release};
-use crate::usage::UsageIndex;
+use crate::usage::{self, UsageIndex};
 use crate::{cmdline, inventory, orphans, scan, wait, winpath};
 
 /// Opciones al quitar los restos.
@@ -51,6 +51,8 @@ struct Cache {
     /// Carpetas (sin validar) de cada programa, por id.
     dirs: HashMap<String, Vec<String>>,
     autostart: Option<Arc<Vec<String>>>,
+    /// Ejecutables propios de cada programa (id → nombres): los que comparten dos programas no cuentan.
+    exes: Option<Arc<HashMap<String, Vec<String>>>>,
 }
 
 /// Motor de Raíz. Barato de clonar: compártelo entre hilos.
@@ -58,20 +60,22 @@ struct Cache {
 pub struct Engine {
     pub p: Platform,
     cache: Arc<Mutex<Cache>>,
+    /// Para que de varios hilos solo uno calcule `exes`.
+    exes_gate: Arc<Mutex<()>>,
 }
 
 impl Engine {
     pub fn new(p: Platform) -> Self {
-        Self { p, cache: Arc::default() }
+        Self { p, cache: Arc::default(), exes_gate: Arc::default() }
     }
 
     /// Olvida lo calculado (después de desinstalar o restaurar).
     pub fn invalidate(&self) {
-        *self.cache.lock().unwrap() = Cache::default();
+        *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = Cache::default();
     }
 
     fn with_cache<T>(&self, f: impl FnOnce(&mut Cache) -> T) -> T {
-        let mut c = self.cache.lock().unwrap();
+        let mut c = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         if c.at.is_none_or(|t| t.elapsed() > CACHE_TTL) {
             *c = Cache { at: Some(Instant::now()), ..Cache::default() };
         }
@@ -94,6 +98,30 @@ impl Engine {
         let a = Arc::new(scan::autostart_texts(&self.p));
         self.with_cache(|c| c.autostart = Some(a.clone()));
         a
+    }
+
+    /// Ejecutables de cada programa que no lleva ningún otro: Prefetch solo dice el nombre.
+    fn own_exes(&self, all: &[Program]) -> Arc<HashMap<String, Vec<String>>> {
+        if let Some(e) = self.with_cache(|c| c.exes.clone()) {
+            return e;
+        }
+        let _gate = self.exes_gate.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(e) = self.with_cache(|c| c.exes.clone()) {
+            return e;
+        }
+        let mut per: HashMap<String, Vec<String>> = HashMap::new();
+        for prog in all.iter().filter(|p| !p.is_store() && !scan::is_browser_app(p)) {
+            per.insert(prog.id.clone(), usage::program_exes(&self.p, &self.program_dirs(prog, all)));
+        }
+        // Con el nombre recortado como lo guarda Prefetch: dos nombres largos iguales al principio son uno.
+        let mut count: HashMap<String, usize> = HashMap::new();
+        for name in per.values().flatten() {
+            *count.entry(usage::prefetch_key(name)).or_default() += 1;
+        }
+        let own: HashMap<String, Vec<String>> = per.iter().map(|(id, v)| (id.clone(), v.iter().filter(|n| count[&usage::prefetch_key(n)] == 1).cloned().collect())).collect();
+        let own = Arc::new(own);
+        self.with_cache(|c| c.exes = Some(own.clone()));
+        own
     }
 
     /// Motor sobre el equipo real (solo Windows).
@@ -143,7 +171,7 @@ impl Engine {
         inventory::store_programs(&self.p)
     }
 
-    /// Índice de «última vez usado» (UserAssist + BAM).
+    /// Índice de «última vez usado» (UserAssist, BAM y Prefetch).
     pub fn usage_index(&self) -> UsageIndex {
         crate::usage::build(&self.p)
     }
@@ -184,7 +212,14 @@ impl Engine {
                 }
             }
         }
-        stats.last_used = usage.last_used_in(&dirs);
+        stats.last_used = if let Some(store) = &prog.store {
+            usage.last_used_store(&store.family_name)
+        } else if scan::is_browser_app(prog) {
+            None // su ejecutable es el del navegador: no dice nada de la aplicación
+        } else {
+            // Sin su lista de ejecutables (no estaba en `all`), Prefetch no se usa: no se sabe de quién es.
+            usage.last_used(&dirs, self.own_exes(all).get(&prog.id).map_or(&[], Vec::as_slice))
+        };
         if stats.running_processes > 0 {
             stats.last_used = Some(chrono::Utc::now());
         }
@@ -529,7 +564,7 @@ mod tests {
 
     use super::*;
     use crate::mem::{MemFs, MemRegistry, NullSystem};
-    use crate::platform::KnownDirs;
+    use crate::platform::{KnownDirs, RegValue};
 
     const USER: &str = r"C:\Users\Ana\AppData\Local\Foo\unins000.exe";
     const FILES: &str = r"C:\Program Files\Foo\unins000.exe";
@@ -574,5 +609,92 @@ mod tests {
         // Pide permisos desde una carpeta donde escribe cualquiera: decide la persona.
         assert_eq!(run(true, Hive::CurrentUser, USER, false), (UninstallOutcome::NeedsAdmin { exe: USER.into() }, vec![false]));
         assert_eq!(run(true, Hive::CurrentUser, USER, true), (done, vec![true]));
+    }
+
+    // ------------------------------------------------------------ Uso
+
+    fn age(t: Option<chrono::DateTime<Utc>>) -> Option<i64> {
+        t.map(|t| (Utc::now() - t).num_days())
+    }
+
+    /// Equipo con Foo y Bar (los dos con `tool.exe`), una app web de Chrome y Prefetch.
+    fn usage_machine(track: bool) -> (Engine, Vec<Program>) {
+        let dirs = KnownDirs::standard("Ana");
+        let reg = Arc::new(MemRegistry::new());
+        let fs = MemFs::new();
+        let now = std::time::SystemTime::now();
+        let day = |d: u64| now - Duration::from_secs(d * 86_400);
+        for f in ["Foo\\foo.exe", "Foo\\tool.exe", "Foo\\setup.exe", "Foo\\unins000.exe", "Bar\\bar.exe", "Bar\\bin\\tool.exe"] {
+            fs.add_file(&format!(r"C:\Program Files\{f}"), 1, now);
+        }
+        fs.add_file(r"C:\Program Files\Google\Chrome\Application\chrome.exe", 1, now);
+        fs.add_file(r"C:\Users\Ana\AppData\Local\Google\Chrome\User Data\Default\Web Applications\_crx_abc\app.ico", 1, now);
+        for (f, d) in [("FOO.EXE", 40), ("TOOL.EXE", 1), ("SETUP.EXE", 0), ("BAR.EXE", 400)] {
+            fs.add_file(&format!(r"C:\Windows\Prefetch\{f}-1A2B3C4D.pf"), 1, day(d));
+        }
+        let un = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
+        for (key, name, loc) in [("Foo", "Foo", r"C:\Program Files\Foo"), ("Bar", "Bar", r"C:\Program Files\Bar")] {
+            reg.put(Hive::LocalMachine, &format!(r"{un}\{key}"), RegValue::sz("DisplayName", name));
+            reg.put(Hive::LocalMachine, &format!(r"{un}\{key}"), RegValue::sz("InstallLocation", loc));
+        }
+        let app = format!(r"{un}\chrome-abc");
+        reg.put(Hive::LocalMachine, &app, RegValue::sz("DisplayName", "Mi app"));
+        reg.put(Hive::LocalMachine, &app, RegValue::sz("UninstallString", r#""C:\Program Files\Google\Chrome\Application\chrome.exe" --uninstall-app-id=abc"#));
+        reg.put(Hive::LocalMachine, &app, RegValue::sz("DisplayIcon", r"C:\Users\Ana\AppData\Local\Google\Chrome\User Data\Default\Web Applications\_crx_abc\app.ico"));
+        // Chrome se usó hoy, y una app de la Store hace 3 días.
+        let ua = r"Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist\{CEBFF5CD-ACE2-4F4F-9178-9926F41749EA}\Count";
+        for (name, d) in [(r"C:\Program Files\Google\Chrome\Application\chrome.exe", 0), ("Fam_abc!App", 3)] {
+            let mut data = vec![0u8; 72];
+            data[60..68].copy_from_slice(&crate::usage::utc_to_filetime(Utc::now() - chrono::Duration::days(d)).to_le_bytes());
+            reg.put(Hive::CurrentUser, ua, RegValue::binary(&crate::usage::rot13(name), &data));
+        }
+        if !track {
+            reg.put(Hive::CurrentUser, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", RegValue::dword("Start_TrackProgs", 0));
+        }
+        let p = Platform { reg, fs: Arc::new(fs), sys: Arc::new(NullSystem::default()), env: Arc::new(dirs.env_map()), dirs, demo: false };
+        let e = Engine::new(p);
+        let mut progs = e.programs();
+        progs.push(Program { id: "store:fam".into(), name: "Tienda".into(), source: ProgramSource::Store, store: Some(StoreInfo { full_name: "Fam_1_x64__abc".into(), family_name: "FAM_abc".into() }), ..Default::default() });
+        (e, progs)
+    }
+
+    #[test]
+    fn el_uso_sale_de_prefetch_sin_confundir_programas() {
+        let (e, progs) = usage_machine(true);
+        let usage = e.usage_index();
+        assert!(usage.tracking);
+        let last = |name: &str| age(e.stats(progs.iter().find(|p| p.name == name).unwrap(), &progs, &[], &usage).last_used);
+        // `tool.exe` lo llevan Foo y Bar: no es de ninguno. `setup.exe` y `unins000.exe` son genéricos.
+        assert_eq!(last("Foo"), Some(40));
+        assert_eq!(last("Bar"), Some(400));
+        // Cada uno de los dos solo vale si el otro no lo comparte (con uno solo, sí contaría).
+        let solo = [progs[1].clone()];
+        e.invalidate();
+        assert_eq!(age(e.stats(&solo[0], &solo, &[], &usage).last_used), Some(1));
+        // Un programa que no está en la lista que se da no tiene lista de ejecutables: sin Prefetch.
+        e.invalidate();
+        assert_eq!(e.stats(&solo[0], &[], &[], &usage).last_used, None);
+    }
+
+    #[test]
+    fn las_apps_de_la_tienda_van_por_familia_y_las_web_no_tienen_datos() {
+        let (e, progs) = usage_machine(true);
+        let usage = e.usage_index();
+        let stats = |name: &str| e.stats(progs.iter().find(|p| p.name == name).unwrap(), &progs, &[], &usage);
+        assert_eq!(age(stats("Tienda").last_used), Some(3));
+        let web = stats("Mi app");
+        assert_eq!(web.last_used, None, "Chrome se usó hoy, pero la app web no es Chrome");
+        assert!(web.size_bytes.is_some_and(|s| s <= 1), "ni mide la carpeta del navegador");
+    }
+
+    #[test]
+    fn sin_seguimiento_lo_viejo_es_sin_datos() {
+        let (e, progs) = usage_machine(false);
+        let usage = e.usage_index();
+        assert!(!usage.tracking);
+        let foo = progs.iter().find(|p| p.name == "Foo").unwrap();
+        assert_eq!(e.stats(foo, &progs, &[], &usage).last_used, None, "hace 40 días no se sabe, no es «sin usar»");
+        let tienda = progs.iter().find(|p| p.name == "Tienda").unwrap();
+        assert_eq!(age(e.stats(tienda, &progs, &[], &usage).last_used), Some(3), "pero lo de hace 3 días es verdad");
     }
 }

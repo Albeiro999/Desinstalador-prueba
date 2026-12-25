@@ -1597,9 +1597,13 @@ pub fn demo_platform() -> Platform {
             (format!(r"{}\VideoLAN\VLC\vlc.exe", d.program_files), 14, 200),
             (format!(r"{}\Zoom\bin\Zoom.exe", d.app_data), 9, 400),
             (format!(r"{}\Free PDF Converter\FreePDFConverter.exe", d.program_files_x86), 3, 700),
-            (format!(r"{}\7-Zip\7zFM.exe", d.program_files), 21, 30),
+            (format!(r"{}\7-Zip\7zFM.exe", d.program_files), 21, 35),
             (format!(r"{}\WinRAR\WinRAR.exe", d.program_files), 6, 90),
             (format!(r"{}\Adobe\Acrobat DC\Acrobat\Acrobat.exe", d.program_files), 11, 60),
+            // Los que más pesan y llevan meses sin abrirse.
+            (format!(r"{}\Steam\steamapps\common\Hollow Grove\HollowGrove.exe", d.program_files_x86), 28, 240),
+            (format!(r"{}\NVIDIA Corporation\NVIDIA GeForce Experience\NVIDIA GeForce Experience.exe", d.program_files), 8, 220),
+            (format!(r"{}\nodejs\node.exe", d.program_files), 17, 190),
             (r"C:\Windows\System32\notepad.exe".to_string(), 33, 4),
         ],
     );
@@ -1786,6 +1790,25 @@ mod tests {
         let days = (Utc::now().timestamp() as u64 - secs) / 86_400;
         assert_eq!(days, 200);
         assert_eq!(u32::from_le_bytes(v.data[4..8].try_into().unwrap()), 14);
+    }
+
+    #[test]
+    fn el_uso_de_la_demo_esta_repartido() {
+        let e = crate::engine::Engine::demo();
+        let usage = e.usage_index();
+        assert!(usage.tracking);
+        let all = e.programs();
+        let procs = e.processes();
+        let days: Vec<Option<i64>> = all.iter().map(|p| e.stats(p, &all, &procs, &usage).last_used.map(|t| (Utc::now() - t).num_days())).collect();
+        let n = |f: &dyn Fn(i64) -> bool| days.iter().flatten().filter(|d| f(**d)).count();
+        assert!(n(&|d| d <= 7) >= 4, "{days:?}");
+        assert!(n(&|d| (30..=100).contains(&d)) >= 2, "{days:?}");
+        assert!(n(&|d| d > 180) >= 5, "{days:?}");
+        // Sin datos: runtimes, servicios, el controlador y Steam (su carpeta contiene a un juego, no es solo suya).
+        assert!((1..=5).contains(&days.iter().filter(|d| d.is_none()).count()), "{:?}", all.iter().zip(&days).map(|(p, d)| (&p.name, d)).collect::<Vec<_>>());
+        // Lo que más pesa y lleva meses sin abrirse se nota.
+        let hollow = all.iter().position(|p| p.name.starts_with("Hollow Grove")).unwrap();
+        assert!(days[hollow].is_some_and(|d| d > 180));
     }
 
     #[test]

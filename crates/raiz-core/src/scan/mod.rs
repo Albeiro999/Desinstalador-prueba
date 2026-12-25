@@ -92,6 +92,23 @@ pub(crate) fn strip_icon_index(s: &str) -> String {
     }
 }
 
+/// ¿Es una aplicación web de Chrome o Edge? Su orden de desinstalación es del navegador
+/// (`chrome.exe --uninstall-app-id=<id>`), pero el programa no es el navegador.
+pub fn is_browser_app(prog: &Program) -> bool {
+    [&prog.uninstall_string, &prog.quiet_uninstall_string].into_iter().flatten().any(|c| c.to_ascii_lowercase().contains("--uninstall-app-id="))
+}
+
+/// `...\User Data\<perfil>\Web Applications\_crx_<id>` (o `...\<sitio>`), sacada del icono. La
+/// carpeta del navegador nunca es de la aplicación web.
+fn web_app_dir(p: &Platform, prog: &Program) -> Option<String> {
+    let icon = winpath::clean(&strip_icon_index(&p.expand(prog.display_icon.as_deref()?)));
+    let parts: Vec<&str> = icon.split('\\').collect();
+    // Tras `Web Applications` tienen que venir la carpeta de la aplicación y, dentro, el icono.
+    let i = parts.iter().position(|s| s.eq_ignore_ascii_case("Web Applications")).filter(|i| i + 2 < parts.len())?;
+    let dir = winpath::clean(&parts[..=i + 1].join("\\"));
+    (!winpath::has_short_name(&dir) && !is_system_path(p, &dir)).then_some(dir)
+}
+
 /// Carpetas candidatas del programa (sin validar): instalación, carpeta del desinstalador y del icono.
 pub fn raw_anchor_dirs(p: &Platform, prog: &Program) -> Vec<String> {
     fn push_dir(dirs: &mut Vec<String>, d: String) {
@@ -103,6 +120,12 @@ pub fn raw_anchor_dirs(p: &Platform, prog: &Program) -> Vec<String> {
     let mut dirs: Vec<String> = Vec::new();
     let push = push_dir;
     if prog.is_store() {
+        return dirs;
+    }
+    if is_browser_app(prog) {
+        if let Some(d) = web_app_dir(p, prog) {
+            push(&mut dirs, d);
+        }
         return dirs;
     }
     if let Some(loc) = prog.install_location.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -1318,3 +1341,102 @@ pub fn scan(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod anchor_tests {
+    use std::sync::Arc;
+    use std::time::SystemTime;
+
+    use super::*;
+    use crate::engine::Engine;
+    use crate::mem::{MemFs, MemRegistry, NullSystem};
+    use crate::platform::{KnownDirs, RegValue};
+
+    const UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall";
+    const CHROME: &str = r"C:\Program Files\Google\Chrome\Application";
+    const APP_ICON: &str = r"C:\Users\Ana\AppData\Local\Google\Chrome\User Data\Default\Web Applications\_crx_abcdef\Mi app.ico";
+
+    fn machine(entries: &[(&str, &[(&str, &str)])], files: &[&str]) -> Engine {
+        let reg = MemRegistry::new();
+        let fs = MemFs::new();
+        let t = SystemTime::UNIX_EPOCH;
+        for f in files {
+            fs.add_file(f, 10, t);
+        }
+        for (key, vals) in entries {
+            for (n, v) in *vals {
+                reg.put(HKLM, &format!(r"{UNINSTALL}\{key}"), RegValue::sz(n, v));
+            }
+        }
+        let dirs = KnownDirs::standard("Ana");
+        Engine::new(Platform { reg: Arc::new(reg), fs: Arc::new(fs), sys: Arc::new(NullSystem::default()), env: Arc::new(dirs.env_map()), dirs, demo: true })
+    }
+
+    fn chrome_app(icon: &str) -> Engine {
+        let uninstall = format!(r#""{CHROME}\chrome.exe" --uninstall-app-id=abcdef"#);
+        machine(
+            &[("chrome-abcdef", &[("DisplayName", "Mi app"), ("UninstallString", &uninstall), ("DisplayIcon", icon), ("InstallLocation", CHROME)])],
+            &[&format!(r"{CHROME}\chrome.exe"), APP_ICON, r"C:\Users\Ana\AppData\Local\Google\Chrome\User Data\Default\Cookies"],
+        )
+    }
+
+    #[test]
+    fn una_app_web_nunca_senala_la_carpeta_del_navegador() {
+        let e = chrome_app(APP_ICON);
+        let prog = e.programs().remove(0);
+        assert!(is_browser_app(&prog));
+        let app_dir = r"C:\Users\Ana\AppData\Local\Google\Chrome\User Data\Default\Web Applications\_crx_abcdef";
+        assert_eq!(raw_anchor_dirs(&e.p, &prog), vec![app_dir.to_string()]);
+        let anchors = e.prepare(&prog);
+        assert_eq!(anchors.dirs, vec![app_dir.to_string()]);
+        let report = e.scan(&prog, &anchors, ScanMode::Forced, &|_| {});
+        for i in &report.items {
+            let loc = i.location().to_lowercase();
+            assert!(!loc.contains(r"chrome\application") && !loc.ends_with(r"\google\chrome"), "señala el navegador: {loc}");
+        }
+    }
+
+    #[test]
+    fn app_web_sin_su_carpeta_no_tiene_ninguna() {
+        // El icono no está en `Web Applications`, está en el navegador, o es el archivo suelto.
+        for icon in [format!(r"{CHROME}\chrome.exe,0"), r"C:\Users\Ana\AppData\Local\Google\Chrome\User Data\Default\Web Applications\x.ico".to_string(), String::new()] {
+            let e = chrome_app(&icon);
+            let prog = e.programs().remove(0);
+            assert!(raw_anchor_dirs(&e.p, &prog).is_empty(), "{icon}");
+            assert!(e.prepare(&prog).dirs.is_empty());
+        }
+        // Edge guarda la aplicación por sitio.
+        let e = machine(
+            &[("edge-1", &[("DisplayName", "Sitio"), ("UninstallString", r#""C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --uninstall-app-id=x1"#), ("DisplayIcon", r"C:\Users\Ana\AppData\Local\Microsoft\Edge\User Data\Profile 1\Web Applications\Sitio\i.ico")])],
+            &[],
+        );
+        let prog = e.programs().remove(0);
+        assert_eq!(raw_anchor_dirs(&e.p, &prog), vec![r"C:\Users\Ana\AppData\Local\Microsoft\Edge\User Data\Profile 1\Web Applications\Sitio".to_string()]);
+    }
+
+    #[test]
+    fn un_programa_normal_no_es_app_web() {
+        let e = machine(&[("Foo", &[("DisplayName", "Foo"), ("UninstallString", r#""C:\Program Files\Foo\unins000.exe" /S"#)])], &[r"C:\Program Files\Foo\unins000.exe"]);
+        assert!(!is_browser_app(&e.programs()[0]));
+    }
+
+    #[test]
+    fn la_carpeta_del_desinstalador_no_es_de_un_complemento() {
+        let main = r"C:\Program Files\Main";
+        let e = machine(
+            &[
+                ("Main", &[("DisplayName", "Main"), ("InstallLocation", main), ("UninstallString", r#""C:\Program Files\Main\unins000.exe""#)]),
+                ("Addon", &[("DisplayName", "Complemento"), ("UninstallString", r#""C:\Program Files\Main\addon-unins.exe""#)]),
+                ("Solo", &[("DisplayName", "Solo"), ("UninstallString", r#""C:\Program Files\Solo\unins000.exe""#)]),
+            ],
+            &[r"C:\Program Files\Main\unins000.exe", r"C:\Program Files\Main\addon-unins.exe", r"C:\Program Files\Solo\unins000.exe"],
+        );
+        let all = e.programs();
+        let by = |n: &str| all.iter().find(|p| p.name == n).unwrap();
+        let addon = by("Complemento");
+        assert_eq!(raw_anchor_dirs(&e.p, addon), vec![main.to_string()], "su desinstalador vive ahí");
+        assert!(validate_anchor_dirs(&e.p, addon, &raw_anchor_dirs(&e.p, addon), &all).is_empty(), "pero la carpeta es de Main");
+        let solo = by("Solo");
+        assert_eq!(validate_anchor_dirs(&e.p, solo, &raw_anchor_dirs(&e.p, solo), &all), vec![r"C:\Program Files\Solo".to_string()]);
+    }
+}
