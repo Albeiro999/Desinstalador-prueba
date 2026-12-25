@@ -314,17 +314,38 @@ impl Engine {
         stats
     }
 
-    /// Icono del programa (a partir de `DisplayIcon` o del desinstalador).
+    /// Icono del programa: el que dice, el que guardó Windows Installer, el de su ejecutable o,
+    /// a falta de otro, el de su desinstalador.
     pub fn icon(&self, prog: &Program, size: u32) -> Option<IconImage> {
-        let candidates = [prog.display_icon.clone(), prog.uninstall_string.clone()];
-        for c in candidates.into_iter().flatten() {
-            let path = self.p.expand(&c);
-            let path = path.trim().trim_matches('"').to_string();
-            if let Some(img) = self.p.sys.file_icon(&path, size) {
-                return Some(img);
-            }
+        let from = |spec: String| self.p.sys.file_icon(self.p.expand(&spec).trim().trim_matches('"'), size);
+        let of = prog.display_icon.clone().and_then(from).or_else(|| self.msi_icon(prog).and_then(from));
+        of.or_else(|| self.main_exe(prog).and_then(from)).or_else(|| prog.uninstall_string.clone().and_then(from))
+    }
+
+    fn msi_icon(&self, prog: &Program) -> Option<String> {
+        let packed = cmdline::pack_guid(prog.msi_product_code.as_deref()?)?;
+        let places = [(Hive::LocalMachine, r"SOFTWARE\Classes\Installer\Products"), (Hive::CurrentUser, r"Software\Microsoft\Installer\Products")];
+        places.iter().find_map(|(h, base)| self.p.reg.value(*h, &format!(r"{base}\{packed}"), "ProductIcon")?.as_string()).filter(|s| !s.trim().is_empty())
+    }
+
+    /// El ejecutable de su carpeta que más parece el suyo: el que se llama como él o, si no, el mayor.
+    fn main_exe(&self, prog: &Program) -> Option<String> {
+        if prog.is_store() || scan::is_browser_app(prog) {
+            return None;
         }
-        None
+        let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+        let name = plain(&prog.name);
+        let dirs = self.raw_dirs(prog).into_iter().filter(|d| crate::safety::validate_anchor(&self.p, d, prog, &[]).is_ok());
+        dirs.flat_map(|d| [winpath::join(&d, "bin"), d])
+            .flat_map(|d| self.p.fs.list_dir(&d))
+            .filter(|e| !e.is_dir && winpath::extension(&e.name).as_deref() == Some("exe"))
+            .filter_map(|e| {
+                let stem = plain(&e.name[..e.name.len() - 4]);
+                let other = ["unins", "setup", "updat", "crash", "report", "helper", "install"].iter().any(|w| stem.contains(w));
+                (!other).then(|| ((stem.len() > 2 && name.contains(&stem), e.size), e.path))
+            })
+            .max_by(|a, b| a.0.cmp(&b.0))
+            .map(|(_, path)| path)
     }
 
     // ------------------------------------------------------------ Desinstalación
@@ -741,6 +762,25 @@ mod tests {
             e.p.fs.remove_dir_all(dir).unwrap();
         }
         assert_eq!(freed(), 9000);
+    }
+
+    #[test]
+    fn el_icono_que_no_se_dice_se_busca() {
+        let (dirs, reg, fs, t) = (KnownDirs::standard("Ana"), MemRegistry::new(), MemFs::new(), std::time::SystemTime::now());
+        for (file, size) in [("unins000.exe", 90), ("grande.exe", 80), ("FooPlayer.exe", 5), ("leeme.txt", 99), (r"bin\foo.exe", 6), (r"datos\otro.exe", 70)] {
+            fs.add_file(&format!(r"C:\Program Files\Foo\{file}"), size, t);
+        }
+        fs.add_file(r"C:\Program Files\Bar\uno.exe", 1, t).add_file(r"C:\Program Files\Bar\dos.exe", 2, t);
+        reg.put(Hive::LocalMachine, r"SOFTWARE\Classes\Installer\Products\68AB67CA330133017706CB5110E47A00", RegValue::sz("ProductIcon", r"C:\Windows\Installer\x.ico"));
+        let e = Engine::new(Platform { reg: Arc::new(reg), fs: Arc::new(fs), sys: Arc::new(NullSystem::default()), env: Arc::new(dirs.env_map()), dirs, demo: false });
+        let at = |name: &str, dir: &str| Program { id: name.into(), name: name.into(), install_location: Some(dir.into()), ..Default::default() };
+        assert_eq!(e.main_exe(&at("Foo Player 2", r"C:\Program Files\Foo")).as_deref(), Some(r"C:\Program Files\Foo\bin\foo.exe"), "se llama como él, y es el mayor de los dos");
+        assert_eq!(e.main_exe(&at("Bar", r"C:\Program Files\Bar")).as_deref(), Some(r"C:\Program Files\Bar\dos.exe"));
+        // Un sitio que no es suyo no dice nada.
+        assert_eq!(e.main_exe(&at("Mala", r"C:\Program Files")), None);
+        let msi = Program { msi_product_code: Some("{AC76BA86-1033-1033-7760-BC15014EA700}".into()), ..at("Msi", "") };
+        assert_eq!(e.msi_icon(&msi).as_deref(), Some(r"C:\Windows\Installer\x.ico"));
+        assert_eq!(e.msi_icon(&at("Foo", "")), None);
     }
 
     // ------------------------------------------------------------ Uso
