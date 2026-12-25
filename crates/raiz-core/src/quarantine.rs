@@ -86,6 +86,10 @@ pub(crate) const CAME_BACK: &str = "ha vuelto: ya no es una sobra";
 const HAS_PROGRAM: &str = "contiene un programa instalado: ";
 const OF_PROGRAM: &str = "es de un programa instalado: ";
 const NO_COPY: &str = "no se pudo guardar la copia: ";
+/// Pasa en un Windows sin `ProgramData`, o con las variables de entorno borradas.
+pub(crate) const NO_STORE: &str = "Windows no dice dónde está su carpeta ProgramData, y ahí es donde Raíz guarda las cosas";
+const NOT_KEPT: &str = "eso ya no está guardado";
+const NOT_NOTED: &str = "no se pudo apuntar, así que no se ha tocado";
 /// Lo que se avisa antes de vaciar algo caducado.
 const NOTICE_HOURS: i64 = 24;
 
@@ -102,6 +106,18 @@ pub(crate) const REASONS: &[(&str, &str)] = &[
     (HAS_PROGRAM, "it contains an installed program: "),
     (OF_PROGRAM, "it belongs to an installed program: "),
     (NO_COPY, "the copy could not be saved: "),
+    (NO_STORE, "Windows does not say where its ProgramData folder is, and that is where Raíz keeps things"),
+    (NOT_KEPT, "that is no longer kept"),
+    (NOT_NOTED, "it could not be written down, so it was left alone"),
+    ("no hay nada guardado con ese código: ", "nothing is kept under that code: "),
+    ("se borró para siempre: no hay copia", "it was deleted for good: there is no copy"),
+    ("no se pudo crear la carpeta ", "could not create the folder "),
+    ("no se pudo escribir en ", "could not write to "),
+    ("no se pudo leer ", "could not read "),
+    ("no se pudo vaciar ", "could not empty "),
+    ("no se pudo apuntar lo que se ha devuelto", "what was put back could not be written down"),
+    ("apunte dañado: ", "damaged record: "),
+    ("no lo escribió Raíz: ", "not written by Raíz: "),
     ("es de Windows: nunca se toca", "part of Windows: never touched"),
     ("solo se tocan entradas del PATH", "only PATH entries are touched"),
     ("clave demasiado grande para copiarla con seguridad", "key too large to copy safely"),
@@ -209,10 +225,10 @@ fn valid_id(id: &str) -> bool {
 
 fn record_dir(p: &Platform, id: &str) -> Result<String> {
     if !valid_id(id) {
-        bail!("identificador de cuarentena no válido: {id}");
+        bail!("no hay nada guardado con ese código: {id}");
     }
     if p.dirs.quarantine.is_empty() {
-        bail!("no hay carpeta de cuarentena");
+        bail!(NO_STORE);
     }
     Ok(winpath::join(&p.dirs.quarantine, id))
 }
@@ -260,7 +276,7 @@ fn load(p: &Platform, dir: &str) -> Result<Manifest> {
         bail!("no lo escribió Raíz: {path}");
     }
     let data = p.fs.read_file(&path, 64 << 20).with_context(|| format!("no se pudo leer {path}"))?;
-    let m: Manifest = serde_json::from_slice(&data).with_context(|| format!("manifiesto dañado: {path}"))?;
+    let m: Manifest = serde_json::from_slice(&data).with_context(|| format!("apunte dañado: {path}"))?;
     Ok(m)
 }
 
@@ -804,7 +820,7 @@ impl Run<'_> {
 /// `others`: los demás programas instalados, que nunca se tocan.
 pub fn execute(p: &Platform, name: &str, items: &[Leftover], others: &[Program], permanent: bool) -> Result<Record> {
     if p.dirs.quarantine.is_empty() {
-        bail!("no hay carpeta de cuarentena");
+        bail!(NO_STORE);
     }
     secure_store(p).and_then(|()| p.fs.create_dir_all(&p.dirs.quarantine)).with_context(|| format!("no se pudo crear la carpeta {}", p.dirs.quarantine))?;
     let (id, dir) = new_entry(p).with_context(|| format!("no se pudo escribir en {}", p.dirs.quarantine))?;
@@ -819,7 +835,7 @@ pub fn execute(p: &Platform, name: &str, items: &[Leftover], others: &[Program],
         user: p.sys.user_sid(),
         expiry_notice: None,
     };
-    save(p, &dir, &m).with_context(|| format!("no se pudo escribir en la cuarentena ({dir})"))?;
+    save(p, &dir, &m).with_context(|| format!("no se pudo escribir en {dir}"))?;
     let guard = Guard::new(p, others);
     let mut run = Run { p, dir, m, journal_ok: true };
 
@@ -833,7 +849,7 @@ pub fn execute(p: &Platform, name: &str, items: &[Leftover], others: &[Program],
                 target: it.target.clone(),
                 location: it.location(),
                 size: 0,
-                status: ItemStatus::Failed("no se pudo escribir el registro de la cuarentena".into()),
+                status: ItemStatus::Failed(NOT_NOTED.into()),
                 backup: Backup::None,
                 personal: false,
             });
@@ -960,7 +976,7 @@ pub fn restore(p: &Platform, id: &str) -> Result<RestoreReport> {
     let dir = record_dir(p, id)?;
     let mut m = load(p, &dir)?;
     if m.permanent {
-        bail!("Se borró definitivamente: no hay copia que restaurar.");
+        bail!("se borró para siempre: no hay copia");
     }
     let same_user = match (&m.user, p.sys.user_sid()) {
         (Some(a), Some(b)) => a.eq_ignore_ascii_case(&b),
@@ -987,7 +1003,7 @@ pub fn restore(p: &Platform, id: &str) -> Result<RestoreReport> {
         let _ = save(p, &dir, &m);
     }
     m.restored = rep.failed.is_empty();
-    save(p, &dir, &m).context("no se pudo actualizar el registro de la cuarentena")?;
+    save(p, &dir, &m).context("no se pudo apuntar lo que se ha devuelto")?;
     if m.restored {
         // Las copias ya no hacen falta; el manifiesto queda como historial.
         let bin = Remover::new(p, &dir);
@@ -1028,7 +1044,7 @@ pub fn list(p: &Platform) -> Vec<Record> {
 pub fn delete(p: &Platform, id: &str) -> Result<u64> {
     let dir = record_dir(p, id)?;
     if !p.fs.exists(&dir) {
-        bail!("no existe la entrada {id} en la cuarentena");
+        bail!(NOT_KEPT);
     }
     let bytes = p.fs.dir_size(&dir);
     Remover::new(p, &dir).tree(&dir).with_context(|| format!("no se pudo vaciar {dir}"))?;

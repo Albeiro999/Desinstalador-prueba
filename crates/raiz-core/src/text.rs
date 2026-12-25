@@ -263,13 +263,58 @@ pub fn evidence_text(lang: Lang, e: &Evidence) -> String {
     }
 }
 
+/// Fallos de fuera de la cuarentena que puede ver el usuario. Los que acaban en espacio llevan detrás el detalle.
+const REASONS: &[(&str, &str)] = &[
+    ("Raíz ya está trabajando en otra ventana. Espera a que termine.", "Raíz is already working in another window. Wait for it to finish."),
+    ("Windows no contestó a tiempo", "Windows did not answer in time"),
+    ("Windows no ha guardado el cambio", "Windows did not save the change"),
+    ("Windows no devolvió el proceso", "Windows did not return the process"),
+    ("Windows no pudo vaciar la papelera ", "Windows could not empty the Recycle Bin "),
+    ("Raíz se ejecuta con otra cuenta de Windows: la papelera que vería no es la de quien mira la pantalla", "Raíz runs with another Windows account: the Recycle Bin it would see is not the one of whoever is looking at the screen"),
+    ("ya no está: quizá lo quitó el propio programa", "it is gone: the program itself may have removed it"),
+    ("lo decide quien administra este equipo", "whoever manages this PC decides it"),
+    ("los servicios solo se enseñan", "services are only shown"),
+    ("clave de arranque desconocida", "unknown startup key"),
+    ("archivo de la carpeta Inicio no válido", "not a valid file of the Startup folder"),
+    ("tarea no válida", "not a valid task"),
+    ("app de la Store no válida", "not a valid Store app"),
+    ("estado desconocido", "unknown state"),
+    ("la tarea no quedó como se pidió", "the task did not end up as asked"),
+    ("carpeta de tareas: ", "task folder: "),
+    ("servicio de tareas: ", "task service: "),
+    ("conectar con las tareas: ", "connecting to the task service: "),
+    ("estado de la tarea: ", "task state: "),
+    ("cambiar la tarea: ", "changing the task: "),
+    ("tarea: ", "task: "),
+    ("COM no arrancó ", "COM did not start "),
+    ("el hilo de COM se cortó", "the COM thread stopped"),
+    ("no se encontró la carpeta de Windows", "the Windows folder was not found"),
+    ("no se pudieron leer las apps de la Store", "the Store apps could not be read"),
+    ("CreateProcessW devolvió handles inválidos", "CreateProcessW returned invalid handles"),
+    ("dirección no válida: ", "not a valid address: "),
+    ("tipo de valor no soportado: ", "unsupported value type: "),
+    ("no se pudo leer el historial", "the history could not be read"),
+    ("el historial es una carpeta", "the history is a folder"),
+    ("no se pudo consultar la última versión", "could not ask for the latest version"),
+    ("GitHub respondió algo que no se entiende", "GitHub answered something unexpected"),
+    ("GitHub no dio ninguna versión", "GitHub gave no version"),
+    ("el servidor respondió ", "the server answered "),
+    ("la respuesta es más grande de lo esperado", "the answer is bigger than expected"),
+    ("la respuesta tarda demasiado", "the answer takes too long"),
+];
+
 /// Motivo de un fallo del motor en el idioma de la interfaz. Los de Windows ya vienen en el
 /// idioma del equipo y se dejan como están.
 pub fn reason(lang: Lang, msg: &str) -> String {
     if lang == Lang::En {
-        for (es, en) in quarantine::REASONS {
-            if let Some(rest) = msg.strip_prefix(es).filter(|r| r.is_empty() || es.ends_with(' ')) {
+        for (es, en) in REASONS.iter().chain(quarantine::REASONS) {
+            let Some(rest) = msg.strip_prefix(es) else { continue };
+            if rest.is_empty() || es.ends_with(' ') {
                 return format!("{en}{rest}");
+            }
+            // `qué se hacía: por qué falló`
+            if let Some(cause) = rest.strip_prefix(": ") {
+                return format!("{en}: {}", reason(lang, cause));
             }
         }
     }
@@ -394,9 +439,51 @@ mod tests {
         assert_eq!(of("lo tiene abierto otro programa"), ("No se pudo: lo tiene abierto otro programa".into(), "Couldn't: another program has it open".into()));
         assert_eq!(of("contiene un programa instalado: Git").1, "Couldn't: it contains an installed program: Git");
         assert_eq!(of("Acceso denegado. (os error 5)").1, "Couldn't: Acceso denegado. (os error 5)");
-        for (es, en) in quarantine::REASONS {
-            assert_eq!(es.ends_with(": "), en.ends_with(": "), "{es}");
+        assert_eq!(reason(Lang::En, "Windows no contestó a tiempo: tarea no válida"), "Windows did not answer in time: not a valid task");
+        for (es, en) in REASONS.iter().chain(quarantine::REASONS) {
+            assert_eq!(es.ends_with(' '), en.ends_with(' '), "{es}");
         }
+    }
+
+    /// Un fallo escrito solo en español saldría así en la interfaz inglesa.
+    #[test]
+    fn todo_fallo_tiene_su_pareja_en_ingles() {
+        let files = [
+            include_str!("engine.rs"),
+            include_str!("history.rs"),
+            include_str!("quarantine.rs"),
+            include_str!("startup.rs"),
+            include_str!("update.rs"),
+            include_str!("sys/session.rs"),
+            include_str!("sys/shell.rs"),
+            include_str!("sys/windows.rs"),
+        ];
+        let marks = ["bail!(", "anyhow!(", ".context(", "with_context(|| format!(", "Error::other(", "Error::other(format!(", "Err(", "Failed(", "invalid(", "com_error(", "NotFound, ", "InvalidInput, ", "InvalidInput, format!(", "InvalidData, ", "TimedOut, ", "Unsupported, ", "PermissionDenied, "];
+        // Lo que nunca llega a la pantalla.
+        let inner = ["no se puede borrar la raíz de una rama", "acceso directo", "leer el acceso directo", "resolver el acceso directo", "destino del acceso directo"];
+        let (mut seen, mut bad) = (0, Vec::new());
+        for code in files {
+            let code = code.split("\nmod tests").next().unwrap_or(code);
+            for line in code.lines().filter(|l| !l.trim_start().starts_with("//")) {
+                for (at, _) in line.match_indices('"') {
+                    if !marks.iter().any(|m| line[..at].ends_with(m)) {
+                        continue;
+                    }
+                    let text = line[at + 1..].split('"').next().unwrap_or("");
+                    let fixed = text.split('{').next().unwrap_or("");
+                    if fixed.is_empty() || inner.contains(&fixed) {
+                        continue;
+                    }
+                    seen += 1;
+                    let shown = if line[..at].ends_with("com_error(") { format!("{fixed}: ") } else { fixed.to_string() };
+                    if reason(Lang::En, &shown) == shown {
+                        bad.push(text.to_string());
+                    }
+                }
+            }
+        }
+        assert!(seen > 25, "solo {seen}");
+        assert!(bad.is_empty(), "sin pareja en inglés: {bad:#?}");
     }
 
     #[test]

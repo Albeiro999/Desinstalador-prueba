@@ -114,7 +114,7 @@ pub fn list(ui: &mut Ui, lang: Lang, report: &mut ScanReport, st: &mut ReviewSta
         ui.add_space(8.0);
     }
     if edit {
-        out.changed |= more(ui, lang, report);
+        out.changed |= more(ui, lang, report, by);
     }
     if !report.excluded.is_empty() {
         excluded(ui, lang, &report.excluded, st);
@@ -123,7 +123,7 @@ pub fn list(ui: &mut Ui, lang: Lang, report: &mut ScanReport, st: &mut ReviewSta
 }
 
 /// Lo que parece suyo y no está marcado: marcarlo todo cuesta un clic.
-fn more(ui: &mut Ui, lang: Lang, report: &mut ScanReport) -> bool {
+fn more(ui: &mut Ui, lang: Lang, report: &mut ScanReport, by: By) -> bool {
     let p = Palette::of(ui);
     let rest = |i: &&mut Leftover| i.confidence == Confidence::Medium && i.personal.is_none() && !i.selected;
     let (n, bytes) = report.items.iter_mut().filter(rest).fold((0, 0u64), |(n, b), i| (n + 1, b.saturating_add(i.size)));
@@ -136,7 +136,10 @@ fn more(ui: &mut Ui, lang: Lang, report: &mut ScanReport) -> bool {
             ui.spacing_mut().item_spacing.x = 10.0;
             ui.set_min_width(ui.available_width());
             ui.label(RichText::new(icons::QUESTION).font(theme::icon(19.0)).color(p.warn));
-            let mut text = lang.count(n, ("cosa sin marcar parece suya", "cosas sin marcar parecen suyas"), ("unticked thing looks like it belongs to it", "unticked things look like they belong to it"));
+            let mut text = match by {
+                By::Owner => lang.count(n, ("cosa sin marcar parece de estos programas", "cosas sin marcar parecen de estos programas"), ("unticked thing seems to belong to these programs", "unticked things seem to belong to these programs")),
+                By::Category => lang.count(n, ("cosa sin marcar parece suya", "cosas sin marcar parecen suyas"), ("unticked thing seems to belong to it", "unticked things seem to belong to it")),
+            };
             if bytes > 0 {
                 text += &format!(" ({})", fmt_size(lang, bytes));
             }

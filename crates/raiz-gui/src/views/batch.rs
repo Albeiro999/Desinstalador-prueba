@@ -164,8 +164,8 @@ impl RaizApp {
                 }
                 let kept = b.sums().1;
                 if kept > 0 {
-                    let text = if b.kept == Kept::Emptying { lang.pick("Vaciando…", "Emptying…").to_string() } else { lang.fill("Liberar también esos {}", "Free those {} too", &[&fmt_size(lang, kept)]) };
-                    if kit::btn(&text).enabled(b.kept == Kept::Yes).show(ui).on_hover_text(lang.pick("Borra para siempre lo guardado de estos programas. Ya no se podrá devolver.", "Permanently deletes what is kept from these programs. It cannot be put back.")).clicked() {
+                    let text = if b.kept == Kept::Emptying { lang.pick("Vaciando…", "Emptying…").to_string() } else { lang.fill("Borrar ya esos {} para siempre", "Delete those {} for good now", &[&fmt_size(lang, kept)]) };
+                    if kit::btn(&text).enabled(b.kept == Kept::Yes).show(ui).on_hover_text(lang.pick("Lo guardado de estos programas ya no se podrá devolver.", "What is kept from these programs can no longer be put back.")).clicked() {
                         *act = Some(Act::Empty);
                     }
                 }
@@ -228,10 +228,12 @@ impl RaizApp {
             if b.finished && gone > 0 {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 14.0;
-                    kit::figure(ui, lang.pick("Liberado ya", "Freed now"), &fmt_size(lang, freed), lang.pick("en tu disco", "on your disk"), p.accent);
+                    if freed > 0 || kept == 0 {
+                        kit::figure(ui, lang.pick("Liberado ya", "Freed now"), &fmt_size(lang, freed), lang.pick("en tu disco", "on your disk"), p.accent);
+                    }
                     if kept > 0 {
                         let days = lang.count(self.settings.quarantine_days as usize, ("día", "días"), ("day", "days"));
-                        kit::figure(ui, lang.pick("Guardado por si acaso", "Kept just in case"), &fmt_size(lang, kept), &lang.fill("se libera solo en {}", "freed by itself in {}", &[&days]), p.dim);
+                        kit::figure(ui, lang.pick("Guardado por si acaso", "Kept just in case"), &fmt_size(lang, kept), &lang.fill("se borra al abrir Raíz, pasados {}", "deleted when you open Raíz, after {}", &[&days]), p.dim);
                     }
                 });
                 ui.add_space(12.0);
@@ -358,7 +360,7 @@ fn status_text(lang: Lang, s: &BatchStatus) -> String {
         BatchStatus::StillInstalled => lang.pick("Sigue instalado: su desinstalador no llegó al final.", "Still installed: its uninstaller did not finish.").into(),
         BatchStatus::NoUninstaller => lang.pick("No tiene desinstalador. Raíz puede quitarlo sin él.", "It has no uninstaller. Raíz can remove it without one.").into(),
         BatchStatus::NeedsAdmin => lang.pick("Su desinstalador pide permisos de administrador: hazlo aparte.", "Its uninstaller asks for administrator permissions: do it separately.").into(),
-        BatchStatus::Error(e) => i18n::reason(lang, e),
+        BatchStatus::Error(e) => i18n::fail(lang, e),
         BatchStatus::Skipped => lang.pick("Saltado", "Skipped").into(),
         BatchStatus::Cancelled => lang.pick("No se ha tocado", "Not touched").into(),
     }
@@ -386,7 +388,8 @@ fn batch_row(ui: &mut Ui, lang: Lang, it: &Item, i: usize, finished: bool, act: 
     let mark = |icon: &str, c: Color32| painter.text(pos2(right - 10.0, y), Align2::CENTER_CENTER, icon, theme::icon_fill(20.0), c);
     match &it.status {
         s if s.running() => {
-            ui.put(Rect::from_center_size(pos2(right - 10.0, y), Vec2::splat(20.0)), egui::Spinner::new().size(18.0).color(p.accent));
+            // Pintado, no colocado: `put` movería el sitio de la fila siguiente.
+            egui::Spinner::new().color(p.accent).paint_at(ui, Rect::from_center_size(pos2(right - 10.0, y), Vec2::splat(18.0)));
         }
         BatchStatus::Done { bytes, freed, .. } => {
             mark(icons::CHECK_CIRCLE, p.accent);

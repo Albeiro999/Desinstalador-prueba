@@ -7,7 +7,7 @@ use raiz_core::update::{REPO, VERSION};
 use raiz_core::{menu, winpath};
 
 use crate::app::{Confirm, RaizApp, ToastKind, logo};
-use crate::i18n::{Lang, fmt_ago};
+use crate::i18n::{self, Lang, fmt_ago};
 use crate::settings::{LangPref, Motion, TextSize, ThemePref};
 use crate::theme::{self, Palette, Soil};
 use crate::{icons, kit};
@@ -76,7 +76,7 @@ impl RaizApp {
         });
         let name = lang.pick("Animaciones", "Animations");
         row(ui, name, "", |ui| {
-            kit::segmented(ui, name, &[(Motion::Auto, auto), (Motion::On, lang.pick("Sí", "On")), (Motion::Off, "No")], &mut s.motion);
+            kit::segmented(ui, name, &[(Motion::Auto, auto), (Motion::On, lang.pick("Sí", "On")), (Motion::Off, lang.pick("No", "Off"))], &mut s.motion);
         });
     }
 
@@ -130,7 +130,7 @@ impl RaizApp {
             return;
         }
         if let Err(e) = menu::set(&p, &exe, menu_text(lang), on) {
-            self.toast(ctx, ToastKind::Error, e.to_string());
+            self.toast(ctx, ToastKind::Error, i18n::fail(lang, &e.to_string()));
         }
         self.menu = menu::is_on(&p);
     }
@@ -193,7 +193,7 @@ impl RaizApp {
                 && kit::link(ui, lang.pick("Archivo de registro", "Log file")).on_hover_text(lang.pick("Lo que Raíz ha ido haciendo. Sirve para contar un fallo.", "What Raíz has been doing. Useful to report a problem.")).clicked()
                 && let Err(e) = self.engine.p.sys.show_in_explorer(&log.to_string_lossy()) {
                 let ctx = ui.ctx().clone();
-                self.toast(&ctx, ToastKind::Error, e.to_string());
+                self.toast(&ctx, ToastKind::Error, i18n::fail(lang, &e.to_string()));
             }
         });
         if let Some(url) = open {
