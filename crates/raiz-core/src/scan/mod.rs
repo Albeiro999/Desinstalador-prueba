@@ -19,6 +19,8 @@ use Hive::{CurrentUser as HKCU, LocalMachine as HKLM};
 
 /// Diferencia máxima (segundos) para considerar que algo se creó «a la vez» que el programa.
 const TIME_WINDOW_SECS: i64 = 600;
+/// Con esta diferencia como mucho parece del mismo instalador. Más allá, lo pudo crear cualquiera.
+const SAME_MOMENT_SECS: i64 = 120;
 
 mod traces;
 
@@ -716,7 +718,8 @@ impl<'a> Ctx<'a> {
                 if !names::is_distinctive(&key) || self.keys.vendor_match(&e.name) {
                     continue;
                 }
-                self.add(LeftoverKind::Folder, Target::Path { path: e.path.clone(), is_dir: true }, Confidence::Medium, Evidence::CreatedWithInstall { delta_secs: delta });
+                let conf = if delta.abs() <= SAME_MOMENT_SECS { Confidence::Medium } else { Confidence::Low };
+                self.add(LeftoverKind::Folder, Target::Path { path: e.path.clone(), is_dir: true }, conf, Evidence::CreatedWithInstall { delta_secs: delta });
             }
         }
     }

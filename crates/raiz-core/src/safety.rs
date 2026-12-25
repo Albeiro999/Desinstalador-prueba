@@ -16,6 +16,14 @@ const WINDOWS_PROGRAM_DIRS: &[&str] = &[
     "microsoft.net", "msbuild", "dotnet", "package cache",
 ];
 
+/// Carpetas de primer nivel en los datos de programa y de usuario que crea Windows, o donde guardan
+/// cosas muchos programas a la vez. Lo de dentro sí se puede quitar, con pruebas.
+const WINDOWS_DATA_DIRS: &[&str] = &[
+    "comms", "connecteddevicesplatform", "crashdumps", "d3dscache", "elevateddiagnostics", "package cache", "packages",
+    "peerdistrepub", "placeholdertilelogofolder", "programs", "publishers", "regid.1991-06.com.microsoft",
+    "softwaredistribution", "ssh", "usoprivate", "usoshared", "virtualstore", "windowsholographicdevices",
+];
+
 /// Carpetas raíz que nunca se borran enteras (sí cosas dentro de ellas, con pruebas).
 fn root_dirs(d: &KnownDirs) -> Vec<&str> {
     vec![
@@ -114,7 +122,11 @@ pub fn is_protected_path_dirs(d: &KnownDirs, path: &str) -> bool {
         if base.is_empty() {
             continue;
         }
-        let ms = format!("{}\\microsoft", norm(base));
+        let base = norm(base);
+        if n.strip_prefix(&format!("{base}\\")).is_some_and(|name| WINDOWS_DATA_DIRS.contains(&name)) {
+            return true;
+        }
+        let ms = format!("{base}\\microsoft");
         if n == ms {
             return true;
         }
@@ -143,8 +155,7 @@ pub fn is_protected_path_dirs(d: &KnownDirs, path: &str) -> bool {
             return true;
         }
     }
-    // Paquetes de Microsoft Store: los gestiona Windows.
-    !d.local_app_data.is_empty() && n == format!("{}\\packages", norm(&d.local_app_data))
+    false
 }
 
 /// ¿Es la carpeta de UN informe de cuelgue (`...\WER\ReportArchive\AppCrash_x`)? Es lo único
@@ -378,7 +389,7 @@ mod tests {
             r"C:\ProgramData\Raiz\quarantine\x", r"C:\Users\Ana\AppData\Local\Raiz\raiz.log", r"C:\Users\Ana\AppData\Roaming\Raiz", r"C:\Users\Ana\AppData\Local\Packages", r"D:\", r"\\server\share",
             r"C:\Program Files\Foo\..\..\Windows", r"C:\Windows.\System32", r"C:\PROGRA~1\WINDOW~1",
             r"C:\PROGRA~1\COMMON~1", r"C:\Users\Bob", r"C:\Users\Ana\OneDrive", r"C:\Users\Ana\source",
-            r"C:\Users\Bob\Documents",
+            r"C:\Users\Bob\Documents", r"C:\Users\Ana\AppData\Local\D3DSCache", r"C:\ProgramData\Package Cache", r"C:\Users\Ana\AppData\Local\VirtualStore",
         ] {
             assert!(is_protected_path_dirs(&d, p), "debería estar protegida: {p}");
         }
@@ -387,7 +398,7 @@ mod tests {
             r"C:\Users\Ana\AppData\Roaming\Mozilla\Firefox", r"C:\ProgramData\SearchBoost",
             r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Firefox.lnk",
             r"C:\Users\Ana\AppData\Local\Packages\Microsoft.MicrosoftSolitaireCollection_8wekyb3d8bbwe",
-            r"D:\Juegos\Hollow Grove",
+            r"D:\Juegos\Hollow Grove", r"C:\Users\Ana\AppData\Local\Programs\Cosa", r"C:\ProgramData\Package Cache\{5a1b}",
         ] {
             assert!(!is_protected_path_dirs(&d, p), "no debería estar protegida: {p}");
         }

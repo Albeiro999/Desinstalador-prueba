@@ -248,7 +248,11 @@ pub fn evidence_text(lang: Lang, e: &Evidence) -> String {
         TaskCommand { command } => lang.fill("Ejecuta un archivo suyo: {}", "It runs one of its files: {}", &[command]),
         ExactName { name } => lang.fill("Se llama exactamente igual: «{}»", "It has exactly the same name: “{}”", &[name]),
         VendorAndProduct { vendor, product } => lang.fill("Coinciden el fabricante y el programa: {}\\{}", "The maker and the program match: {}\\{}", &[vendor, product]),
-        CreatedWithInstall { delta_secs } => lang.fill("Se creó a la vez que el programa ({} s de diferencia).", "It was created together with the program ({} s apart).", &[&delta_secs.abs()]),
+        CreatedWithInstall { delta_secs } => {
+            let s = delta_secs.abs();
+            let apart = if s < 90 { format!("{s} s") } else { format!("{} min", (s + 30) / 60) };
+            lang.fill("Se creó a la vez que el programa ({} de diferencia).", "It was created together with the program ({} apart).", &[&apart])
+        }
         PartialName { name } => lang.fill("El nombre se parece («{}»), pero no hay más pruebas.", "The name looks similar (“{}”), but there is no other proof.", &[name]),
         EmptyAfterCleanup => lang.pick("Quedará vacía al quitar lo demás. Si le queda algo, no se toca.", "It will be empty once the rest is gone. If anything is left in it, it stays.").into(),
         MsiProductCode { code } => lang.fill("Lo apuntó Windows al instalarlo ({}).", "Windows wrote it when installing it ({}).", &[code]),

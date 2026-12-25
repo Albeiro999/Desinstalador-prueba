@@ -44,13 +44,18 @@ impl Pc {
         self
     }
 
-    /// Lo que Raíz marca solo al quitar `nombre` sin su desinstalador.
-    fn marcado(&self, nombre: &str) -> Vec<String> {
+    /// Lo que Raíz encuentra al quitar `nombre` sin su desinstalador.
+    fn informe(&self, nombre: &str) -> ScanReport {
         let dirs = KnownDirs::standard("Ana");
         let e = Engine::new(Platform { reg: self.reg.clone(), fs: self.fs.clone(), sys: Arc::new(NullSystem::default()), env: Arc::new(dirs.env_map()), dirs, demo: true });
         let prog = e.programs().into_iter().find(|p| p.name == nombre).expect("instalado");
         let anchors = e.prepare(&prog);
-        let r = e.scan(&prog, &anchors, ScanMode::Forced, &|_| {});
+        e.scan(&prog, &anchors, ScanMode::Forced, &|_| {})
+    }
+
+    /// Lo que Raíz marca solo.
+    fn marcado(&self, nombre: &str) -> Vec<String> {
+        let r = self.informe(nombre);
         // Las «si queda vacía» no se llevan nada de nadie.
         let takes = |i: &&Leftover| i.selected && !matches!(i.target, Target::DirIfEmpty { .. } | Target::KeyIfEmpty { .. });
         r.items.iter().filter(takes).map(|i| i.location().to_lowercase()).collect()
@@ -324,4 +329,21 @@ fn con_la_beta_instalada_se_quita_lo_de_la_normal_y_nada_de_la_beta() {
     let m = pc(false).marcado("Acme Navegador");
     no_marca(&m, r"roaming\acme");
     no_marca(&m, r"hkcu\software\acme");
+}
+
+/// Crearse a la misma hora es poca prueba: a los 9 minutos lo pudo crear cualquiera, y lo de Windows ni se enseña.
+#[test]
+fn coincidir_en_la_hora_es_poca_prueba() {
+    let pc = Pc::new();
+    let t = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    pc.programa("Cosa", &[("DisplayName", "Cosa Fina"), ("InstallLocation", r"C:\Program Files\Cosa Fina")]);
+    for (dir, after) in [(r"C:\Program Files\Cosa Fina", 0), (r"C:\ProgramData\Lumbrera", 40), (r"C:\ProgramData\Gestoria", 540), (r"C:\Users\Ana\AppData\Local\D3DSCache", 5), (r"C:\ProgramData\Tardona", 700)] {
+        pc.fs.add_dir(dir, t + std::time::Duration::from_secs(after));
+    }
+    let r = pc.informe("Cosa Fina");
+    let conf = |name: &str| r.items.iter().find(|i| i.location().ends_with(name)).map(|i| (i.confidence, i.selected));
+    assert_eq!(conf("Lumbrera"), Some((Confidence::Medium, false)));
+    assert_eq!(conf("Gestoria"), Some((Confidence::Low, false)));
+    assert_eq!(conf("D3DSCache"), None);
+    assert_eq!(conf("Tardona"), None);
 }
