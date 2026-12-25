@@ -28,3 +28,60 @@ jobs:
         with:
           name: capturas-${{ matrix.parte }}
           path: capturas/
+  mutantes:
+    strategy:
+      fail-fast: false
+      matrix:
+        rotura: [comillas, datos, version]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          name: raiz-windows-x64
+          path: target/release
+          run-id: 51845033105
+          github-token: ${{ github.token }}
+      - shell: pwsh
+        run: |
+          $iss = Get-Content installer\raiz.iss -Raw
+          $version = "0.1.2"
+          switch ("${{ matrix.rotura }}") {
+            "comillas" { $nuevo = $iss.Replace('""{app}\raiz.exe"" --target ""%1""', '{app}\raiz.exe --target %1') }
+            "datos" { $nuevo = $iss.Replace('    DeleteData(Store);', "    Log('nada');") }
+            "version" { $nuevo = $iss; $version = "9.9.9" }
+          }
+          if ("${{ matrix.rotura }}" -ne "version" -and $nuevo -ceq $iss) { throw "la rotura no cambia nada" }
+          Set-Content installer\raiz.iss $nuevo -Encoding utf8BOM
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=$version" "/DBinDir=target\release" "/Odist" installer\raiz.iss
+          if ($LASTEXITCODE) { exit 1 }
+          pwsh -NoProfile -File .github\scripts\installer-test.ps1 -Setup dist\Raiz-instalador.exe
+          $code = $LASTEXITCODE
+          Write-Host "=== installer-test salió con $code"
+          if ($code -ne 1) { exit 1 }
+          exit 0
+  versiones:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - shell: pwsh
+        run: |
+          $toml = Get-Content Cargo.toml -Raw
+          foreach ($v in "1.10.0", "1.0.0-beta.1") {
+            Set-Content Cargo.toml ($toml -replace '(?m)^version = "[^"]+"', "version = `"$v`"")
+            cargo build -p raiz-cli -p raiz-gui
+            if ($LASTEXITCODE) { exit 1 }
+            foreach ($exe in "raiz", "raiz-cli") {
+              $i = (Get-Item "target\debug\$exe.exe").VersionInfo
+              Write-Host "$v $exe -> FileVersion $($i.FileVersion) ProductVersion $($i.ProductVersion) numérica $($i.FileVersionRaw)"
+              if ($i.FileVersion -ne $v) { exit 1 }
+            }
+            & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=$v" "/DBinDir=target\debug" "/Odist" installer\raiz.iss
+            if ($LASTEXITCODE) { exit 1 }
+            $i = (Get-Item dist\Raiz-instalador.exe).VersionInfo
+            Write-Host "$v instalador -> ProductVersion $($i.ProductVersion) numérica $($i.FileVersionRaw)"
+          }

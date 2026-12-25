@@ -120,6 +120,12 @@ if ($Part -eq "casos") {
   Run "actualizar" $setup $silent; State "tras actualizar"
   Clean
 
+  Write-Host "=== menú puesto en Ajustes, actualizar en ventana"
+  Run "sin menú" $setup ($silent + "/MERGETASKS=`"!menu`""); $keys | ForEach-Object { New-Item "$_\command" -Force | Out-Null }
+  Start-Process $setup -ArgumentList "/LANG=es"; Start-Sleep 6; Shot "es-actualizar-tareas"; Texts "Raiz-instalador*"
+  Press "Raiz-instalador*" "Cancelar"; Start-Sleep 2; Press "Raiz-instalador*" "^(&)?S(í|i)$"; Start-Sleep 3
+  Clean
+
   Write-Host "=== Raíz abierta"
   foreach ($name in "RaizEnMarcha", "Global\RaizEnMarcha") {
     Write-Host "--- marca $name"
@@ -132,6 +138,7 @@ if ($Part -eq "casos") {
     Run "instalar" $setup $silent
     $m = New-Object System.Threading.Mutex($false, $name)
     Run "desinstalar-silencio" "$app\unins000.exe" $silent; Start-Sleep 3; State "abierta"
+    if (-not (Test-Path "$app\unins000.exe")) { $m.Dispose(); Run "reinstalar" $setup $silent; $m = New-Object System.Threading.Mutex($false, $name) }
     Run "desinstalar-sin-suprimir" "$app\unins000.exe" "/VERYSILENT" 45; Start-Sleep 3; State "abierta"
     $m.Dispose()
     Clean
