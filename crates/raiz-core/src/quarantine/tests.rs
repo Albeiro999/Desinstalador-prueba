@@ -475,10 +475,70 @@ fn restore_never_overwrites_newer_data() {
     reg.put(Hive::CurrentUser, run, RegValue::sz("Foo", r"C:\Foo\new.exe"));
     reg.put(Hive::CurrentUser, r"Software\Foo", RegValue::sz("Theme", "light"));
     let rep = restore(&p, &rec.id).unwrap();
-    assert_eq!(rep.failed.len(), 1, "{rep:?}");
+    // Fallan los dos: en la clave hay un valor distinto y la copia con el viejo aún hace falta.
+    assert_eq!(rep.failed.len(), 2, "{rep:?}");
+    assert!(rep.failed.iter().all(|f| f.1 == NEWER_VALUE), "{rep:?}");
+    assert!(!list(&p)[0].restored);
     assert_eq!(reg.string(Hive::CurrentUser, run, "Foo").unwrap(), r"C:\Foo\new.exe");
     assert_eq!(reg.string(Hive::CurrentUser, r"Software\Foo", "Theme").unwrap(), "light");
     // Una restauración fallida no se vacía sola.
     assert_eq!(purge_older_than(&p, 0).unwrap(), 0);
     assert_eq!(list(&p).len(), 1);
+}
+
+#[test]
+fn completar_lo_a_medias_no_tira_la_copia_de_lo_que_ha_cambiado() {
+    // Algo en uso deja la carpeta a medias; el programa vuelve a escribir un archivo que ya se
+    // había quitado. Devolver no lo pisa, pero la copia con lo de antes tiene que quedarse.
+    let (p, _reg, fs) = mem_platform();
+    let (dir, free, busy) = busy_dir(&fs, &p.dirs.app_data);
+    fs.locked.lock().unwrap().push(busy.clone());
+    let rec = execute(&p, "Foo", &[folder(&dir)], &[], false).unwrap();
+    assert_eq!(rec.items[0].status, ItemStatus::Failed(IN_USE.into()));
+    fs.write_file(&free, b"ajustes de fabrica").unwrap();
+
+    let rep = restore(&p, &rec.id).unwrap();
+    assert_eq!(rep.failed.len(), 1, "{rep:?}");
+    assert_eq!(rep.failed[0].1, OCCUPIED);
+    assert_eq!(fs.read_file(&free, 100).unwrap(), b"ajustes de fabrica");
+    let copy = winpath::join(&winpath::join(&p.dirs.quarantine, &rec.id), r"files\0\Foo\a.dat");
+    assert_eq!(fs.stat(&copy).unwrap().size, 100, "se ha tirado la única copia del original");
+    // Quitado el nuevo, se puede devolver el de antes.
+    fs.remove_file(&free).unwrap();
+    assert!(restore(&p, &rec.id).unwrap().failed.is_empty());
+    assert_eq!(fs.stat(&free).unwrap().size, 100);
+}
+
+#[test]
+fn lo_tuyo_quitado_a_medias_tampoco_caduca() {
+    // Una carpeta con partidas guardadas y un archivo en uso: parte ya solo está en la copia.
+    let (p, _reg, fs) = mem_platform();
+    let (dir, free, busy) = busy_dir(&fs, &p.dirs.app_data);
+    fs.locked.lock().unwrap().push(busy);
+    let mut mine = folder(&dir);
+    mine.personal = Some(Personal::SavedGames);
+    let rec = execute(&p, "Foo", &[mine], &[], false).unwrap();
+    assert!(matches!(rec.items[0].status, ItemStatus::Failed(_)) && !fs.exists(&free));
+    assert!(rec.personal, "tiene cosas del usuario guardadas");
+    assert_eq!(rec.bytes, 150, "la copia ocupa sitio y hay que decirlo");
+    let later = Utc::now() + chrono::Duration::days(200);
+    expire(&p, 7, later).unwrap();
+    assert_eq!(expire(&p, 7, later + chrono::Duration::days(2)).unwrap(), 0);
+    assert_eq!(list(&p).len(), 1);
+}
+
+#[test]
+#[ignore = "crítico: los días que se guarda son de cada cuenta y la cuarentena es del equipo"]
+fn una_cuenta_no_vacia_antes_de_tiempo_lo_de_otra() {
+    // Ana tiene puesto 90 días; Leo, los 7 de serie. Leo abre Raíz dos días seguidos.
+    let (mut p, _reg, fs) = mem_platform();
+    let sys = Arc::new(NullSystem::default());
+    p.sys = sys.clone();
+    *sys.sid.lock().unwrap() = Some("S-1-5-21-1-1001".into());
+    removed(&p, &fs, "DeAna");
+    *sys.sid.lock().unwrap() = Some("S-1-5-21-1-1002".into());
+    let later = Utc::now() + chrono::Duration::days(8);
+    expire(&p, 7, later).unwrap();
+    expire(&p, 7, later + chrono::Duration::days(2)).unwrap();
+    assert_eq!(list(&p).len(), 1, "a Ana aún le quedaban 80 días");
 }

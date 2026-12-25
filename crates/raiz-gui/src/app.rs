@@ -403,6 +403,7 @@ impl RaizApp {
         }
         match op {
             QOp::Restored { id, name, result: Ok(rep) } => {
+                // Con algo sin devolver no se da por hecho: `restore_notes` cuenta qué falta.
                 if rep.failed.is_empty() {
                     let text = match self.history.kind_of(&id) {
                         // El programa se lo llevó su desinstalador: solo vuelven sus restos.
