@@ -2657,6 +2657,7 @@ dependencies = [
  "chrono",
  "clap",
  "ctrlc",
+ "embed-resource",
  "raiz-core",
  "serde_json",
  "windows-sys 0.61.2",

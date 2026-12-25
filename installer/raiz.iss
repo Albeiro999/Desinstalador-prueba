@@ -1,0 +1,162 @@
+﻿; Instalador de Raíz (Inno Setup 6.7). Desde la raíz del repositorio:
+;   ISCC.exe "/DAppVersion=1.2.3" "/DBinDir=target\release" "/Odist" installer\raiz.iss
+
+#define Repo "https://github.com/Albeiro999/Desinstalador-prueba"
+
+[Setup]
+; No cambiar nunca: es como Windows reconoce que Raíz ya está instalado.
+AppId={{A9C71637-4777-479D-A9A1-D8D85AA96070}
+AppName=Raíz
+AppVersion={#AppVersion}
+AppPublisher=Raíz
+AppPublisherURL={#Repo}
+AppSupportURL={#Repo}/issues
+AppUpdatesURL={#Repo}/releases
+AppMutex=RaizEnMarcha
+VersionInfoVersion={#AppVersion}
+VersionInfoProductName=Raíz
+VersionInfoProductTextVersion={#AppVersion}
+VersionInfoCompany=Raíz
+VersionInfoDescription=Raíz
+VersionInfoCopyright=MIT License
+PrivilegesRequired=admin
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0
+DefaultDirName={autopf}\Raiz
+DisableDirPage=auto
+DisableProgramGroupPage=yes
+DisableReadyPage=yes
+UninstallDisplayName=Raíz
+UninstallDisplayIcon={app}\raiz.exe
+ChangesAssociations=yes
+; Los datos de cada cuenta se borran a propósito (ver [Code]).
+UsedUserAreasWarning=no
+SourceDir=..
+OutputBaseFilename=Raiz-instalador
+SetupIconFile=crates\raiz-gui\assets\raiz.ico
+WizardStyle=modern dynamic
+Compression=lzma2/max
+SolidCompression=yes
+ShowLanguageDialog=auto
+
+[Languages]
+Name: "en"; MessagesFile: "compiler:Default.isl"
+Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
+
+[CustomMessages]
+en.MenuTask=Add "Uninstall with Raíz" to the File Explorer right-click menu
+es.MenuTask=Añadir «Desinstalar con Raíz» al botón derecho del Explorador
+en.MenuVerb=Uninstall with Raíz
+es.MenuVerb=Desinstalar con Raíz
+en.KeptQuestion=Raíz still keeps, just in case, things you removed. Delete them too?%n%nIf you leave them, you can get them back by installing Raíz again.%n%nIf you delete them, they are gone for good.
+es.KeptQuestion=Raíz aún guarda por si acaso cosas que quitaste. ¿Borrarlas también?%n%nSi las dejas, podrás devolverlas instalando Raíz otra vez.%n%nSi las borras, es para siempre.
+
+[Tasks]
+Name: "desktop"; Description: "{cm:CreateDesktopIcon}"
+Name: "menu"; Description: "{cm:MenuTask}"
+
+[Files]
+Source: "{#BinDir}\raiz.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BinDir}\raiz-cli.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "LICENCIAS-DE-TERCEROS.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+
+[Icons]
+Name: "{autoprograms}\Raíz"; Filename: "{app}\raiz.exe"
+Name: "{autodesktop}\Raíz"; Filename: "{app}\raiz.exe"; Tasks: desktop
+
+[Registry]
+Root: HKLM; Subkey: "Software\Classes\exefile\shell"; Flags: uninsdeletekeyifempty; Tasks: menu
+Root: HKLM; Subkey: "Software\Classes\exefile\shell\Raiz"; ValueType: string; ValueData: "{cm:MenuVerb}"; Flags: uninsdeletekey; Tasks: menu
+Root: HKLM; Subkey: "Software\Classes\exefile\shell\Raiz"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\raiz.exe"",0"; Tasks: menu
+Root: HKLM; Subkey: "Software\Classes\exefile\shell\Raiz"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Single"; Tasks: menu
+Root: HKLM; Subkey: "Software\Classes\exefile\shell\Raiz\command"; ValueType: string; ValueData: """{app}\raiz.exe"" --target ""%1"""; Tasks: menu
+Root: HKLM; Subkey: "Software\Classes\exefile\shell\Raiz"; Flags: deletekey dontcreatekey; Tasks: not menu
+Root: HKLM; Subkey: "Software\Classes\lnkfile\shell"; Flags: uninsdeletekeyifempty; Tasks: menu
+Root: HKLM; Subkey: "Software\Classes\lnkfile\shell\Raiz"; ValueType: string; ValueData: "{cm:MenuVerb}"; Flags: uninsdeletekey; Tasks: menu
+Root: HKLM; Subkey: "Software\Classes\lnkfile\shell\Raiz"; ValueType: string; ValueName: "Icon"; ValueData: """{app}\raiz.exe"",0"; Tasks: menu
+Root: HKLM; Subkey: "Software\Classes\lnkfile\shell\Raiz"; ValueType: string; ValueName: "MultiSelectModel"; ValueData: "Single"; Tasks: menu
+Root: HKLM; Subkey: "Software\Classes\lnkfile\shell\Raiz\command"; ValueType: string; ValueData: """{app}\raiz.exe"" --target ""%1"""; Tasks: menu
+Root: HKLM; Subkey: "Software\Classes\lnkfile\shell\Raiz"; Flags: deletekey dontcreatekey; Tasks: not menu
+
+[Run]
+Filename: "{app}\raiz.exe"; Description: "{cm:LaunchProgram,Raíz}"; Flags: postinstall nowait skipifsilent runascurrentuser
+
+[Code]
+function HasContent(const Dir: String): Boolean;
+var
+  Item: TFindRec;
+begin
+  Result := False;
+  if not FindFirst(Dir + '\*', Item) then
+    Exit;
+  try
+    repeat
+      Result := (Item.Name <> '.') and (Item.Name <> '..');
+    until Result or not FindNext(Item);
+  finally
+    FindClose(Item);
+  end;
+end;
+
+procedure DeleteData(const Dir: String);
+var
+  Code: Integer;
+begin
+  if not DirExists(Dir) or DelTree(Dir, True, True, True) then
+    Exit;
+  // DelTree no llega a las rutas largas que puede haber en lo guardado; rd, con \\?\, sí. Ninguno sigue enlaces.
+  Exec(ExpandConstant('{sys}\cmd.exe'), '/d /c rd /s /q "\\?\' + Dir + '"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  if DirExists(Dir) then
+    Log('No se pudo borrar del todo: ' + Dir);
+end;
+
+// Raíz pudo usarse con otra cuenta de administrador: se miran todas las del equipo.
+procedure DeleteProfileData;
+var
+  Profiles: TArrayOfString;
+  Profile: String;
+  I: Integer;
+begin
+  DeleteData(ExpandConstant('{userappdata}\Raiz'));
+  DeleteData(ExpandConstant('{localappdata}\Raiz'));
+  if not RegGetSubkeyNames(HKLM, 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList', Profiles) then
+    Exit;
+  for I := 0 to GetArrayLength(Profiles) - 1 do
+    // Solo cuentas de personas: locales o de dominio (S-1-5-21) y de Entra (S-1-12-1).
+    if ((Pos('S-1-5-21-', Profiles[I]) = 1) or (Pos('S-1-12-1-', Profiles[I]) = 1)) and
+      RegQueryStringValue(HKLM, 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\' + Profiles[I], 'ProfileImagePath', Profile) and
+      (Profile <> '') then
+    begin
+      DeleteData(Profile + '\AppData\Roaming\Raiz');
+      DeleteData(Profile + '\AppData\Local\Raiz');
+    end;
+end;
+
+// Sin la página de confirmación, el botón de las tareas ya instala y debe decirlo.
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID = wpSelectTasks then
+    WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Store: String;
+  Keep: Boolean;
+begin
+  if CurUninstallStep <> usPostUninstall then
+    Exit;
+  // Los ajustes de Raíz también pueden crear el menú: se quita aunque no lo pusiera el instalador.
+  RegDeleteKeyIncludingSubkeys(HKLM, 'Software\Classes\exefile\shell\Raiz');
+  RegDeleteKeyIncludingSubkeys(HKLM, 'Software\Classes\lnkfile\shell\Raiz');
+  DeleteProfileData;
+
+  Store := ExpandConstant('{commonappdata}\Raiz');
+  Keep := HasContent(Store + '\quarantine');
+  if Keep and not UninstallSilent then
+    Keep := SuppressibleMsgBox(CustomMessage('KeptQuestion'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) <> IDYES;
+  if not Keep then
+    DeleteData(Store);
+end;
