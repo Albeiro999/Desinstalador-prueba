@@ -25,13 +25,13 @@ When you uninstall a program it usually leaves things behind: folders, broken sh
 
 <table>
 <tr>
-<td width="50%">
+<td width="50%" valign="top">
 
 **See what you can do without, right away**<br>
 How much space your programs take, which ones haven't been opened in months, and what the ones you removed left behind. Every program is a plant: the deeper the root, the more space it takes.
 
 </td>
-<td width="50%">
+<td width="50%" valign="top">
 
 **Remove one, or many at once**<br>
 Tick the ones you want and Raíz removes them one after another. If one gets stuck, skip it.
@@ -43,13 +43,13 @@ Tick the ones you want and Raíz removes them one after another. If one gets stu
 <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/en/programs-dark.webp"><img src="docs/img/en/programs-light.webp" alt="List of programs with their size and when they were last used"></picture></td>
 </tr>
 <tr>
-<td>
+<td valign="top">
 
 **Clean up after the others**<br>
 It finds leftovers from programs that are gone, even if you didn't remove them with Raíz, and temporary files nobody needs any more.
 
 </td>
-<td>
+<td valign="top">
 
 **Turn off what starts on its own**<br>
 The programs that open with Windows, with a switch for each one. If one is better left on, it tells you.

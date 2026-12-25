@@ -25,13 +25,13 @@ Cuando desinstalas un programa, suele dejar cosas: carpetas, accesos directos ro
 
 <table>
 <tr>
-<td width="50%">
+<td width="50%" valign="top">
 
 **Ves qué te sobra nada más abrirla**<br>
 Cuánto ocupan tus programas, cuáles llevan meses sin abrirse y qué dejaron los que ya quitaste. Cada programa es una planta: cuanto más honda la raíz, más ocupa.
 
 </td>
-<td width="50%">
+<td width="50%" valign="top">
 
 **Quitas uno o muchos a la vez**<br>
 Marca los que quieras y Raíz los va quitando uno detrás de otro. Si uno se atasca, te lo saltas.
@@ -43,13 +43,13 @@ Marca los que quieras y Raíz los va quitando uno detrás de otro. Si uno se ata
 <td><picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/es/programs-dark.webp"><img src="docs/img/es/programs-light.webp" alt="Lista de programas con lo que ocupan y cuándo se usaron"></picture></td>
 </tr>
 <tr>
-<td>
+<td valign="top">
 
 **Limpia lo que dejaron otros**<br>
 Encuentra las sobras de programas que ya no están, aunque no los quitaras con Raíz, y los archivos temporales que ya no sirven.
 
 </td>
-<td>
+<td valign="top">
 
 **Apagas lo que arranca solo**<br>
 Los programas que se abren con Windows, con un interruptor para cada uno. Si alguno es mejor dejarlo encendido, te lo dice.
