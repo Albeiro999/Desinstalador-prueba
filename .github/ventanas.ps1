@@ -107,99 +107,20 @@ if ($Part -eq "ventanas") {
 }
 
 if ($Part -eq "casos") {
-  Build "0.9.0" "v090"; Build "9.9.9" "v999"; Build "1.0.0" "dist"
+  Build "1.0.0" "dist"
   $setup = (Resolve-Path dist\Raiz-instalador.exe).Path
-
-  Write-Host "=== versión vieja encima de nueva"
-  Run "nueva" v999\Raiz-instalador.exe $silent; State "9.9.9"
-  Run "vieja" v090\Raiz-instalador.exe $silent; State "0.9.0 encima"
-  Clean; State "desinstalada"
-
-  Write-Host "=== menú cambiado desde Ajustes y actualizar"
-  Run "instalar" $setup $silent; Remove-Item $keys -Recurse; State "quitado en Ajustes"
-  Run "actualizar" $setup $silent; State "tras actualizar"
-  Clean
-  Run "sin menú" $setup ($silent + "/MERGETASKS=`"!menu`""); $keys | ForEach-Object { New-Item "$_\command" -Force | Out-Null }; State "puesto en Ajustes"
-  Run "actualizar" $setup $silent; State "tras actualizar"
-  Clean
-
-  Write-Host "=== menú puesto en Ajustes, actualizar en ventana"
-  Run "sin menú" $setup ($silent + "/MERGETASKS=`"!menu`""); $keys | ForEach-Object { New-Item "$_\command" -Force | Out-Null }
-  Start-Process $setup -ArgumentList "/LANG=es"; Start-Sleep 6; Shot "es-actualizar-tareas"; Texts "Raiz-instalador*"
-  Press "Raiz-instalador*" "Cancelar"; Start-Sleep 2; Press "Raiz-instalador*" "^(&)?S(í|i)$|^(&)?Yes$"; Start-Sleep 3
-  Clean
-
-  Write-Host "=== Raíz abierta"
-  foreach ($name in "RaizEnMarcha", "Global\RaizEnMarcha") {
-    Write-Host "--- marca $name"
-    $m = New-Object System.Threading.Mutex($false, $name)
-    Run "instalar-silencio" $setup $silent; State "abierta"
-    Run "instalar-sin-suprimir" $setup "/VERYSILENT" 45; State "abierta"
-    Run "instalar-silent-sin-suprimir" $setup "/SILENT" 45
-    $m.Dispose()
-    Clean
-    Run "instalar" $setup $silent
-    $m = New-Object System.Threading.Mutex($false, $name)
-    Run "desinstalar-silencio" "$app\unins000.exe" $silent; Start-Sleep 3; State "abierta"
-    if (-not (Test-Path "$app\unins000.exe")) { $m.Dispose(); Run "reinstalar" $setup $silent; $m = New-Object System.Threading.Mutex($false, $name) }
-    Run "desinstalar-sin-suprimir" "$app\unins000.exe" "/VERYSILENT" 45; Start-Sleep 3; State "abierta"
-    $m.Dispose()
-    Clean
-  }
-
-  Write-Host "=== ventana real de Raíz abierta"
-  Run "instalar" $setup $silent
-  Start-Process "$app\raiz.exe"; Start-Sleep 10; Shot "raiz-abierta"
-  Run "actualizar-abierta" $setup $silent; State "abierta"
-  Run "desinstalar-abierta" "$app\unins000.exe" $silent; Start-Sleep 3; State "abierta"
-  $p = Start-Process $setup -ArgumentList "/LANG=es" -PassThru; Start-Sleep 6; Shot "es-abierta-instalar"; Texts "Raiz-instalador*"
-  Press "Raiz-instalador*" "Cancelar|Cancel"; Start-Sleep 3
-  Start-Process "$app\unins000.exe"; Start-Sleep 6; Shot "es-abierta-desinstalar"; Texts "_*"
-  Press "_*" "Cancelar|Cancel|^(&)?No$"; Start-Sleep 3
-  Clean; State "limpio"
-
-  Write-Host "=== raiz-cli abierta (sin marca)"
-  Run "instalar" $setup $silent
-  Start-Process "$app\raiz-cli.exe"; Start-Sleep 5
-  Run "actualizar-con-cli" $setup ($silent + "/LOG=`"$env:TEMP\i.log`""); State "con cli"
-  Write-Host "  sigue raiz-cli: $([bool](Get-Process raiz-cli -ErrorAction SilentlyContinue))"
-  Get-Content "$env:TEMP\i.log" | Select-String "RestartManager|use|Exit code|rror" | Select-Object -Last 15 | ForEach-Object Line
-  if (-not (Get-Process raiz-cli -ErrorAction SilentlyContinue)) { Start-Process "$app\raiz-cli.exe"; Start-Sleep 5 }
-  Run "desinstalar-con-cli" "$app\unins000.exe" ($silent + "/LOG=`"$env:TEMP\u.log`""); Start-Sleep 4; State "con cli"
-  Get-Content "$env:TEMP\u.log" | Select-String "use|restart|rror|delete" | Select-Object -Last 15 | ForEach-Object Line
-  Clean; State "limpio"
-  if (Test-Path $app) { Remove-Item $app -Recurse -Force }
-
-  Write-Host "=== enlaces y rutas raras al borrar lo guardado"
-  $outside = "$env:TEMP\ajeno-casos"
-  foreach ($case in "dentro", "quarantine-enlace", "raiz-enlace") {
-    Run "instalar" $setup $silent
-    if (Test-Path $store) { Remove-Item $store -Recurse -Force }
-    New-Item -ItemType Directory -Force "$outside\quarantine\sub" | Out-Null
-    Set-Content "$outside\quarantine\sub\no-tocar.txt" x
-    Set-Content "$outside\no-tocar.txt" x
-    if ($case -eq "raiz-enlace") { New-Item -ItemType Junction -Path $store -Target $outside | Out-Null }
-    elseif ($case -eq "quarantine-enlace") { New-Item -ItemType Directory $store | Out-Null; New-Item -ItemType Junction -Path $q -Target "$outside\quarantine" | Out-Null }
-    else {
-      $long = "$q\uno\" + ((1..6 | ForEach-Object { "carpeta-con-un-nombre-bastante-largo-$_-xxxxxxxxxx" }) -join "\")
-      New-Item -ItemType Directory -Force $long | Out-Null
-      Set-Content "$long\hondo.txt" x; Set-ItemProperty -LiteralPath "\\?\$long\hondo.txt" IsReadOnly $true
-      cmd /c "mklink /J `"\\?\$long\enlace-hondo`" `"$outside`"" | Out-Null
-      Set-Content "$q\uno\solo-lectura.txt" x; Set-ItemProperty "$q\uno\solo-lectura.txt" IsReadOnly $true
-      (Get-Item "$q\uno").Attributes = "Directory, ReadOnly, Hidden"
-      New-Item -ItemType Junction -Path "$q\uno\enlace" -Target $outside | Out-Null
-      New-Item -ItemType SymbolicLink -Path "$q\uno\simbolico" -Target $outside | Out-Null
-      cmd /c "mklink `"$q\uno\archivo-enlazado`" `"$outside\no-tocar.txt`"" | Out-Null
-    }
-    Start-Process "$app\unins000.exe"
-    Start-Sleep 4
-    Press "_*" "^(&)?S(í|i)$|^(&)?Yes$"
-    Start-Sleep 7; Texts "_*"
-    if (Find "_*" "^(&)?S(í|i)$|^(&)?Yes$") { Press "_*" "^(&)?S(í|i)$|^(&)?Yes$"; Start-Sleep 6 }
-    Press "_*" "Aceptar|OK"
-    Start-Sleep 4
-    Write-Host "  $case : queda Raiz $(Test-Path $store) | ajeno intacto $((Test-Path "$outside\no-tocar.txt") -and (Test-Path "$outside\quarantine\sub\no-tocar.txt"))"
-    if (Test-Path $store) { cmd /c "dir /s /a `"$store`""; cmd /c "rd /s /q `"\\?\$store`"" }
-    cmd /c "rd /s /q `"$outside`""
-  }
+  Run "instalar" $setup ($silent + "/LANG=es")
+  $c = Start-Process "$app\raiz-cli.exe" -PassThru; Start-Sleep 4
+  Start-Process "$app\unins000.exe"; Start-Sleep 6; Shot "es-cli-desinstalar"; Texts "_*"
+  Press "_*" "^Aceptar$|^OK$"; Start-Sleep 3; Write-Host "sigue la pregunta: $([bool](Find '_*' 'OK|Aceptar'))"
+  Press "_*" "Cancel"; Start-Sleep 4; State "cancelado"
+  Start-Process "$app\unins000.exe"; Start-Sleep 6
+  Stop-Process -Id $c.Id -Force; Start-Sleep 1
+  Press "_*" "^Aceptar$|^OK$"; Start-Sleep 4; Texts "_*"
+  Press "_*" "^(&)?S(í|i)$|^(&)?Yes$"; Start-Sleep 6; Texts "_*"; Press "_*" "Aceptar|OK"; Start-Sleep 4
+  State "tras cerrar raiz-cli"
+  Write-Host "=== installer-test"
+  Build "0.1.2" "dist"
+  pwsh -NoProfile -File .github\scripts\installer-test.ps1 -Setup dist\Raiz-instalador.exe
+  if ($LASTEXITCODE) { exit 1 }
 }
