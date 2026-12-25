@@ -1,5 +1,4 @@
 //! Inventario de programas instalados (registro + Microsoft Store).
-use std::collections::HashSet;
 use std::io;
 
 use chrono::NaiveDate;
@@ -97,7 +96,7 @@ fn read_entry(p: &Platform, hive: Hive, base: &str, sub: &str, tag: &str, values
     // Ejecutable del desinstalador.
     let cmd_src = uninstall_string.as_deref().or(quiet.as_deref());
     let uninstall_exe = cmd_src
-        .and_then(|c| cmdline::split_command(&p.expand(c), &|s| p.fs.exists(s)))
+        .and_then(|c| cmdline::split_command(&p.expand(c), &|s| cmdline::is_file(p, s)))
         .map(|(exe, _)| winpath::clean(&exe))
         .filter(|e| !e.is_empty());
 
@@ -153,7 +152,7 @@ fn read_entry(p: &Platform, hive: Hive, base: &str, sub: &str, tag: &str, values
 /// Programas clásicos de las claves Uninstall (HKLM 64, HKLM 32, HKCU).
 pub fn registry_programs(p: &Platform) -> Vec<Program> {
     let mut out: Vec<Program> = Vec::new();
-    let mut seen64: HashSet<(String, String)> = HashSet::new();
+    let mut seen64: Vec<((String, String), Option<String>)> = Vec::new();
     for (hive, base, tag) in [
         (Hive::LocalMachine, UNINSTALL_64, "HKLM64"),
         (Hive::LocalMachine, UNINSTALL_32, "HKLM32"),
@@ -162,12 +161,14 @@ pub fn registry_programs(p: &Platform) -> Vec<Program> {
         for sub in p.reg.subkeys(hive, base) {
             let values = p.reg.values(hive, &format!("{base}\\{sub}"));
             let Some(prog) = read_entry(p, hive, base, &sub, tag, values, false) else { continue };
+            // La misma entrada escrita en las dos vistas. Si dicen carpetas distintas, son dos instalaciones.
             let key = (prog.name.to_lowercase(), prog.version.clone().unwrap_or_default().to_lowercase());
+            let dir = prog.install_location.as_deref().map(winpath::norm);
             match tag {
                 "HKLM64" => {
-                    seen64.insert(key);
+                    seen64.push((key, dir));
                 }
-                "HKLM32" if seen64.contains(&key) => continue,
+                "HKLM32" if seen64.iter().any(|(k, d)| *k == key && (d.is_none() || dir.is_none() || *d == dir)) => continue,
                 _ => {}
             }
             out.push(prog);

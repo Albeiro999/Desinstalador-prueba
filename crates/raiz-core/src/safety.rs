@@ -227,7 +227,7 @@ fn is_protected_class_key(rest: &[&str]) -> bool {
         "cmdfile", "comfile", "regfile", "msi.package", "inffile", "txtfile", "htmlfile", "http", "https", "mailto",
         "clsid", "interface", "typelib", "appid", "installer", "local settings", "wow6432node", "systemfileassociations",
         "unknown", "applications", "mime", "protocols", "directshow", "media type", "mediafoundation", "shell",
-        "launcher.systemsettings", "microsoft.website", "ms-settings",
+        "launcher.systemsettings", "microsoft.website", "ms-settings", "jpegfile", "pngfile", "giffile", "paint.picture",
     ];
     const SYSTEM_EXTENSIONS: &[&str] = &[
         ".exe", ".dll", ".lnk", ".bat", ".cmd", ".com", ".reg", ".msi", ".inf", ".sys", ".txt", ".url", ".scr",
@@ -285,6 +285,13 @@ pub fn validate_anchor(p: &Platform, dir: &str, prog: &Program, other_dirs: &[(S
     // Directamente bajo una raíz de datos con un nombre genérico (AppData\Local\Programs).
     let name = winpath::file_name(dir).to_lowercase();
     if ["programs", "common", "shared", "bin", "temp", "games", "apps", "tools"].contains(&name.as_str()) {
+        return Err("demasiado general".into());
+    }
+    // La carpeta común de complementos (`Common Files\VST3`, `obs-plugins\64bit`) es de todos.
+    if ["vst", "vst2", "vst3", "vstplugins", "plug-ins", "plugins", "addons", "extensions", "obs-plugins"].contains(&name.as_str()) {
+        return Err("demasiado general".into());
+    }
+    if ["64bit", "32bit", "x64", "x86", "data", "mods"].contains(&name.as_str()) && other_dirs.iter().any(|(on, _)| n != *on && winpath::within_norm(&n, on)) {
         return Err("demasiado general".into());
     }
     for (on, other_name) in other_dirs {

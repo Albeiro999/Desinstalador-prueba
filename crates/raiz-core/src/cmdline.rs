@@ -7,6 +7,12 @@ use crate::winpath;
 
 const NSIS_SCAN_BYTES: usize = 4 * 1024 * 1024;
 
+/// ¿Es un archivo? Para [`split_command`]: como Windows, una carpeta (`C:\Acme\Foo`) no corta la
+/// ruta sin comillas de `C:\Acme\Foo Beta\x.exe`.
+pub fn is_file(p: &Platform, path: &str) -> bool {
+    p.fs.stat(path).is_some_and(|e| !e.is_dir)
+}
+
 /// Separa ejecutable y argumentos de un comando, resolviendo rutas sin comillas con espacios.
 pub fn split_command(cmd: &str, exists: &dyn Fn(&str) -> bool) -> Option<(String, String)> {
     let cmd = cmd.trim();
@@ -197,7 +203,7 @@ pub fn build_uninstall_command(p: &Platform, prog: &Program, silent: bool) -> Op
         let launcher = Some(wait::launcher_name(&url, ""));
         return Some(UninstallCommand { exe: String::new(), command_line: url.clone(), silent: false, url: Some(url), launcher });
     }
-    let (exe_raw, mut args) = split_command(&expanded, &|s| p.fs.exists(s))?;
+    let (exe_raw, mut args) = split_command(&expanded, &|s| is_file(p, s))?;
     let exe = resolve_bare_exe(p, &winpath::clean(&exe_raw));
     if !is_msiexec(&exe) && !p.fs.exists(&exe) {
         return None;

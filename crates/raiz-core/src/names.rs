@@ -16,6 +16,30 @@ const GENERIC: &[&str] = &[
     "free", "my", "new", "pro", "open", "home", "media", "player", "studio", "suite", "manager",
 ];
 
+/// Palabras corrientes que quedan al quitar el fabricante («Amazon Photos», «Google Drive»): fuera
+/// de la carpeta del fabricante no prueban nada.
+const COMMON_WORDS: &[&str] = &[
+    "assistant", "backup", "browser", "calendar", "camera", "chat", "cloud", "connect", "desktop", "drive",
+    "editor", "hub", "link", "live", "mail", "maps", "meet", "mobile", "music", "notes", "office", "one", "paint",
+    "photo", "photos", "play", "reader", "remote", "search", "security", "support", "sync", "video", "videos",
+    "viewer", "web",
+];
+
+/// ¿Dice ser una beta o una versión de prueba? Es otra instalación que la normal.
+fn is_preview(name: &str) -> bool {
+    normalize(name).split(' ').any(|t| t == "beta" || t == "trial")
+}
+
+/// Números de versión sueltos de un nombre (`Python 3.12` → `3.12`); 32 y 64 son la arquitectura.
+fn versions(name: &str) -> Vec<String> {
+    name.split_whitespace()
+        .map(|t| t.trim_matches(['(', ')', '[', ']']))
+        .filter(|t| is_version_token(t))
+        .map(|t| t.trim_start_matches('v').trim_matches('.').to_string())
+        .filter(|t| !t.is_empty() && t != "32" && t != "64")
+        .collect()
+}
+
 /// Sufijos societarios que se quitan del nombre del fabricante.
 const COMPANY_SUFFIXES: &[&str] = &[
     "inc", "incorporated", "llc", "ltd", "limited", "corp", "corporation", "co", "company", "gmbh",
@@ -100,6 +124,10 @@ pub struct NameKeys {
     pub name_is_brand: bool,
     /// Primera palabra del nombre, si es distintiva y no es el fabricante: `vlc` de «VLC media player».
     pub first_word: String,
+    /// Números de versión del nombre.
+    pub versions: Vec<String>,
+    /// El nombre dice que es una beta o de prueba (sus carpetas a veces no: «OldGame Trial»).
+    pub preview: bool,
 }
 
 impl NameKeys {
@@ -135,7 +163,7 @@ impl NameKeys {
         } else {
             String::new()
         };
-        Self { full, core, vendor, vendor_brand, name_is_brand, first_word }
+        Self { full, core, vendor, vendor_brand, name_is_brand, first_word, versions: versions(name), preview: is_preview(name) }
     }
 
     /// Claves de producto distintivas (completo y núcleo).
@@ -149,10 +177,19 @@ impl NameKeys {
         if f.is_empty() || !is_distinctive(&f) || (self.vendor_match(folder_name) && f != self.full) {
             return NameMatch::None;
         }
+        // «Adobe Photoshop 2023» no es la carpeta de Photoshop 2024, ni «Foo Beta» la de Foo.
+        let theirs = versions(folder_name);
+        let same = |a: &String, b: &String| a == b || a.starts_with(&format!("{b}.")) || b.starts_with(&format!("{a}."));
+        let other_version = (is_preview(folder_name) && !self.preview)
+            || (!theirs.is_empty() && !self.versions.is_empty() && !theirs.iter().any(|t| self.versions.iter().any(|v| same(t, v))));
         for k in self.product_keys() {
+            if f == k && other_version {
+                return NameMatch::Partial;
+            }
             if f == k {
                 // Fuerte si el nombre es largo, de varias palabras o es la marca del fabricante.
-                let strong = k.chars().count() >= 4 || self.name_is_brand;
+                let common = k != self.full && COMMON_WORDS.contains(&k);
+                let strong = !common && (k.chars().count() >= 4 || self.name_is_brand);
                 return if strong { NameMatch::Exact } else { NameMatch::ExactShort };
             }
         }
@@ -165,6 +202,12 @@ impl NameKeys {
             }
         }
         NameMatch::None
+    }
+
+    /// ¿Es el nombre entero del producto (con o sin fabricante), no una parte?
+    pub fn whole_match(&self, folder_name: &str) -> bool {
+        let f = compact(&program_key(folder_name));
+        (self.preview || !is_preview(folder_name)) && self.product_keys().any(|k| f == k)
     }
 
     /// ¿Es la carpeta/clave del fabricante (`Mozilla`, `Adobe`)?

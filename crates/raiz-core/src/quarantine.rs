@@ -472,7 +472,7 @@ impl<'a> Guard<'a> {
     fn new(p: &'a Platform, others: &'a [Program]) -> Self {
         let other_dirs = others
             .iter()
-            .flat_map(|o| scan::raw_anchor_dirs(p, o).into_iter().map(|d| (winpath::norm(&d), o.name.clone())))
+            .flat_map(|o| scan::declared_dirs(p, o).into_iter().map(|d| (winpath::norm(&d), o.name.clone())))
             .collect();
         let other_keys =
             others.iter().map(|o| (crate::names::NameKeys::new(&o.name, o.publisher.as_deref()), o.name.clone())).collect();
