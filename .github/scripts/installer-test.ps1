@@ -159,6 +159,10 @@ $kept = Join-Path $quarantine "prueba\archivo.txt"
 New-Item -ItemType Directory -Force (Split-Path $kept), $userData[0], $userData[1] | Out-Null
 Set-Content $kept "guardado"
 Set-Content (Join-Path $userData[0] "settings.json") "{}"
+# Una ruta de más de 260 letras también se tiene que ir.
+$deep = Join-Path $userData[1] ((@("carpeta-con-un-nombre-bastante-largo-" + "x" * 30) * 4) -join "\")
+New-Item -ItemType Directory -Force $deep | Out-Null
+Set-Content (Join-Path $deep "hondo.txt") "x"
 $sid = "S-1-5-21-1-2-3-999"
 $profileKey = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid"
 $otherData = Join-Path $temp "otra-cuenta\AppData\Local\Raiz"

@@ -101,8 +101,14 @@ begin
 end;
 
 procedure DeleteData(const Dir: String);
+var
+  Code: Integer;
 begin
-  if DirExists(Dir) and not DelTree(Dir, True, True, True) then
+  if not DirExists(Dir) or DelTree(Dir, True, True, True) then
+    Exit;
+  // DelTree no llega a las rutas largas que puede haber en lo guardado; rd, con \\?\, sí. Ninguno sigue enlaces.
+  Exec(ExpandConstant('{sys}\cmd.exe'), '/d /c rd /s /q "\\?\' + Dir + '"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  if DirExists(Dir) then
     Log('No se pudo borrar del todo: ' + Dir);
 end;
 
