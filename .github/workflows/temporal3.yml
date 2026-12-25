@@ -8,7 +8,11 @@ permissions:
 jobs:
   usar:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        flujo: [uno, ventana, tanda]
     steps:
       - uses: actions/checkout@v5
       - shell: pwsh
@@ -24,12 +28,12 @@ jobs:
           gh run download (Get-Content .github/ejecucion.txt).Trim() -R $env:GITHUB_REPOSITORY -n raiz-windows-x64 -D nueva
           python -m pip install -q uiautomation pywin32 pillow
           $env:PYTHONUTF8 = 1
-          python -u .github/scripts/ventana_usar.py (Resolve-Path nueva\raiz.exe) capturas
+          python -u .github/scripts/ventana_usar.py (Resolve-Path nueva\raiz.exe) capturas ${{ matrix.flujo }}
       - if: always()
         shell: pwsh
         run: Get-Content "$env:LOCALAPPDATA\Raiz\raiz.log" -ErrorAction SilentlyContinue | Select-Object -Last 60
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: ventana-usar
+          name: ventana-usar-${{ matrix.flujo }}
           path: capturas/

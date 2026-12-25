@@ -156,98 +156,133 @@ def contesta(palabra, para):
         time.sleep(1.5)
 
 
-PF, PF86 = os.environ["ProgramFiles"], os.environ["ProgramFiles(x86)"]
+PF = os.environ["ProgramFiles"]
+LOCAL = os.environ["LOCALAPPDATA"]
+
+
+class Falta(Exception):
+    pass
+
+
+def toca(*que, **k):
+    if not pulsa(*que, **k):
+        raise Falta(que[0])
+
+
+def ficha(n):
+    """Busca un programa y abre su desinstalación con el ratón."""
+    escribe(n)
+    time.sleep(1)
+    if not busca("Desinstalar " + n, tipo="ButtonControl"):
+        toca(n, tipo="ListItemControl", seg=15)
+    toca("Desinstalar " + n, tipo="ButtonControl", seg=15)
+    if not espera("Sin preguntas", "Desinstalar", seg=60):
+        raise Falta("la primera pantalla")
+
+
+def restos(n, foto_n):
+    x = espera("Quitar ", "Terminar sin quitar nada", "Volver a intentarlo", seg=200, tipo="ButtonControl")
+    foto(foto_n + "-restos")
+    di("restos:", x and x[0], "|", [t for t, *_ in nodos() if t][:50])
+    if not x:
+        raise Falta("los restos")
+    comprueba(f"{n} ya no está en la lista de Windows", not en_lista(n))
+    toca("Quitar ", "Terminar sin quitar nada", tipo="ButtonControl")
+    if not espera("Listo", seg=90, exacto=True, tipo="ButtonControl"):
+        raise Falta("el final")
+    time.sleep(2)
+    foto(foto_n + "-hecho")
+    di("final:", [t for t, *_ in nodos() if t][:40])
+    comprueba(f"{n} no deja sus datos", not os.path.exists(LOCAL + "\\" + n))
+
+
+def uno():
+    di("=== Notepad++, sin preguntas")
+    ficha("Notepad++")
+    foto("u1-asistente")
+    toca("Sin preguntas")
+    time.sleep(0.5)
+    foto("u2-sin-preguntas")
+    toca("Desinstalar", exacto=True, tipo="ButtonControl")
+    time.sleep(2)
+    foto("u3-desinstalando")
+    restos("Notepad++", "u4")
+    comprueba("su carpeta tampoco está", not os.path.exists(PF + r"\Notepad++\notepad++.exe"))
+    toca("Listo", exacto=True, tipo="ButtonControl")
+    di("=== Devolver")
+    toca("Historial")
+    time.sleep(3)
+    foto("u5-historial")
+    toca("Devolver Notepad++", tipo="ButtonControl")
+    time.sleep(6)
+    foto("u6-devuelto")
+    di("final:", [t for t, *_ in nodos() if t][:40])
+    comprueba("los datos de Notepad++ han vuelto", os.path.exists(LOCAL + r"\Notepad++\cache\datos.bin"))
+
+
+def ventana():
+    di("=== WinSCP, con la ventana de su desinstalador")
+    para = threading.Event()
+    ficha("WinSCP")
+    toca("Desinstalar", exacto=True, tipo="ButtonControl")
+    time.sleep(6)
+    foto("v1-su-ventana")
+    di("se ve:", [t for t, *_ in nodos() if t][:40])
+    threading.Thread(target=contesta, args=("WinSCP", para), daemon=True).start()
+    try:
+        restos("WinSCP", "v2")
+    finally:
+        para.set()
+    toca("Listo", exacto=True, tipo="ButtonControl")
+    time.sleep(3)
+    foto("v3-lista")
+
+
+def tanda():
+    di("=== 7-Zip y PuTTY, de una vez")
+    for n in ("7-Zip", "PuTTY"):
+        escribe(n)
+        toca("Marcar " + n, tipo="CheckBoxControl")
+    time.sleep(0.5)
+    foto("t1-marcados")
+    toca("Desinstalar 2", tipo="ButtonControl")
+    time.sleep(1.5)
+    foto("t2-seguro")
+    toca("Desinstalar", exacto=True, tipo="ButtonControl")
+    time.sleep(4)
+    foto("t3-tanda")
+    para = threading.Event()
+    for n in ("7-Zip", "PuTTY", "Windows Installer"):
+        threading.Thread(target=contesta, args=(n, para), daemon=True).start()
+    x = espera("Volver a la lista", seg=400, exacto=True)
+    para.set()
+    time.sleep(1)
+    foto("t4-hecha")
+    di("final:", [t for t, *_ in nodos() if t][:50])
+    if not x:
+        raise Falta("el final de la tanda")
+    comprueba("7-Zip y PuTTY ya no están", not en_lista("7-Zip") and not en_lista("PuTTY"))
+    toca("Volver a la lista", exacto=True)
+    time.sleep(2)
+    foto("t5-lista")
+
+
+FLUJO = sys.argv[3]
 for n in ("Notepad++", "WinSCP", "PuTTY", "7-Zip"):
     di("instalado:", en_lista(n))
-    d = os.environ["LOCALAPPDATA"] + "\\" + n
-    os.makedirs(d + r"\cache", exist_ok=True)
-    open(d + r"\cache\datos.bin", "w").write("x" * 3_000_000)
-
+    os.makedirs(LOCAL + "\\" + n + r"\cache", exist_ok=True)
+    open(LOCAL + "\\" + n + r"\cache\datos.bin", "w").write("x" * 3_000_000)
 p, h = abrir("light", "es")
 time.sleep(8)
-foto("01-inicio")
-pulsa("Programas", exacto=True) or pulsa("Programas")
-
-di("=== Notepad++, sin preguntas")
-escribe("Notepad")
-time.sleep(1)
-foto("02-buscar")
-pulsa("Desinstalar Notepad++", tipo="ButtonControl") if busca("Desinstalar Notepad++", tipo="ButtonControl") else (pulsa("Notepad++"), pulsa("Desinstalar Notepad++", tipo="ButtonControl"))
-espera("Sin preguntas", seg=60)
-foto("03-asistente")
-pulsa("Sin preguntas")
-pulsa("Desinstalar", exacto=True)
-time.sleep(1.5)
-foto("04-desinstalando")
-x = espera("Quitar ", "Terminar sin quitar nada", "Volver a intentarlo", seg=240, tipo="ButtonControl")
-foto("05-restos")
-di("restos:", x and x[0])
-comprueba("Notepad++ ya no está en la lista de Windows ni su carpeta", not en_lista("Notepad++") and not os.path.exists(PF + r"\Notepad++\notepad++.exe"))
-pulsa("Quitar ", tipo="ButtonControl")
-espera("Listo", seg=120, exacto=True)
+toca("Programas")
 time.sleep(2)
-foto("06-hecho")
-di("final:", [n for n, *_ in nodos() if n][:30])
-comprueba("Notepad++ no deja sus datos", not os.path.exists(os.environ["LOCALAPPDATA"] + r"\Notepad++"))
-pulsa("Listo", exacto=True)
-
-di("=== WinSCP, con la ventana de su desinstalador")
-para = threading.Event()
-escribe("WinSCP")
-time.sleep(1)
-pulsa("Desinstalar WinSCP", tipo="ButtonControl") if busca("Desinstalar WinSCP", tipo="ButtonControl") else (pulsa("WinSCP"), pulsa("Desinstalar WinSCP", tipo="ButtonControl"))
-espera("Sin preguntas", seg=60)
-pulsa("Desinstalar", exacto=True)
-time.sleep(5)
-foto("07-su-ventana")
-threading.Thread(target=contesta, args=("WinSCP", para), daemon=True).start()
-x = espera("Quitar ", "Terminar sin quitar nada", "Volver a intentarlo", seg=240, tipo="ButtonControl")
-para.set()
-foto("08-restos-winscp")
-di("restos:", x and x[0])
-comprueba("WinSCP ya no está en la lista de Windows", not en_lista("WinSCP"))
-pulsa("Quitar ", tipo="ButtonControl")
-espera("Listo", seg=120, exacto=True)
-time.sleep(1.5)
-foto("09-hecho-winscp")
-pulsa("Listo", exacto=True)
-
-di("=== 7-Zip y PuTTY, de una vez")
-for n in ("7-Zip", "PuTTY"):
-    escribe(n)
-    pulsa("Marcar " + n, tipo="CheckBoxControl")
-time.sleep(0.5)
-foto("10-marcados")
-pulsa("Desinstalar 2", tipo="ButtonControl")
-time.sleep(1)
-foto("11-seguro")
-pulsa("Desinstalar", exacto=True, tipo="ButtonControl")
-time.sleep(4)
-foto("12-tanda")
-para = threading.Event()
-for n in ("7-Zip", "PuTTY", "Windows Installer"):
-    threading.Thread(target=contesta, args=(n, para), daemon=True).start()
-espera("Volver a la lista", seg=420, exacto=True)
-para.set()
-time.sleep(1)
-foto("13-tanda-hecha")
-di("final:", [n for n, *_ in nodos() if n][:40])
-comprueba("7-Zip y PuTTY ya no están", not en_lista("7-Zip") and not en_lista("PuTTY"))
-pulsa("Volver a la lista", exacto=True)
-
-di("=== Devolver")
-pulsa("Historial")
-time.sleep(3)
-foto("14-historial")
-pulsa("Devolver WinSCP", tipo="ButtonControl")
-time.sleep(6)
-foto("15-devuelto")
-di("final:", [n for n, *_ in nodos() if n][:40])
-comprueba("los datos de WinSCP han vuelto", os.path.exists(os.environ["LOCALAPPDATA"] + r"\WinSCP\cache\datos.bin"))
+try:
+    {"uno": uno, "ventana": ventana, "tanda": tanda}[FLUJO]()
+except Falta as e:
+    comprueba(f"no se pudo seguir: {e}", False)
+    foto("parado")
+    di("se ve:", [t for t, *_ in nodos() if t][:80])
 comprueba("Raíz sigue abierta", p.poll() is None)
-pulsa("Inicio")
-time.sleep(3)
-foto("16-inicio")
 p.kill()
 di("RESUMEN:", len(MAL), "mal", MAL)
 sys.exit(1 if MAL else 0)
