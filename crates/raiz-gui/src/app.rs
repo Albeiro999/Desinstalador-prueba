@@ -160,6 +160,8 @@ pub enum Confirm {
     BatchStart,
     EmptyAll,
     EmptyOne { id: String, name: String },
+    /// Borrar ya lo que se acaba de guardar, al terminar con uno o con varios programas.
+    EmptyNow { bytes: u64 },
     CleanJunk,
     PermanentOn,
     /// Apagar algo que conviene dejar encendido.
@@ -757,6 +759,13 @@ impl RaizApp {
                 cancel,
                 true,
             ),
+            Confirm::EmptyNow { bytes } => (
+                lang.fill("¿Borrar esos {} para siempre?", "Delete those {} for good?", &[&fmt_size(lang, *bytes)]),
+                lang.pick("Se guardan por si echas algo en falta. Si los borras ya, no se podrán devolver.", "They are kept in case you miss something. If you delete them now, they can't be put back.").to_string(),
+                lang.pick("Borrar", "Delete"),
+                cancel,
+                true,
+            ),
             Confirm::CleanJunk => {
                 let (title, body) = self.cleanup.confirm_text(lang);
                 (title, body, lang.pick("Limpiar", "Clean"), cancel, false)
@@ -860,6 +869,10 @@ impl RaizApp {
             Confirm::EmptyOne { id, name } => {
                 self.history.working(&id, true);
                 worker::q_delete(engine, tx, id, name);
+            }
+            Confirm::EmptyNow { .. } => {
+                self.wiz_empty();
+                self.batch_empty();
             }
             Confirm::CleanJunk => self.clean_junk(),
             Confirm::PermanentOn => self.settings.permanent_delete = true,

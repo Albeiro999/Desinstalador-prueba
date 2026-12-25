@@ -274,6 +274,28 @@ fn devolver_va_antes_que_borrar_y_el_dialogo_no_pierde_el_foco() {
     assert_eq!(ui.focused_name(), "Vaciar todo");
 }
 
+/// También al terminar con un programa: lo que no se puede deshacer se pregunta antes.
+#[test]
+fn borrar_ya_lo_guardado_se_pregunta() {
+    let mut ui = Ui::open(Page::Home, Some("wizard-done"));
+    ui.wait_for("Borrar ya esos");
+    ui.click("Borrar ya esos");
+    assert_eq!(ui.focused_name(), "Cancelar");
+    ui.key(Key::Escape, Modifiers::NONE);
+    assert_eq!((ui.find("¿Borrar esos").len(), ui.find("Borrar ya esos").len()), (0, 1), "cancelar lo deja como estaba");
+    ui.click("Borrar ya esos");
+    ui.key(Key::Tab, Modifiers::NONE);
+    assert_eq!(ui.focused_name(), "Borrar");
+    ui.key(Key::Enter, Modifiers::NONE);
+    let from = Instant::now();
+    while !ui.find("Borrar ya esos").is_empty() {
+        assert!(from.elapsed() < Duration::from_secs(60), "no lo borra:\n{}", ui.dump());
+        std::thread::sleep(Duration::from_millis(5));
+        ui.run(Vec::new());
+    }
+    assert!(ui.find("Devolver los restos").is_empty(), "ya no hay nada que devolver");
+}
+
 #[test]
 fn el_tabulador_desplaza_hasta_lo_que_no_se_ve() {
     for (page, last) in [(Page::Cleanup, "Limpiar "), (Page::Startup, "2 servicios"), (Page::Settings, "Licencias")] {

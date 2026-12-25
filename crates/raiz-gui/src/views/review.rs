@@ -287,9 +287,11 @@ fn group_side(lang: Lang, report: &ScanReport, items: &[usize], edit: bool) -> S
     let partial = edit && on > 0 && on < items.len();
     let all = worker::sum_bytes(of().map(|i| i.size));
     let mut side = if partial { lang.fill("{} de {}", "{} of {}", &[&on, &items.len()]) } else { lang.number(items.len() as u64) };
-    if all > 0 {
+    let picked = worker::sum_bytes(of().filter(|i| i.selected).map(|i| i.size));
+    // Con solo claves del registro marcadas, «0 B de 86 MB» no dice nada útil.
+    if all > 0 && !(partial && picked == 0) {
         let total = fmt_size(lang, all);
-        let picked = fmt_size(lang, worker::sum_bytes(of().filter(|i| i.selected).map(|i| i.size)));
+        let picked = fmt_size(lang, picked);
         side += "  ·  ";
         side += &if partial && picked != total { lang.fill("{} de {}", "{} of {}", &[&picked, &total]) } else { total };
     }
@@ -498,7 +500,9 @@ mod tests {
     #[test]
     fn el_tamano_de_la_cabecera_es_el_de_lo_marcado() {
         let sized = |id, size| Leftover { size, ..item(id, Target::Path { path: format!(r"C:\a\{id}"), is_dir: true }, Confidence::High, None, None) };
-        let mut report = ScanReport { items: vec![sized(1, 1 << 30), sized(2, 1 << 29), sized(3, 1 << 29)], ..Default::default() };
+        let mut report = ScanReport { items: vec![sized(1, 1 << 30), sized(2, 1 << 29), sized(3, 1 << 29), sized(4, 0)], ..Default::default() };
+        report.items[3].selected = true;
+        assert_eq!(group_side(Lang::Es, &report, &[2, 3], true), "1 de 2", "lo marcado no ocupa nada");
         let all = [0, 1, 2];
         let mark = |r: &mut ScanReport, m: [bool; 3]| r.items.iter_mut().zip(m).for_each(|(i, m)| i.selected = m);
         for lang in [Lang::Es, Lang::En] {

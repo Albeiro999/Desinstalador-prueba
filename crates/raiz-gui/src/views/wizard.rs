@@ -367,17 +367,26 @@ impl RaizApp {
                 wz.exec_error = None;
                 worker::wiz_execute(engine, tx, wz.id, wz.prog.clone(), report, ExecuteOptions { permanent, forced: wz.mode == Mode::Forced });
             }
-            Act::Undo | Act::Empty => {
+            Act::Undo => {
                 let Some(id) = wz.record.as_ref().map(|r| r.id.clone()) else { return };
                 wz.done = DoneState::Working;
-                if act == Act::Undo { worker::wiz_restore(engine, tx, wz.id, id) } else { worker::wiz_empty(engine, tx, wz.id, id) }
+                worker::wiz_restore(engine, tx, wz.id, id);
             }
+            Act::Empty => self.confirm = wz.record.as_ref().map(|r| Confirm::EmptyNow { bytes: r.bytes }),
             Act::Uninstall => {
                 let prog = wz.prog.clone();
                 self.wizard = None;
                 self.uninstall(prog);
             }
         }
+    }
+
+    /// Borra ya lo que se guardó al quitar este programa.
+    pub fn wiz_empty(&mut self) {
+        let Some(wz) = self.wizard.as_mut().filter(|w| matches!(w.done, DoneState::Idle)) else { return };
+        let Some(id) = wz.record.as_ref().map(|r| r.id.clone()) else { return };
+        wz.done = DoneState::Working;
+        worker::wiz_empty(self.engine.clone(), self.tx.clone(), wz.id, id);
     }
 
     pub fn ui_wizard(&mut self, ui: &mut Ui) {

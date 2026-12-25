@@ -9,7 +9,7 @@ use raiz_core::model::Program;
 
 use super::home::{self, Pose, SEED};
 use super::wizard::Mode;
-use crate::app::{RaizApp, plant_seed};
+use crate::app::{Confirm, RaizApp, plant_seed};
 use crate::garden::{Ground, Plot, Vigor, disc, sky};
 use crate::i18n::{self, Lang, fmt_size};
 use crate::rootmap::crumbs;
@@ -125,6 +125,14 @@ impl RaizApp {
         }
     }
 
+    /// Borra ya lo que se guardó al quitar estos programas.
+    pub fn batch_empty(&mut self) {
+        let Some(b) = self.batch.as_mut().filter(|b| b.kept == Kept::Yes) else { return };
+        b.kept = Kept::Emptying;
+        let ids = b.items.iter().filter_map(|i| if let BatchStatus::Done { record, .. } = &i.status { Some(record.clone()) } else { None }).filter(|r| self.records.iter().any(|x| x.id == *r)).collect();
+        worker::q_delete_all(self.engine.clone(), self.tx.clone(), ids);
+    }
+
     pub fn ui_batch(&mut self, ui: &mut Ui) {
         let Some(mut b) = self.batch.take() else { return };
         let p = Palette::of(ui);
@@ -146,11 +154,7 @@ impl RaizApp {
         match act {
             Some(Act::Skip) => b.ctl.skip(),
             Some(Act::Stop) => b.ctl.stop(),
-            Some(Act::Empty) => {
-                b.kept = Kept::Emptying;
-                let ids = b.items.iter().filter_map(|i| if let BatchStatus::Done { record, .. } = &i.status { Some(record.clone()) } else { None }).filter(|r| self.records.iter().any(|x| x.id == *r)).collect();
-                worker::q_delete_all(self.engine.clone(), self.tx.clone(), ids);
-            }
+            Some(Act::Empty) => self.confirm = Some(Confirm::EmptyNow { bytes: b.sums().1 }),
             Some(Act::Back) => return self.reload_inventory(),
             Some(Act::Open(i)) => {
                 let it = b.items.swap_remove(i);
