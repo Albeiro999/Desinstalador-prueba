@@ -1,0 +1,22 @@
+name: Raíz en Windows de verdad (temporal)
+on: push
+permissions:
+  contents: read
+  actions: read
+jobs:
+  ventana:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download (Get-Content .github/ejecucion.txt).Trim() -R $env:GITHUB_REPOSITORY -n raiz-windows-x64 -D nueva
+          ./.github/scripts/ventana-real.ps1 -Exe (Resolve-Path nueva\raiz.exe)
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: ventana-real
+          path: capturas/
