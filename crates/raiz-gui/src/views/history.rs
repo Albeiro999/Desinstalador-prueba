@@ -13,7 +13,7 @@ use raiz_core::quarantine::{ItemStatus, Record};
 
 use crate::app::{Confirm, RaizApp};
 use crate::garden::ribbon;
-use crate::i18n::{self, Lang, event_label, fate_label, fmt_ago, fmt_day, fmt_month, fmt_size, item_status, kind_label};
+use crate::i18n::{self, Lang, capital, event_label, fate_label, fmt_ago, fmt_day, fmt_month, fmt_size, item_status, kind_label};
 use crate::theme::{self, Palette, Soil};
 use crate::{icons, kit, worker};
 
@@ -37,6 +37,11 @@ impl HistoryState {
         } else {
             self.working.remove(id);
         }
+    }
+
+    /// De qué fue lo que hay en una entrada guardada.
+    pub fn kind_of(&self, record: &str) -> Option<EventKind> {
+        self.events.iter().flatten().find(|e| e.record.as_deref() == Some(record)).map(|e| e.kind)
     }
 
     pub fn all_done(&mut self) {
@@ -137,11 +142,11 @@ fn expiry(lang: Lang, r: &Record, days: u32) -> (String, bool) {
         return (lang.pick("No se puede leer qué era, así que no se puede devolver.", "It cannot be read, so it cannot be put back.").into(), true);
     }
     if r.personal {
-        return (lang.pick("Tiene cosas tuyas: no se vacía sola.", "It has things of yours: never emptied on its own.").into(), false);
+        return (lang.pick("Tiene cosas tuyas: se queda hasta que la vacíes tú.", "It has things of yours: it stays until you empty it.").into(), false);
     }
     match r.expiry_notice {
-        Some(t) => (lang.fill("Caducada: se vacía a partir del {}.", "Expired: it will be emptied from {} on.", &[&fmt_day(lang, t, 1)]), true),
-        None => (lang.fill("Se vacía sola a partir del {}.", "Emptied by itself from {} on.", &[&fmt_day(lang, r.created, days)]), false),
+        Some(t) => (lang.fill("Caducada: se borra al abrir Raíz, desde el {}.", "Expired: deleted when you open Raíz, from {} on.", &[&fmt_day(lang, t, 1)]), true),
+        None => (lang.fill("Se borra al abrir Raíz, desde el {}.", "Deleted when you open Raíz, from {} on.", &[&fmt_day(lang, r.created, days)]), false),
     }
 }
 
@@ -330,7 +335,7 @@ impl RaizApp {
                 resp.widget_info(|| WidgetInfo::labeled(Role::Heading, true, &title));
                 ui.painter().text(r.left_center(), Align2::LEFT_CENTER, title, theme::display(18.0), p.text);
                 if freed > 0 {
-                    ui.painter().text(pos2(r.right() - 16.0, r.center().y), Align2::RIGHT_CENTER, lang.fill("{} libres", "{} freed", &[&fmt_size(lang, freed)]), theme::strong(13.5), p.dim);
+                    ui.painter().text(pos2(r.right() - 16.0, r.center().y), Align2::RIGHT_CENTER, lang.fill("{} liberados", "{} freed", &[&fmt_size(lang, freed)]), theme::strong(13.5), p.dim);
                 }
             }
             event_row(ui, lang, e);
@@ -339,11 +344,6 @@ impl RaizApp {
 }
 
 /// «marzo de 2025» al principio de una línea.
-fn capital(s: &str) -> String {
-    let mut c = s.chars();
-    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
-}
-
 /// Lo que hay dentro de una entrada guardada.
 fn kept_items(ui: &mut Ui, lang: Lang, r: &Record, last: bool) {
     const SHOWN: usize = 60;

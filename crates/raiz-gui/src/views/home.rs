@@ -341,6 +341,7 @@ impl RaizApp {
             None => (looking.to_string(), lang.pick("Restos y archivos temporales", "Leftovers and temporary files").to_string()),
             Some((0, 0)) => (lang.pick("Limpio", "Clean").to_string(), lang.pick("No hay sobras ni temporales", "No leftovers or temporary files").to_string()),
             Some((bytes, 0)) => (fmt_size(lang, bytes), lang.pick("en archivos temporales", "in temporary files").to_string()),
+            Some((0, ghosts)) => (lang.count(ghosts, ("programa", "programas"), ("program", "programs")), lang.pick(if ghosts == 1 { "que ya no está dejó cosas" } else { "que ya no están dejaron cosas" }, "gone, but left things").to_string()),
             Some((bytes, ghosts)) => (
                 fmt_size(lang, bytes),
                 lang.count(ghosts, ("programa que ya no está dejó cosas", "programas que ya no están dejaron cosas"), ("program that is gone left things", "programs that are gone left things")),

@@ -24,9 +24,9 @@ impl StartupState {
         self.working.clear();
     }
 
-    /// Cuántos programas se abren solos (los servicios no cuentan: no se ven).
+    /// Cuántos programas se abren solos y se podrían apagar: ni servicios, que no se ven, ni lo que es mejor dejar.
     pub fn enabled(&self) -> Option<usize> {
-        self.entries.as_ref().map(|v| v.iter().filter(|e| e.enabled && !e.missing && !is_service(e)).count())
+        self.entries.as_ref().map(|v| v.iter().filter(|e| e.enabled && !e.missing && !e.keep && !is_service(e)).count())
     }
 }
 
@@ -58,7 +58,7 @@ impl RaizApp {
                     e.enabled = on;
                 }
             }
-            Err(e) => self.toast(ctx, ToastKind::Error, i18n::reason(self.lang, &e)),
+            Err(e) => self.toast(ctx, ToastKind::Error, i18n::fail(self.lang, &e)),
         }
     }
 

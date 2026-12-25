@@ -175,7 +175,7 @@ fn catch<R>(f: impl FnOnce() -> R) -> Result<R, String> {
 
 /// Ejecuta algo del motor: el error y el pánico acaban en el mismo texto.
 fn attempt<R>(f: impl FnOnce() -> anyhow::Result<R>) -> Res<R> {
-    catch(f)?.map_err(|e| e.to_string())
+    catch(f)?.map_err(|e| format!("{e:#}"))
 }
 
 /// Lanza un hilo cuyo pánico nunca deja a la interfaz esperando: `on_panic` recibe el
@@ -439,7 +439,7 @@ fn batch_one(engine: &Engine, prog: &Program, ctl: &BatchControl, permanent: boo
     });
     let anchors = engine.prepare(prog);
     match engine.run_uninstaller(prog, silent, false, &ctl.skip) {
-        Err(e) => return set(BatchStatus::Error(e.to_string())),
+        Err(e) => return set(BatchStatus::Error(format!("{e:#}"))),
         Ok(UninstallOutcome::Cancelled) => return set(if ctl.stopping() { BatchStatus::Cancelled } else { BatchStatus::Skipped }),
         Ok(UninstallOutcome::NoUninstaller) => return set(BatchStatus::NoUninstaller),
         Ok(UninstallOutcome::NeedsAdmin { .. }) => return set(BatchStatus::NeedsAdmin),
@@ -454,7 +454,7 @@ fn batch_one(engine: &Engine, prog: &Program, ctl: &BatchControl, permanent: boo
     let personal = report.items.iter().filter(|i| i.personal.is_some()).count();
     match engine.execute(prog, &report, &ExecuteOptions { permanent, forced: false }) {
         Ok(rec) => set(BatchStatus::Done { count: rec.items.len(), bytes: rec.bytes, freed: report.uninstaller_bytes, personal, record: rec.id }),
-        Err(e) => set(BatchStatus::Error(e.to_string())),
+        Err(e) => set(BatchStatus::Error(format!("{e:#}"))),
     }
 }
 

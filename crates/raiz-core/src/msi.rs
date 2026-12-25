@@ -182,7 +182,7 @@ mod tests {
         for product in p.reg.subkeys(Hive::LocalMachine, &format!(r"{base}\Products")).into_iter().take(60) {
             for f in p.reg.values(Hive::LocalMachine, &format!(r"{base}\Products\{product}\Features")) {
                 let text = f.as_string().unwrap_or_default();
-                for c in text.split('\u{2}').next().unwrap_or_default().as_bytes().chunks_exact(20).take(20) {
+                for c in text.split('\u{2}').next().unwrap_or_default().as_bytes().as_chunks::<20>().0.iter().take(20) {
                     total += 1;
                     found += usize::from(unpack(c).is_some_and(|c| p.reg.key_exists(Hive::LocalMachine, &format!(r"{base}\Components\{c}"))));
                 }

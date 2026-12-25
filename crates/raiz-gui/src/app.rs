@@ -11,6 +11,7 @@ use chrono::Utc;
 use egui::epaint::Mesh;
 use egui::{Align, Align2, CentralPanel, Color32, Context, CursorIcon, Frame, Key, Layout, Margin, Modifiers, Panel, Pos2, RichText, Role, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, WidgetInfo, pos2, vec2};
 use raiz_core::Engine;
+use raiz_core::history::EventKind;
 use raiz_core::model::*;
 use raiz_core::quarantine::Record;
 use raiz_core::update::Release;
@@ -401,14 +402,22 @@ impl RaizApp {
             }
         }
         match op {
-            QOp::Restored { name, result: Ok(rep), .. } => {
-                self.toast(ctx, ToastKind::Info, lang.fill("{} vuelve a estar como estaba.", "{} is back the way it was.", &[&name]));
+            QOp::Restored { id, name, result: Ok(rep) } => {
+                if rep.failed.is_empty() {
+                    let text = match self.history.kind_of(&id) {
+                        // El programa se lo llevó su desinstalador: solo vuelven sus restos.
+                        Some(EventKind::Uninstall) => lang.fill("Lo que quedaba de {} ha vuelto a su sitio. Para volver a usar el programa hay que instalarlo.", "What was left of {} is back in place. To use the program again you have to install it.", &[&name]),
+                        Some(EventKind::Forced) => lang.fill("{} vuelve a estar como estaba.", "{} is back the way it was.", &[&name]),
+                        _ => lang.pick("Todo ha vuelto a su sitio.", "Everything is back in place.").to_string(),
+                    };
+                    self.toast(ctx, ToastKind::Info, text);
+                }
                 self.restore_notes(ctx, &rep);
                 self.reload_inventory();
             }
-            QOp::Deleted { name, result: Ok(b), .. } => self.toast(ctx, ToastKind::Info, lang.fill("Vaciado lo de {}: {} libres.", "Emptied {}: {} freed.", &[&name, &fmt_size(lang, b)])),
-            QOp::AllDeleted(Ok(b)) => self.toast(ctx, ToastKind::Info, lang.fill("Todo vacío: {} libres.", "All emptied: {} freed.", &[&fmt_size(lang, b)])),
-            QOp::Restored { result: Err(e), .. } | QOp::Deleted { result: Err(e), .. } | QOp::AllDeleted(Err(e)) => self.toast(ctx, ToastKind::Error, i18n::reason(lang, &e)),
+            QOp::Deleted { name, result: Ok(b), .. } => self.toast(ctx, ToastKind::Info, lang.fill("Vaciado lo de {}: {} liberados.", "Emptied {}: {} freed.", &[&name, &fmt_size(lang, b)])),
+            QOp::AllDeleted(Ok(b)) => self.toast(ctx, ToastKind::Info, lang.fill("Todo vacío: {} liberados.", "All emptied: {} freed.", &[&fmt_size(lang, b)])),
+            QOp::Restored { result: Err(e), .. } | QOp::Deleted { result: Err(e), .. } | QOp::AllDeleted(Err(e)) => self.toast(ctx, ToastKind::Error, i18n::fail(lang, &e)),
         }
     }
 
@@ -661,7 +670,7 @@ impl RaizApp {
     fn confirm_ui(&mut self, ctx: &Context) {
         let Some(confirm) = self.confirm.clone() else { return };
         let lang = self.lang;
-        let days = self.settings.quarantine_days;
+        let days = lang.count(self.settings.quarantine_days as usize, ("día", "días"), ("day", "days"));
         let cancel = lang.pick("Cancelar", "Cancel");
         let (title, body, ok, no, danger) = match &confirm {
             Confirm::BatchStart => {
@@ -675,9 +684,9 @@ impl RaizApp {
                 (
                     lang.fill("¿Desinstalar {}?", "Uninstall {}?", &[&lang.count(n, ("programa", "programas"), ("program", "programs"))]),
                     if self.settings.permanent_delete {
-                        lang.fill("{}.\n\nVan uno detrás de otro. Tienes activado borrar para siempre: lo que quede de ellos no se podrá devolver.", "{}.\n\nThey go one after another. Permanent delete is on: what they leave behind cannot be put back.", &[&who])
+                        lang.fill("{}.\n\nVan uno detrás de otro. Tienes activado borrar para siempre: ni los programas ni lo que quede de ellos se podrán devolver.", "{}.\n\nThey go one after another. Permanent delete is on: neither the programs nor what they leave behind can be put back.", &[&who])
                     } else {
-                        lang.fill("{}.\n\nVan uno detrás de otro. Lo que quede de ellos se guarda {} días por si acaso, y lo que sea tuyo no se toca.", "{}.\n\nThey go one after another. What they leave behind is kept for {} days just in case, and what is yours is not touched.", &[&who, &days])
+                        lang.fill("{}.\n\nVan uno detrás de otro. Para volver a usarlos habrá que instalarlos. Lo que quede de ellos se guarda {} por si acaso, y lo que sea tuyo no se toca.", "{}.\n\nThey go one after another. To use them again you will have to install them. What they leave behind is kept for {} just in case, and what is yours is not touched.", &[&who, &days])
                     },
                     lang.pick("Desinstalar", "Uninstall"),
                     cancel,
@@ -816,7 +825,7 @@ impl RaizApp {
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            Err(e) => self.toast(ctx, ToastKind::Error, e.to_string()),
+            Err(e) => self.toast(ctx, ToastKind::Error, i18n::fail(self.lang, &e.to_string())),
         }
     }
 
