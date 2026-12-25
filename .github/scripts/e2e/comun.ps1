@@ -10,6 +10,8 @@ $Docs = [Environment]::GetFolderPath("MyDocuments")
 $RunCU = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $ApprovedCU = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 $Quarantine = "$env:ProgramData\Raiz\quarantine"
+# En algunas máquinas la cuenta aún no tiene la clave Run.
+if (-not (Test-Path $RunCU)) { New-Item -Force $RunCU | Out-Null }
 
 function Bien($m) { $script:NumOk++; Write-Host "OK $m" }
 function Fallo($m) { $script:Errores.Add($m); Write-Host "ERROR $m" }

@@ -37,6 +37,14 @@ Acceso "$Desktop\Raiz Viva.lnk" $sys
 $o = RaizJson @("orphans") "orphans"
 if ($o) {
   Muestra $o
+  # Lo que Raíz da por roto en esta máquina, ¿de verdad no está?
+  foreach ($i in @($o.items | Where-Object { $_.selected -and $_.kind -eq "ScheduledTask" })) {
+    $nombre = (Donde $i).Substring("Tarea: \".Length)
+    foreach ($a in (Get-ScheduledTask -TaskName $nombre).Actions) {
+      $exe = [Environment]::ExpandEnvironmentVariables("$($a.Execute)").Trim('"')
+      Comprueba (-not (Test-Path -LiteralPath $exe)) "la tarea $nombre apunta a algo que no está: $exe"
+    }
+  }
   $hay = { param($t) @($o.items | Where-Object { $_.selected -and (Donde $_) -like "*$t*" }).Count -gt 0 }
   Comprueba (& $hay "Run -> RaizFantasma") "orphans marca el Run que no existe"
   Comprueba (& $hay "Raiz Fantasma.lnk") "orphans marca el acceso que no existe"
