@@ -32,7 +32,11 @@ schtasks /Delete /TN RaizArranqueTarea /F | Out-Null
 Write-Host "`n=================== Sobras"
 $fantasma = "$env:ProgramFiles\RaizFantasma\fantasma.exe"
 New-ItemProperty $RunCU -Name RaizFantasma -Value "`"$fantasma`"" -Force | Out-Null
+# El acceso se hace cuando el programa existe, como en la vida real; luego se borra el programa.
+New-Item -ItemType Directory -Force (Split-Path $fantasma) | Out-Null
+Copy-Item $sys $fantasma
 Acceso "$Desktop\Raiz Fantasma.lnk" $fantasma
+Remove-Item (Split-Path $fantasma) -Recurse -Force
 Acceso "$Desktop\Raiz Viva.lnk" $sys
 $o = RaizJson @("orphans") "orphans"
 if ($o) {

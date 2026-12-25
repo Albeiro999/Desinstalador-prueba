@@ -102,7 +102,8 @@ foreach ($r in $puestos) {
   if ($conLocal -and $conLocal[0].selected) { Comprueba (-not (Test-Path -LiteralPath $local)) "$n sin LOCALAPPDATA\$n" }
   foreach ($l in $u.left_untouched) { Comprueba (Test-Path -LiteralPath $l) "$n deja lo tuyo en su sitio: $l" }
   CompruebaResto $foto (Foto) $suyo $n
-  $faltan = @($clasesAntes | Where-Object { -not (Test-Path -LiteralPath "HKLM:\SOFTWARE\Classes\$_") })
+  $clases = @(Get-ChildItem -LiteralPath "HKLM:\SOFTWARE\Classes" | ForEach-Object PSChildName)
+  $faltan = @($clasesAntes | Where-Object { $clases -notcontains $_ })
   Comprueba (-not $faltan) "$n no se llevó clases que ya estaban $($faltan -join ', ')"
 
   # D: devolver.
