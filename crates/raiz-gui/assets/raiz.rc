@@ -1,11 +1,11 @@
 #pragma code_page(65001)
 
-1 ICON "raiz.ico"
-1 24 "raiz.manifest"
+1 ICON "@ICON@"
+1 24 "@MANIFEST@"
 
 1 VERSIONINFO
-FILEVERSION 0,1,0,0
-PRODUCTVERSION 0,1,0,0
+FILEVERSION @VERSION_RC@
+PRODUCTVERSION @VERSION_RC@
 FILEFLAGSMASK 0x3f
 FILEFLAGS 0
 FILEOS 0x40004
@@ -17,13 +17,13 @@ BEGIN
     BLOCK "0c0a04b0"
     BEGIN
       VALUE "ProductName", "Raíz"
-      VALUE "FileDescription", "Raíz — Desinstalador"
-      VALUE "InternalName", "raiz"
-      VALUE "OriginalFilename", "raiz.exe"
+      VALUE "FileDescription", "@DESCRIPTION@"
+      VALUE "InternalName", "@NAME@"
+      VALUE "OriginalFilename", "@NAME@.exe"
       VALUE "CompanyName", "Raíz"
       VALUE "LegalCopyright", "MIT License"
-      VALUE "FileVersion", "0.1.0"
-      VALUE "ProductVersion", "0.1.0"
+      VALUE "FileVersion", "@VERSION@"
+      VALUE "ProductVersion", "@VERSION@"
     END
   END
   BLOCK "VarFileInfo"

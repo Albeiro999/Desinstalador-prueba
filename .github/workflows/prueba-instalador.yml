@@ -1,0 +1,54 @@
+name: Prueba instalador
+
+on:
+  push:
+    branches: [v1-instalador]
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p raiz-gui -p raiz-cli
+      - name: Compilar instalador
+        shell: pwsh
+        run: |
+          $v = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=$v" "/DBinDir=target\release" "/Odist" installer\raiz.iss
+          if ($LASTEXITCODE) { exit 1 }
+          Get-Item dist\Raiz-instalador.exe | Format-List Length, VersionInfo
+      - name: Recursos de los .exe
+        shell: pwsh
+        run: |
+          foreach ($f in "target\release\raiz.exe", "target\release\raiz-cli.exe") {
+            (Get-Item $f).VersionInfo | Format-List FileVersion, ProductVersion, FileVersionRaw, ProductVersionRaw, FileDescription, InternalName, OriginalFilename, ProductName
+            $text = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($f))
+            [regex]::Match($text, '(?s)<assembly [^>]*urn:schemas-microsoft-com:asm\.v1.*?</assembly>').Value
+            Add-Type -AssemblyName System.Drawing
+            $icon = [System.Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path $f))
+            $icon.ToBitmap().Save("$PWD\$((Get-Item $f).BaseName)-icono.png")
+          }
+      - name: Prueba del instalador
+        shell: pwsh
+        run: ./.github/scripts/installer-test.ps1 -Setup dist\Raiz-instalador.exe
+      - name: Ventanas (instalar, preguntar al desinstalar)
+        shell: pwsh
+        run: ./.github/ventanas.ps1
+        timeout-minutes: 10
+      - name: Carpeta con acentos y espacios
+        shell: pwsh
+        run: |
+          $dir = "C:\Prueba Ñandú con espacios\raíz"
+          git clone . $dir
+          cd $dir
+          cargo build -p raiz-cli -p raiz-gui
+          if ($LASTEXITCODE) { exit 1 }
+          (Get-Item target\debug\raiz.exe).VersionInfo | Format-List FileVersion, FileDescription
+          (Get-Item target\debug\raiz-cli.exe).VersionInfo | Format-List FileVersion, FileDescription
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: capturas
+          path: "*.png"
