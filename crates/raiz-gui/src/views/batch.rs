@@ -285,7 +285,11 @@ impl RaizApp {
     pub fn ui_batch(&mut self, ui: &mut Ui) {
         let Some(mut b) = self.batch.take() else { return };
         let p = Palette::of(ui);
-        let strip = strip_height(ui.available_height());
+        // Al acabar, lo que se ha quedado necesita más sitio que las plantas.
+        let still = ui.style().animation_time == 0.0;
+        let flying = !still && b.items.iter().filter_map(|i| i.pulled).any(|at| self.tx.now() - at < 1.8);
+        let low = ui.ctx().animate_bool_with_time(Id::unique(("hilera-baja", b.id)), b.finished && !b.rest.is_empty() && !flying, if still { 0.0 } else { 0.5 });
+        let strip = strip_height(ui.available_height(), low);
         let mut act = None;
         Panel::top("plantas").exact_size(strip).resizable(false).show_separator_line(false).frame(Frame::NONE).show(ui, |ui| self.batch_garden(ui, &mut b));
         // La barra se añade después de la lista: el tabulador va de arriba abajo.
@@ -556,15 +560,18 @@ impl RaizApp {
     }
 }
 
-/// Alto de la hilera de plantas. Con la ventana baja cede sitio a la lista.
-fn strip_height(total: f32) -> f32 {
+/// Alto de la hilera de plantas. Con la ventana baja cede sitio a la lista, y también (`low`, de 0 a
+/// 1) cuando hay que decidir sobre lo que se ha quedado.
+fn strip_height(total: f32, low: f32) -> f32 {
     // 74 de la barra de abajo y 220 de título y un par de filas.
-    (total * 0.36).clamp(214.0, 340.0).min((total - 294.0).max(140.0))
+    let most = (total - 294.0).max(140.0);
+    let (full, small) = ((total * 0.36).clamp(214.0, 340.0).min(most), (total * 0.2).clamp(140.0, 190.0).min(most));
+    egui::lerp(full..=small, low)
 }
 
 /// No salió: se puede intentar aparte.
 fn failed(s: &BatchStatus) -> bool {
-    matches!(s, BatchStatus::StillInstalled | BatchStatus::NoUninstaller | BatchStatus::NeedsAdmin | BatchStatus::Error(_))
+    matches!(s, BatchStatus::StillInstalled | BatchStatus::NoUninstaller | BatchStatus::NeedsAdmin | BatchStatus::Yours(_) | BatchStatus::Error(_))
 }
 
 /// `left`: cuánto se ha quedado de él.
@@ -600,6 +607,7 @@ fn status_text(lang: Lang, s: &BatchStatus, left: usize) -> String {
         BatchStatus::StillInstalled => lang.pick("Sigue instalado: su desinstalador no llegó al final.", "Still installed: its uninstaller did not finish.").into(),
         BatchStatus::NoUninstaller => lang.pick("No tiene desinstalador. Raíz puede quitarlo sin él.", "It has no uninstaller. Raíz can remove it without one.").into(),
         BatchStatus::NeedsAdmin => lang.pick("Su desinstalador pide permisos de administrador: hazlo aparte.", "Its uninstaller asks for administrator permissions: do it separately.").into(),
+        BatchStatus::Yours(k) => lang.fill("Dentro hay cosas tuyas que se perderían: {}. Hazlo aparte.", "It has things of yours inside that would be lost: {}. Do it separately.", &[&i18n::personal_things(lang, *k)]),
         BatchStatus::Error(e) => i18n::fail(lang, e),
         BatchStatus::Skipped => lang.pick("Saltado", "Skipped").into(),
         BatchStatus::Cancelled => lang.pick("No se ha tocado", "Not touched").into(),
@@ -716,10 +724,12 @@ mod tests {
     #[test]
     fn las_plantas_dejan_sitio_a_la_lista() {
         // Ventana mínima con letra muy grande (443 puntos de alto): quedan al menos 220 para la lista.
-        assert!(443.0 - BAR - strip_height(443.0) >= 220.0);
+        assert!(443.0 - BAR - strip_height(443.0, 0.0) >= 220.0);
         // A tamaño normal, como siempre.
         for total in [620.0, 800.0, 1000.0f32] {
-            assert_eq!(strip_height(total), (total * 0.36).clamp(214.0, 340.0), "{total}");
+            assert_eq!(strip_height(total, 0.0), (total * 0.36).clamp(214.0, 340.0), "{total}");
+            // Cuando hay que decidir, la lista gana sitio.
+            assert!(strip_height(total, 1.0) <= 190.0, "{total}");
         }
     }
 
@@ -735,7 +745,7 @@ mod tests {
     #[test]
     fn todos_los_estados_tienen_texto() {
         use BatchStatus::*;
-        for s in [Pending, Uninstalling, Launcher("Steam".into()), Scanning, Removing, StillInstalled, NoUninstaller, NeedsAdmin, Error("x".into()), Skipped, Cancelled, done(0, 0, 0, 0)] {
+        for s in [Pending, Uninstalling, Launcher("Steam".into()), Scanning, Removing, StillInstalled, NoUninstaller, NeedsAdmin, Yours(Personal::SavedGames), Error("x".into()), Skipped, Cancelled, done(0, 0, 0, 0)] {
             for lang in [Lang::Es, Lang::En] {
                 assert!(!status_text(lang, &s, 1).is_empty());
             }

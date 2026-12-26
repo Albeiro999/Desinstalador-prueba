@@ -197,6 +197,8 @@ enum Act {
     Uninstall,
     /// Encender en Windows la protección del sistema.
     Protection,
+    /// Abrir la carpeta con cosas del usuario que se irían con el programa.
+    Folder,
 }
 
 impl RaizApp {
@@ -407,7 +409,7 @@ impl RaizApp {
                 self.wizard = None;
                 self.uninstall(prog);
             }
-            Act::Protection => {}
+            Act::Protection | Act::Folder => {}
         }
     }
 
@@ -478,6 +480,11 @@ impl RaizApp {
         self.wizard = Some(wz);
         match act {
             Some(Act::Protection) => self.turn_on_protection(ui),
+            Some(Act::Folder) => {
+                if let Some((dir, _)) = self.wizard.as_ref().and_then(|w| w.anchors.as_ref()?.yours.clone()) {
+                    self.open_folder(ui.ctx(), &dir);
+                }
+            }
             Some(act) => self.wiz_act(act, now),
             None => {}
         }
@@ -625,6 +632,11 @@ impl RaizApp {
                 }
                 kit::notice(ui, icons::WARNING, p.warn, &lang.fill("Dentro de su carpeta viven otros programas: {}. Su desinstalador puede llevárselos también.", "Other programs live inside its folder: {}. Its uninstaller may take them too.", &[&list]));
             }
+            if let Some((_, kind)) = wz.anchors.as_ref().and_then(|a| a.yours.as_ref())
+                && kit::offer(ui, icons::WARNING, p.warn, &i18n::yours_warning(lang, *kind, wz.prog.is_store()), lang.pick("Abrir carpeta", "Open folder"))
+            {
+                *act = Some(Act::Folder);
+            }
             if wz.prog.is_runtime {
                 kit::notice(ui, icons::PUZZLE_PIECE, p.warn, lang.pick("Es un componente que usan otros programas. Si lo quitas, alguno puede dejar de abrirse.", "It is a component other programs use. If you remove it, some may stop opening."));
             }
@@ -636,7 +648,7 @@ impl RaizApp {
             ui.add_space(4.0);
             let first = match (&wz.launcher, wz.prog.is_store(), wz.silent && wz.can_silent) {
                 (Some(l), ..) => lang.fill("{} lo desinstala: se abrirá su ventana y tendrás que confirmar ahí.", "{} uninstalls it: its window will open and you will have to confirm there.", &[l]),
-                (_, true, _) => lang.pick("Windows quita la aplicación.", "Windows removes the app.").into(),
+                (_, true, _) => lang.pick("Windows quita la aplicación y borra lo que guardaba.", "Windows removes the app and deletes what it kept.").into(),
                 (.., true) => lang.pick("Su propio desinstalador trabaja sin hacer preguntas.", "Its own uninstaller works without asking anything.").into(),
                 _ => lang.pick("Se abre su propio desinstalador. Sigue sus pasos.", "Its own uninstaller opens. Follow its steps.").into(),
             };

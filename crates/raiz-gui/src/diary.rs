@@ -5,7 +5,7 @@ use raiz_core::cleanup::CleanOutcome;
 use raiz_core::quarantine::{Record, RestoreReport};
 
 use crate::crash::log;
-use crate::i18n::{Lang, fmt_size};
+use crate::i18n::{Lang, fmt_size, personal_things};
 use crate::worker::{BatchMsg, BatchStatus, QOp, WizMsg, WizNote};
 
 /// Cuántos fallos se cuentan uno a uno.
@@ -98,6 +98,7 @@ fn status_line(s: &BatchStatus) -> Option<String> {
         BatchStatus::StillInstalled => "sigue instalado.".into(),
         BatchStatus::NoUninstaller => "no tiene desinstalador.".into(),
         BatchStatus::NeedsAdmin => "su desinstalador pide permisos de administrador.".into(),
+        BatchStatus::Yours(k) => format!("no se toca: con él se irían cosas del usuario ({}).", personal_things(Lang::Es, *k)),
         BatchStatus::Error(e) => format!("ha fallado: {e}."),
         BatchStatus::Skipped => "se lo ha saltado.".into(),
         BatchStatus::Cancelled => "no se ha llegado a hacer.".into(),

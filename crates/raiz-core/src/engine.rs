@@ -360,6 +360,18 @@ impl Engine {
 
     // ------------------------------------------------------------ Desinstalación
 
+    /// Lo del usuario que se iría con el programa: Windows borra los datos de una app de la Store, y
+    /// hay desinstaladores que se llevan su carpeta entera.
+    fn yours<'a>(&self, prog: &Program, dirs: impl Iterator<Item = &'a String>) -> Option<(String, Personal)> {
+        let places: Vec<String> = match &prog.store {
+            Some(s) => vec![winpath::join(&winpath::join(&self.p.dirs.local_app_data, "Packages"), &s.family_name)],
+            // Steam solo quita lo que descargó: las partidas se quedan.
+            None if self.launcher_of(prog, false).as_deref() == Some("Steam") => return None,
+            None => dirs.cloned().collect(),
+        };
+        places.into_iter().filter_map(|d| crate::personal::inspect(&self.p, &d).map(|k| (d, k))).max_by_key(|(_, k)| *k)
+    }
+
     /// Guarda dónde vive el programa y cuánto ocupa ANTES de desinstalarlo (la carpeta
     /// desaparece después).
     pub fn prepare(&self, prog: &Program) -> Anchors {
@@ -370,7 +382,9 @@ impl Engine {
         if let (false, true, Some(size)) = (prog.is_store(), only_setup(&a.measured), prog.estimated_size) {
             a.unseen = self.disk().map(|d| (d.free, size));
         }
-        a.guests = self.hosts(prog, &all).into_iter().flat_map(|h| h.guests).collect();
+        let hosts = self.hosts(prog, &all);
+        a.yours = self.yours(prog, a.measured.iter().chain(hosts.iter().map(|h| &h.dir)));
+        a.guests = hosts.into_iter().flat_map(|h| h.guests).collect();
         a.guests.sort_by_key(|(_, name)| name.to_lowercase());
         a.guests.dedup_by(|a, b| a.1 == b.1);
         a
@@ -1095,6 +1109,31 @@ mod tests {
         assert_eq!(icon("steam://rungameid/99", ico), None, "un juego que ya no está no es Steam");
         assert_eq!(icon("com.epicgames.launcher://apps/x", r"C:\Program Files (x86)\Steam\steamapps\common\Hollow Grove\HollowGrove.exe"), Some("Hollow Grove"));
         assert_eq!(icon("https://example.com", ico), None);
+    }
+
+    /// Lo del usuario que se borraría con el programa se avisa antes: después no hay vuelta atrás.
+    #[test]
+    fn avisa_de_lo_tuyo_que_se_iria_con_el() {
+        let e = Engine::demo();
+        let (progs, apps) = (e.programs(), e.store_programs());
+        let find = |name: &str| progs.iter().find(|p| p.name == name).unwrap();
+        let (app, steam, game) = (&apps[0], find("Steam"), find("Hollow Grove"));
+        let put = |path: &str| {
+            e.p.fs.create_dir_all(&winpath::parent(path).unwrap()).unwrap();
+            e.p.fs.write_file(path, b"algo").unwrap();
+        };
+        assert_eq!(e.prepare(app).yours, None);
+        assert_eq!(e.prepare(steam).yours, None);
+
+        let data = format!(r"C:\Users\Ana\AppData\Local\Packages\{}", app.store.as_ref().unwrap().family_name);
+        put(&format!(r"{data}\LocalState\plum.sqlite"));
+        assert_eq!(e.prepare(app).yours, Some((data, Personal::Documents)));
+
+        // Steam solo quita de un juego lo que descargó. Al quitar Steam sí se va todo.
+        let at = r"C:\Program Files (x86)\Steam";
+        put(&format!(r"{at}\steamapps\common\Hollow Grove\saves\uno.dat"));
+        assert_eq!(e.prepare(game).yours, None);
+        assert_eq!(e.prepare(steam).yours, Some((at.to_string(), Personal::SavedGames)));
     }
 
     /// Un instalador que dice vivir en «Archivos de programa» no cierra los demás programas.

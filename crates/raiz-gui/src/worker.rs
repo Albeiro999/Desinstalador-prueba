@@ -131,6 +131,8 @@ pub enum BatchStatus {
     NoUninstaller,
     /// Su desinstalador pide permisos de administrador: hay que hacerlo aparte.
     NeedsAdmin,
+    /// Con él se irían cosas del usuario: que lo haga aparte, donde se le avisa.
+    Yours(Personal),
     Error(String),
     Skipped,
     Cancelled,
@@ -506,6 +508,9 @@ fn batch_one(engine: &Engine, prog: &Program, ctl: &BatchControl, permanent: boo
         None => BatchStatus::Uninstalling,
     });
     let anchors = engine.prepare(prog);
+    if let Some((_, kind)) = anchors.yours {
+        return set(BatchStatus::Yours(kind));
+    }
     match run_uninstaller(engine, prog, silent, false, &ctl.skip) {
         Err(e) => return set(BatchStatus::Error(format!("{e:#}"))),
         Ok(UninstallOutcome::Cancelled) => return set(if ctl.stopping() { BatchStatus::Cancelled } else { BatchStatus::Skipped }),

@@ -553,6 +553,14 @@ fn cmd_uninstall(cx: &Ctx, a: &UninstallArgs) -> Result<()> {
         say!(cx, "{}", cx.t(format!("Ojo: dentro de su carpeta viven otros programas, y su desinstalador puede llevárselos: {names}."), format!("Careful: other programs live inside its folder, and its uninstaller may take them too: {names}.")));
     }
 
+    if let Some((dir, kind)) = &anchors.yours {
+        say!(cx, "{}\n  {dir}", text::yours_warning(cx.lang, *kind, prog.is_store()));
+        // Windows las borra sin preguntar: se pregunta aquí.
+        if prog.is_store() && !a.yes && !a.dry_run && !cx.confirm(cx.lang.pick("¿Quitarla de todas formas?", "Remove it anyway?"))? {
+            return Err(cx.cancelled());
+        }
+    }
+
     let blocking = cx.engine.blocking_processes(&prog, &anchors);
     if !blocking.is_empty() {
         say!(cx, "{}", cx.t("Hay programas abiertos que bloquean la desinstalación:", "These programs are open and block the uninstall:"));

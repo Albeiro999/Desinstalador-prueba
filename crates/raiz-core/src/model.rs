@@ -429,6 +429,9 @@ pub struct Anchors {
     /// Su desinstalador puede llevárselos por delante.
     #[serde(default)]
     pub guests: Vec<(String, String)>,
+    /// Carpeta con cosas del usuario que se irían con él, sin vuelta atrás, y qué son.
+    #[serde(default)]
+    pub yours: Option<(String, Personal)>,
     /// Lo que arrancaba con Windows: rama, clave donde se guarda si está activado, y nombre.
     /// Los desinstaladores quitan la orden y se dejan esto.
     #[serde(default)]

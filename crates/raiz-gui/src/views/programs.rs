@@ -241,6 +241,12 @@ impl Cols {
 }
 
 impl RaizApp {
+    pub(super) fn open_folder(&mut self, ctx: &egui::Context, dir: &str) {
+        if self.engine.p.sys.show_in_explorer(dir).is_err() {
+            self.toast(ctx, ToastKind::Error, self.lang.pick("No se pudo abrir la carpeta.", "The folder could not be opened."));
+        }
+    }
+
     pub fn ui_programs(&mut self, ui: &mut Ui) {
         let mut st = std::mem::take(&mut self.list);
         let act = self.programs_page(ui, &mut st);
@@ -263,11 +269,7 @@ impl RaizApp {
                     self.start_wizard(p, Mode::Forced);
                 }
             }
-            Some(Act::Folder(dir)) => {
-                if self.engine.p.sys.show_in_explorer(&dir).is_err() {
-                    self.toast(&ctx, ToastKind::Error, self.lang.pick("No se pudo abrir la carpeta.", "The folder could not be opened."));
-                }
-            }
+            Some(Act::Folder(dir)) => self.open_folder(&ctx, &dir),
             Some(Act::Web(url)) => {
                 if self.engine.p.sys.open_web(&url).is_err() {
                     self.toast(&ctx, ToastKind::Error, self.lang.pick("No se pudo abrir el navegador.", "The browser could not be opened."));

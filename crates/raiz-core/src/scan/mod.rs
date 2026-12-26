@@ -318,6 +318,7 @@ pub fn prepare(p: &Platform, prog: &Program) -> Anchors {
         measured: Vec::new(),
         unseen: None,
         guests: Vec::new(),
+        yours: None,
         startup: startup_states(p, &dirs),
         exes: traces::executables(p, &dirs, 5_000).0,
         dirs,

@@ -218,6 +218,29 @@ pub fn personal_label(lang: Lang, k: Personal) -> &'static str {
     }
 }
 
+/// Lo mismo, dentro de una frase.
+pub fn personal_things(lang: Lang, k: Personal) -> &'static str {
+    match k {
+        Personal::Documents => lang.pick("documentos o notas", "documents or notes"),
+        Personal::SavedGames => lang.pick("partidas guardadas", "saved games"),
+        Personal::BrowserProfile => lang.pick("marcadores y contraseñas", "bookmarks and passwords"),
+        Personal::Mail => lang.pick("correo", "email"),
+        Personal::Messages => lang.pick("mensajes", "messages"),
+        Personal::Passwords => lang.pick("contraseñas", "passwords"),
+        Personal::Wallet => lang.pick("una cartera de criptomonedas", "a crypto wallet"),
+    }
+}
+
+/// Con el programa se irían cosas del usuario. `store`: las borra Windows, seguro.
+pub fn yours_warning(lang: Lang, k: Personal, store: bool) -> String {
+    let what = [&personal_things(lang, k) as &dyn std::fmt::Display];
+    if store {
+        lang.fill("Dentro hay cosas tuyas: {}. Windows las borra al quitarla y no se pueden recuperar. Si las quieres, cópialas antes.", "It has things of yours inside: {}. Windows deletes them along with it and they cannot be recovered. If you want them, copy them first.", &what)
+    } else {
+        lang.fill("En su carpeta hay cosas tuyas: {}. Su desinstalador puede llevárselas. Si las quieres, cópialas antes.", "There are things of yours in its folder: {}. Its uninstaller may take them. If you want them, copy them first.", &what)
+    }
+}
+
 pub fn exclude_reason(lang: Lang, r: &ExcludeReason) -> String {
     match r {
         ExcludeReason::Protected => lang.pick("Es de Windows: nunca se toca", "Part of Windows: never touched").into(),
