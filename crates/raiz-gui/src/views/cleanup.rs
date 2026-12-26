@@ -144,6 +144,7 @@ impl RaizApp {
             JunkMsg::Cleaned(res) => {
                 self.cleanup.cleaning = None;
                 self.cleanup.junk = None;
+                crate::diary::junk(&res);
                 match res {
                     Ok(out) => {
                         self.cleanup.cleaned = Some(out);
@@ -169,6 +170,7 @@ impl RaizApp {
             OrphanMsg::Removed(res) => {
                 self.cleanup.removing = false;
                 self.cleanup.orphans = None;
+                crate::diary::orphans(&res);
                 match res {
                     Ok(rec) => {
                         let ok = rec.items.iter().filter(|i| matches!(i.status, ItemStatus::Done | ItemStatus::PendingReboot)).count();

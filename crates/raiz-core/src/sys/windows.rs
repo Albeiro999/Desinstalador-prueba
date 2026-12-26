@@ -1158,10 +1158,14 @@ impl System for WinSystem {
 
     fn create_restore_point(&self, description: &str) -> io::Result<()> {
         let Err(e) = shell::create_restore_point(description) else { return Ok(()) };
-        match shell::no_restore_points(&e) {
-            Some(why) => Err(why),
+        match shell::points_missing(&e) {
+            Some(why) => Err(io::Error::new(io::ErrorKind::Unsupported, why)),
             None => powershell_do("Checkpoint-Computer -Description $env:RAIZ_ARG -RestorePointType APPLICATION_UNINSTALL", description),
         }
+    }
+
+    fn no_restore_points(&self) -> Option<&'static str> {
+        shell::no_restore_points()
     }
 
     fn store_apps(&self) -> Vec<StoreApp> {

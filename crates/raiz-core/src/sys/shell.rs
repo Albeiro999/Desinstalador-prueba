@@ -729,15 +729,35 @@ fn restore_result(ok: BOOL, status: u32, last: u32) -> io::Result<()> {
     Err(io::Error::from_raw_os_error(code as i32))
 }
 
+const PROTECTION_OFF: &str = "la protección del sistema está apagada en Windows";
+
 /// ¿Es que en este equipo no los hay? Entonces da igual por dónde se pida, y se dice por qué.
-pub(super) fn no_restore_points(e: &io::Error) -> Option<io::Error> {
+pub(super) fn points_missing(e: &io::Error) -> Option<&'static str> {
     match e.raw_os_error().map(|c| c as u32) {
-        Some(ERROR_SERVICE_DISABLED) => Some(io::Error::new(io::ErrorKind::Unsupported, "la protección del sistema está apagada en Windows")),
+        Some(ERROR_SERVICE_DISABLED) => Some(PROTECTION_OFF),
         // Windows Server ni siquiera trae la biblioteca.
-        Some(ERROR_MOD_NOT_FOUND) => Some(io::Error::new(io::ErrorKind::Unsupported, "este Windows no tiene puntos de restauración")),
-        None if e.kind() == io::ErrorKind::Unsupported => Some(io::Error::new(io::ErrorKind::Unsupported, "este Windows no tiene puntos de restauración")),
+        Some(ERROR_MOD_NOT_FOUND) => Some("este Windows no tiene puntos de restauración"),
+        None if e.kind() == io::ErrorKind::Unsupported => Some("este Windows no tiene puntos de restauración"),
         _ => None,
     }
+}
+
+/// Lo mismo, pero antes de pedir ninguno. Con la protección apagada, Windows la enciende sin
+/// preguntar en cuanto alguien le pide un punto, y desde entonces se va quedando con sitio del disco
+/// (medido en Windows 11: hasta 10 GB). Encenderla es cosa de cada uno.
+pub(super) fn no_restore_points() -> Option<&'static str> {
+    match restore_fn() {
+        Err(e) => points_missing(&e),
+        Ok(_) => protection_off().then_some(PROTECTION_OFF),
+    }
+}
+
+fn protection_off() -> bool {
+    let read = |path: &str| RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(format!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\{path}"), KEY_READ);
+    let on: io::Result<u32> = read("SystemRestore").and_then(|k| k.get_value("RPSessionInterval"));
+    // Las unidades que protege.
+    let drives: io::Result<Vec<String>> = read(r"SPP\Clients").and_then(|k| k.get_value("{09F7EDC5-294E-4180-AF6A-FB0E6A0E9513}"));
+    on.is_ok_and(|n| n == 0) && drives.unwrap_or_default().iter().all(|d| d.trim().is_empty())
 }
 
 pub(super) fn create_restore_point(description: &str) -> io::Result<()> {
@@ -1251,8 +1271,8 @@ mod tests {
         assert_eq!(restore_result(0, 1058, 5).unwrap_err().raw_os_error(), Some(1058));
         assert_eq!(restore_result(0, 0, 5).unwrap_err().raw_os_error(), Some(5));
         // Apagados o sin ellos, no hay nada que reintentar.
-        let why = |e: io::Error| no_restore_points(&e).map(|e| (e.kind(), e.to_string()));
-        assert_eq!(why(restore_result(0, 1058, 0).unwrap_err()), Some((io::ErrorKind::Unsupported, "la protección del sistema está apagada en Windows".into())));
+        let why = |e: io::Error| points_missing(&e);
+        assert_eq!(why(restore_result(0, 1058, 0).unwrap_err()), Some(PROTECTION_OFF));
         assert!(why(io::Error::from_raw_os_error(126)).is_some() && why(io::ErrorKind::Unsupported.into()).is_some());
         assert_eq!(why(io::Error::from_raw_os_error(5)), None, "por el otro camino puede ir bien");
     }

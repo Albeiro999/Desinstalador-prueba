@@ -5,6 +5,7 @@
 mod a11y;
 mod app;
 mod crash;
+mod diary;
 #[cfg(windows)]
 mod dropfiles;
 mod garden;

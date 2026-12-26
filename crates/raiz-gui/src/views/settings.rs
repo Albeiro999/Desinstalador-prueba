@@ -105,7 +105,7 @@ impl RaizApp {
                 self.settings.permanent_delete = false;
             }
         }
-        let points = i18n::restore_point_hint(lang, self.engine.no_restore_points().as_deref());
+        let points = i18n::restore_point_hint(lang, self.engine.no_restore_points());
         let s = &mut self.settings;
         switch_row(ui, lang.pick("Crear antes un punto de restauración", "Create a restore point first"), &points, &mut s.restore_point);
         switch_row(ui, lang.pick("Marcar también lo que «parece suyo»", "Also tick what “looks like it belongs to it”"), lang.pick("Quita más, pero revisa la lista antes de aceptar.", "Removes more, but check the list before you accept."), &mut s.select_medium);

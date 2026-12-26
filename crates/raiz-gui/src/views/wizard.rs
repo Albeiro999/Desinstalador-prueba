@@ -70,8 +70,6 @@ pub struct Wizard {
     /// Programa que hace la desinstalación por él (Steam...).
     launcher: Option<String>,
     restore_point: bool,
-    /// Por qué no hubo punto de restauración la última vez, según la primera pantalla.
-    no_point: Option<String>,
     cancel: Arc<AtomicBool>,
     note: Option<WizNote>,
     stage: Option<ScanStage>,
@@ -110,7 +108,6 @@ impl Wizard {
             silent: false,
             launcher: None,
             restore_point: settings.restore_point,
-            no_point: None,
             cancel: Arc::new(AtomicBool::new(false)),
             note: None,
             stage: None,
@@ -194,6 +191,7 @@ impl RaizApp {
         let now = ctx.input(|i| i.time);
         let select_medium = self.settings.select_medium;
         let Some(wz) = self.wizard.as_mut().filter(|w| w.id == wid) else { return };
+        crate::diary::wizard(&wz.prog.name, &msg);
         let mut toast: Option<(ToastKind, String)> = None;
         let mut reload = false;
         let mut next: Option<Act> = None;
@@ -213,8 +211,6 @@ impl RaizApp {
             }
             WizMsg::RestorePoint => wz.go(Step::RestorePoint, now),
             // Sin punto de restauración se sigue: lo que quita Raíz se puede devolver igual.
-            // Si lo decía ya la primera pantalla, no se repite.
-            WizMsg::RestorePointFailed(e) if wz.no_point.as_ref() == Some(&e) => {}
             WizMsg::RestorePointFailed(e) => toast = Some((ToastKind::Note, i18n::no_restore_point(lang, &e))),
             WizMsg::Uninstalling => wz.go(Step::Uninstall, now),
             WizMsg::NeedsAdmin { exe } => self.confirm = Some(Confirm::NeedsAdmin { exe }),
@@ -321,8 +317,8 @@ impl RaizApp {
         wz.note = None;
         wz.cancel = Arc::new(AtomicBool::new(false));
         // El punto de restauración se crea una sola vez.
-        let restore_point = std::mem::take(&mut wz.restore_point) && !admin;
-        wz.no_point = self.engine.no_restore_points();
+        // Si en este equipo no los hay, ya lo dice la primera pantalla.
+        let restore_point = std::mem::take(&mut wz.restore_point) && !admin && self.engine.no_restore_points().is_none();
         let opts = RunOpts { silent: wz.silent && wz.can_silent, restore_point, admin };
         worker::wiz_run(self.engine.clone(), self.tx.clone(), wz.id, wz.prog.clone(), anchors, opts, wz.cancel.clone());
     }
@@ -627,8 +623,16 @@ impl RaizApp {
             if wz.can_silent && wz.launcher.is_none() && !wz.prog.is_store() {
                 kit::check_row(ui, &mut wz.silent, lang.pick("Sin preguntas", "No questions"), lang.pick("Su desinstalador trabaja solo, sin enseñar ventanas. Algunos borran también sus ajustes, y eso no se puede devolver.", "Its uninstaller works on its own, without showing windows. Some also delete their settings, and that cannot be put back."));
             }
-            let hint = i18n::restore_point_hint(lang, self.engine.no_restore_points().as_deref());
-            kit::check_row(ui, &mut wz.restore_point, lang.pick("Crear antes un punto de restauración de Windows", "Create a Windows restore point first"), &hint);
+            match self.engine.no_restore_points() {
+                None => {
+                    kit::check_row(ui, &mut wz.restore_point, lang.pick("Crear antes un punto de restauración de Windows", "Create a Windows restore point first"), &i18n::restore_point_hint(lang, None));
+                }
+                Some(why) if wz.restore_point => {
+                    ui.add_space(4.0);
+                    kit::notice(ui, icons::INFO, p.dim, &i18n::no_restore_point(lang, why));
+                }
+                Some(_) => {}
+            }
             ui.add_space(16.0);
             kit::follow_focus(ui);
         });

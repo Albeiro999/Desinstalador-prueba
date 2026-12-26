@@ -553,10 +553,10 @@ impl System for NullSystem {
     }
     fn create_restore_point(&self, description: &str) -> io::Result<()> {
         self.log(format!("restore-point {description}"));
-        if self.no_points.load(Ordering::Relaxed) {
-            return Err(io::Error::new(io::ErrorKind::Unsupported, "la protección del sistema está apagada en Windows"));
-        }
-        Ok(())
+        self.no_restore_points().map_or(Ok(()), |why| Err(io::Error::new(io::ErrorKind::Unsupported, why)))
+    }
+    fn no_restore_points(&self) -> Option<&'static str> {
+        self.no_points.load(Ordering::Relaxed).then_some("la protección del sistema está apagada en Windows")
     }
     fn store_apps(&self) -> Vec<StoreApp> {
         Vec::new()

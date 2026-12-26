@@ -339,6 +339,10 @@ pub trait System: Send + Sync {
     fn create_task_from_xml(&self, name: &str, xml_path: &str) -> io::Result<()>;
     /// Crea un punto de restauración del sistema.
     fn create_restore_point(&self, description: &str) -> io::Result<()>;
+    /// Por qué en este equipo no hay puntos de restauración, si no los hay. Se sabe sin pedir ninguno.
+    fn no_restore_points(&self) -> Option<&'static str> {
+        None
+    }
     /// Aplicaciones de Microsoft Store del usuario actual.
     fn store_apps(&self) -> Vec<StoreApp>;
     /// Quita la app de la cuenta de quien mira la pantalla. Con `last`, nadie más la usa: se va

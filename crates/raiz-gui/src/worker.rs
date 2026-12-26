@@ -3,9 +3,8 @@
 //!
 //! Ningún pánico deja a la interfaz esperando: cada trabajo manda siempre un mensaje final.
 
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -213,6 +212,7 @@ pub fn sum_bytes(it: impl IntoIterator<Item = u64>) -> u64 {
 pub fn load_inventory(engine: Engine, tx: Tx, generation: u64, days: u32) {
     thread::spawn(move || {
         let send = |m: InvMsg| tx.send(Msg::Inventory(generation, m));
+        let _ = catch(|| engine.look_restore_points());
         let _ = catch(|| engine.expire(days));
         send_records(&engine, &tx);
         send_disk(&engine, &tx);
@@ -220,26 +220,27 @@ pub fn load_inventory(engine: Engine, tx: Tx, generation: u64, days: u32) {
         send(InvMsg::Programs(progs.clone()));
 
         // Lo rápido de todos (icono y uso) y después cuánto ocupa cada uno, que es recorrer sus
-        // carpetas y puede tardar. Las aplicaciones de la Store llegan más tarde y van por su lado.
-        let (know, known) = std::sync::mpsc::channel::<Arc<(Vec<ProcessInfo>, UsageIndex)>>();
+        // carpetas y puede tardar. Las aplicaciones de la Store llegan más tarde, pero se ponen en la
+        // misma cola: un programa enorme no las hace esperar.
+        let (know, known) = channel::<Arc<(Vec<ProcessInfo>, UsageIndex)>>();
+        let (queue, waiting) = channel::<(Program, Arc<Vec<Program>>)>();
         thread::scope(|s| {
-            let (engine, send, progs) = (&engine, &send, &progs);
-            let store = s.spawn(move || {
+            let (engine, send, progs, later) = (&engine, &send, &progs, queue.clone());
+            s.spawn(move || {
                 let list = catch(|| engine.store_programs()).unwrap_or_default();
                 send(InvMsg::Store(list.clone()));
                 let all: Vec<Program> = progs.iter().chain(&list).cloned().collect();
                 if let Ok(k) = known.recv() {
                     glance(engine, send, &list, &all, &k.0, &k.1);
                 }
-                (list, all)
+                weigh(&later, list, all);
             });
+            s.spawn(move || four_at_once(waiting, |(p, all)| send(InvMsg::Size(p.id.clone(), catch(|| engine.size(&p, &all)).unwrap_or(p.estimated_size)))));
             let k = Arc::new((catch(|| engine.processes()).unwrap_or_default(), catch(|| engine.usage_index()).unwrap_or_default()));
             let _ = know.send(k.clone());
             glance(engine, send, progs, progs, &k.0, &k.1);
-            weigh(engine, send, progs, progs);
-            if let Ok((list, all)) = store.join() {
-                weigh(engine, send, &list, &all);
-            }
+            weigh(&queue, progs.clone(), progs.clone());
+            drop(queue);
         });
         send(InvMsg::Done);
     });
@@ -247,7 +248,12 @@ pub fn load_inventory(engine: Engine, tx: Tx, generation: u64, days: u32) {
 
 /// Icono y uso de cada programa.
 fn glance(engine: &Engine, send: &(dyn Fn(InvMsg) + Sync), todo: &[Program], all: &[Program], procs: &[ProcessInfo], usage: &UsageIndex) {
-    four_at_once(todo.iter().collect(), |p| {
+    let (queue, waiting) = channel();
+    for p in todo {
+        let _ = queue.send(p);
+    }
+    drop(queue);
+    four_at_once(waiting, |p| {
         if let Ok(Some(img)) = catch(|| engine.icon(p, ICON_SIZE)) {
             send(InvMsg::Icon(p.id.clone(), img));
         }
@@ -257,22 +263,26 @@ fn glance(engine: &Engine, send: &(dyn Fn(InvMsg) + Sync), todo: &[Program], all
     });
 }
 
-/// Lo que ocupa cada uno. Primero los que no declaran nada y los más grandes: los que más cambian lo que se ve.
-fn weigh(engine: &Engine, send: &(dyn Fn(InvMsg) + Sync), todo: &[Program], all: &[Program]) {
-    let mut todo: Vec<&Program> = todo.iter().collect();
+/// Pone a la cola cuánto ocupa cada uno. Primero los que no declaran nada y los más grandes: los que
+/// más cambian lo que se ve.
+fn weigh(queue: &Sender<(Program, Arc<Vec<Program>>)>, mut todo: Vec<Program>, all: Vec<Program>) {
+    let all = Arc::new(all);
     todo.sort_by_key(|p| std::cmp::Reverse(p.estimated_size.unwrap_or(u64::MAX)));
-    four_at_once(todo, |p| send(InvMsg::Size(p.id.clone(), catch(|| engine.size(p, all)).unwrap_or(p.estimated_size))));
+    for p in todo {
+        let _ = queue.send((p, all.clone()));
+    }
 }
 
-fn four_at_once<T: Send>(todo: Vec<T>, work: impl Fn(T) + Sync) {
-    let queue = Mutex::new(VecDeque::from(todo));
+/// Hace el trabajo según va llegando, cuatro a la vez. Acaba cuando ya no puede llegar más.
+fn four_at_once<T: Send>(todo: Receiver<T>, work: impl Fn(T) + Sync) {
+    let todo = Mutex::new(todo);
     thread::scope(|s| {
         for _ in 0..4 {
             s.spawn(|| {
                 loop {
                     // Un mutex envenenado sigue sirviendo: la cola no queda a medias.
-                    let next = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
-                    let Some(x) = next else { break };
+                    let next = todo.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                    let Ok(x) = next else { break };
                     work(x);
                 }
             });
@@ -323,6 +333,7 @@ pub fn lookup_path(engine: Engine, tx: Tx, ask: u64, programs: Vec<Program>, com
 
 pub fn wiz_prepare(engine: Engine, tx: Tx, wid: u64, prog: Program, then_force: bool) {
     thread::spawn(move || {
+        let _ = catch(|| engine.look_restore_points());
         let anchors = catch(|| engine.prepare(&prog)).unwrap_or_default();
         let blockers = catch(|| engine.blocking_processes(&prog, &anchors)).unwrap_or_default();
         let can_silent = catch(|| engine.can_uninstall_silently(&prog)).unwrap_or(false);
@@ -356,6 +367,21 @@ pub struct RunOpts {
     pub admin: bool,
 }
 
+/// Lo que más se atasca es el desinstalador de cada programa: se apunta cuál era y cómo acabó.
+fn run_uninstaller(engine: &Engine, prog: &Program, silent: bool, admin: bool, cancel: &AtomicBool) -> anyhow::Result<UninstallOutcome> {
+    if let Some(c) = engine.uninstall_command(prog, silent) {
+        crate::crash::log(&format!("{}: se abre {}", prog.name, c.url.as_deref().unwrap_or(&c.command_line)));
+    }
+    let r = engine.run_uninstaller(prog, silent, admin, cancel);
+    match &r {
+        Ok(UninstallOutcome::Finished { exit_code: Some(n) }) => crate::crash::log(&format!("{}: su desinstalador ha terminado con el código {n}.", prog.name)),
+        Ok(UninstallOutcome::Finished { .. }) => crate::crash::log(&format!("{}: su desinstalador ha terminado.", prog.name)),
+        Ok(UninstallOutcome::Cancelled) => crate::crash::log(&format!("{}: se ha dejado de esperar a su desinstalador.", prog.name)),
+        _ => {}
+    }
+    r
+}
+
 /// Punto de restauración, desinstalador oficial y búsqueda de restos.
 pub fn wiz_run(engine: Engine, tx: Tx, wid: u64, prog: Program, anchors: Anchors, opts: RunOpts, cancel: Arc<AtomicBool>) {
     thread::spawn(move || {
@@ -367,7 +393,7 @@ pub fn wiz_run(engine: Engine, tx: Tx, wid: u64, prog: Program, anchors: Anchors
             }
         }
         send(WizMsg::Uninstalling);
-        let mode = match attempt(|| engine.run_uninstaller(&prog, opts.silent, opts.admin, &cancel)) {
+        let mode = match attempt(|| run_uninstaller(&engine, &prog, opts.silent, opts.admin, &cancel)) {
             Ok(UninstallOutcome::NeedsAdmin { exe }) => return send(WizMsg::NeedsAdmin { exe }),
             Ok(UninstallOutcome::NoUninstaller) => {
                 send(WizMsg::Note(WizNote::NoUninstaller));
@@ -460,7 +486,7 @@ fn batch_one(engine: &Engine, prog: &Program, ctl: &BatchControl, permanent: boo
         None => BatchStatus::Uninstalling,
     });
     let anchors = engine.prepare(prog);
-    match engine.run_uninstaller(prog, silent, false, &ctl.skip) {
+    match run_uninstaller(engine, prog, silent, false, &ctl.skip) {
         Err(e) => return set(BatchStatus::Error(format!("{e:#}"))),
         Ok(UninstallOutcome::Cancelled) => return set(if ctl.stopping() { BatchStatus::Cancelled } else { BatchStatus::Skipped }),
         Ok(UninstallOutcome::NoUninstaller) => return set(BatchStatus::NoUninstaller),
@@ -615,7 +641,6 @@ pub fn check_update(engine: Engine, tx: Tx, asked: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc::channel;
 
     #[test]
     fn catch_reports_panic_text() {
@@ -695,6 +720,28 @@ mod tests {
         assert_eq!(ask(&store, true, &exe).as_ref(), Some(&app.id));
         let vlc = progs.iter().find(|p| p.name.contains("VLC")).unwrap();
         assert_eq!(ask(&progs, false, &format!(r"{}\vlc.exe", vlc.install_location.as_deref().unwrap())).as_ref(), Some(&vlc.id));
+    }
+
+    /// Lo que llega tarde no espera a que acabe lo que más tarda.
+    #[test]
+    fn uno_enorme_no_hace_esperar_a_los_demas() {
+        let (queue, waiting) = channel();
+        let (done, small) = channel();
+        let small = Mutex::new(small);
+        thread::scope(|s| {
+            s.spawn(|| {
+                four_at_once(waiting, |n: u32| {
+                    if n > 0 {
+                        done.send(n).unwrap();
+                    } else {
+                        let small = small.lock().unwrap();
+                        assert!((1..=9).all(|_| small.recv_timeout(Duration::from_secs(60)).is_ok()), "los demás esperan al enorme");
+                    }
+                });
+            });
+            (0..=9).for_each(|n| queue.send(n).unwrap());
+            drop(queue);
+        });
     }
 
     /// Varios programas de la demo: saltar uno no para los demás, y parar sí.

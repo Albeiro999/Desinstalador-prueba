@@ -77,8 +77,8 @@ pub struct Engine {
     cache: Arc<Mutex<Cache>>,
     /// Para que de varios hilos solo uno calcule `exes`.
     exes_gate: Arc<Mutex<()>>,
-    /// Por qué no hubo punto de restauración la última vez, si es que Windows no los da.
-    no_points: Arc<Mutex<Option<String>>>,
+    /// Por qué no habría punto de restauración, si es que Windows no los da.
+    no_points: Arc<Mutex<Option<&'static str>>>,
 }
 
 /// ¿Es la propia Raíz, instalada con su instalador? No puede quitarse a sí misma: su programa está
@@ -399,17 +399,24 @@ impl Engine {
         Ok(self.p.sys.kill_process(pid)?)
     }
 
-    /// Se intenta siempre: con la protección apagada, Windows contesta al momento, y puede que la
-    /// hayan encendido desde la última vez.
+    /// Si el usuario tiene apagada la protección del sistema, no se pide: Windows la encendería.
     pub fn create_restore_point(&self, prog: &Program) -> Result<()> {
-        let r = self.p.sys.create_restore_point(&format!("Raíz: antes de desinstalar {}", prog.name));
-        *self.no_points.lock().unwrap_or_else(|e| e.into_inner()) = r.as_ref().err().filter(|e| e.kind() == std::io::ErrorKind::Unsupported).map(|e| e.to_string());
-        Ok(r?)
+        self.look_restore_points();
+        if let Some(why) = self.no_restore_points() {
+            return Err(anyhow!(why));
+        }
+        Ok(self.p.sys.create_restore_point(&format!("Raíz: antes de desinstalar {}", prog.name))?)
     }
 
-    /// Por qué no se pudo crear el último punto de restauración, si es que Windows no los da.
-    pub fn no_restore_points(&self) -> Option<String> {
-        self.no_points.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    /// Mira si Windows da puntos de restauración, sin pedirle ninguno. Pueden encenderlos o
+    /// apagarlos sin cerrar Raíz.
+    pub fn look_restore_points(&self) {
+        *self.no_points.lock().unwrap_or_else(|e| e.into_inner()) = self.p.sys.no_restore_points();
+    }
+
+    /// Por qué no habría punto de restauración, según se vio la última vez. No tarda nada.
+    pub fn no_restore_points(&self) -> Option<&'static str> {
+        *self.no_points.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Comando del desinstalador oficial. `silent` intenta que no haga preguntas.
@@ -768,15 +775,17 @@ mod tests {
     }
 
     #[test]
-    fn sin_puntos_de_restauracion_se_recuerda_hasta_que_los_hay() {
+    fn si_no_hay_puntos_de_restauracion_se_sabe_sin_pedirlos() {
         let (e, sys) = engine(false);
         let prog = program(Hive::LocalMachine, FILES);
-        e.create_restore_point(&prog).unwrap();
+        e.look_restore_points();
         assert_eq!(e.no_restore_points(), None);
         sys.no_points.store(true, Ordering::Relaxed);
         let copy = e.clone();
+        e.look_restore_points();
+        assert_eq!(copy.no_restore_points(), Some("la protección del sistema está apagada en Windows"), "lo saben todas las copias");
         assert_eq!(e.create_restore_point(&prog).unwrap_err().to_string(), "la protección del sistema está apagada en Windows");
-        assert_eq!(copy.no_restore_points().as_deref(), Some("la protección del sistema está apagada en Windows"), "lo saben todas las copias");
+        assert!(sys.calls.lock().unwrap().iter().all(|l| !l.starts_with("restore-point")), "a Windows no se le pide ninguno");
         // La encienden sin cerrar Raíz.
         sys.no_points.store(false, Ordering::Relaxed);
         copy.create_restore_point(&prog).unwrap();

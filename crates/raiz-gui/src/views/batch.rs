@@ -114,6 +114,7 @@ impl RaizApp {
     pub fn on_batch_msg(&mut self, bid: u64, msg: BatchMsg) {
         let now = self.tx.now();
         let Some(b) = self.batch.as_mut().filter(|b| b.id == bid) else { return };
+        crate::diary::batch(&msg, |i| b.items.get(i).map(|x| x.prog.name.clone()));
         match msg {
             BatchMsg::RestorePoint => b.point = Some(Ok(())),
             BatchMsg::RestorePointFailed(e) => b.point = Some(Err(e)),

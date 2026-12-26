@@ -108,8 +108,25 @@ pub fn log_path() -> Option<PathBuf> {
     Some(base.unwrap_or_else(std::env::temp_dir).join("Raiz").join("raiz.log"))
 }
 
+/// El registro se adjunta en una página pública, y la carpeta de cada persona lleva su nombre.
+fn without_names(line: &str) -> String {
+    const USERS: &str = r"\users\";
+    let mut out = String::with_capacity(line.len());
+    // Las barras pueden venir de dos en dos.
+    let (mut rest, lower) = (line, line.to_ascii_lowercase());
+    while let Some(i) = lower[line.len() - rest.len()..].find("\\users\\") {
+        let name = rest[i + USERS.len()..].trim_start_matches('\\');
+        let end = name.find(['\\', '/', ':', '*', '?', '"', '<', '>', '|', '\n']).unwrap_or(name.len());
+        out.push_str(&rest[..rest.len() - name.len()]);
+        out.push_str(if matches!(name[..end].to_ascii_lowercase().as_str(), "" | "public" | "default") { &name[..end] } else { "(tú)" });
+        rest = &name[end..];
+    }
+    out + rest
+}
+
 /// Añade una línea al registro. Nunca falla: si no se puede escribir, se ignora.
 pub fn log(line: &str) {
+    let line = &without_names(line);
     if config().is_some_and(|c| c.smoke.is_some()) {
         eprintln!("[raiz] {line}");
     }
@@ -236,4 +253,21 @@ fn install_panic_hook() {
         fatal(&format!("Error interno: {msg}\n({at})"));
         std::process::exit(101);
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::without_names;
+
+    #[test]
+    fn el_registro_no_lleva_el_nombre_de_nadie() {
+        let same = |s: &str| assert_eq!(without_names(s), s);
+        assert_eq!(without_names(r"C:\Users\Ana María\AppData\x: acceso denegado"), r"C:\Users\(tú)\AppData\x: acceso denegado");
+        assert_eq!(without_names(r#"argumentos ["--target", "c:\\users\\ana\\Desktop\\Ñu.lnk"]"#), r#"argumentos ["--target", "c:\\users\\(tú)\\Desktop\\Ñu.lnk"]"#);
+        assert_eq!(without_names("a C:\\Users\\Ana\nb D:\\Users\\Luis: ñ"), "a C:\\Users\\(tú)\nb D:\\Users\\(tú): ñ");
+        same(r"C:\Users\Public\Desktop\Juego.lnk");
+        same(r"C:\Program Files\Users Tool\x");
+        same("Inventario: 59 programas.");
+        same(r"C:\Users\");
+    }
 }

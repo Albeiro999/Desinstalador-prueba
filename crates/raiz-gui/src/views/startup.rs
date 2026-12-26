@@ -76,9 +76,11 @@ impl RaizApp {
         if self.startup.working.is_empty() && std::mem::take(&mut self.startup.again) {
             self.load_startup();
         }
+        let entry = self.startup.entries.iter_mut().flatten().find(|e| e.id == id);
+        crate::diary::startup(entry.as_ref().map_or(id, |e| &e.name), on, &result);
         match result {
             Ok(()) => {
-                if let Some(e) = self.startup.entries.iter_mut().flatten().find(|e| e.id == id) {
+                if let Some(e) = entry {
                     e.enabled = on;
                 }
             }

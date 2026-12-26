@@ -443,6 +443,7 @@ impl RaizApp {
                 }
             }
             InvMsg::Store(list) => {
+                crate::crash::log(&format!("Apps de la Store: {}.", list.len()));
                 self.inv.programs.retain(|p| !p.is_store());
                 self.inv.programs.extend(list);
                 self.inv.complete = true;
@@ -475,6 +476,7 @@ impl RaizApp {
                 }
             }
             InvMsg::Done => {
+                crate::crash::log("Medido lo que ocupa cada uno.");
                 self.inv.measuring = false;
                 let alive: HashSet<&str> = self.inv.programs.iter().map(|p| p.id.as_str()).collect();
                 self.inv.stats.retain(|id, _| alive.contains(id.as_str()));
@@ -487,6 +489,7 @@ impl RaizApp {
     }
 
     fn on_quarantine_op(&mut self, ctx: &Context, op: QOp) {
+        crate::diary::quarantine(&op);
         let lang = self.lang;
         match &op {
             QOp::Restored { id, .. } | QOp::Deleted { id, .. } => self.history.working(id, false),
