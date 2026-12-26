@@ -11,10 +11,15 @@ $k = "HKCU:\Software\Classes\InternetShortcut\shell\Raiz"
 $steam = 'System.Link.TargetUrl:~<"steam://"'
 $pruebas = [ordered]@{
   "sin condición" = $null
-  "solo Steam" = $steam
-  "con O" = $steam + ' OR System.Link.TargetUrl:~<"uplay://" OR System.Link.TargetUrl:~<"com.epicgames.launcher://"'
-  "con paréntesis" = 'System.Link.TargetUrl:(~<"steam://" OR ~<"uplay://" OR ~<"com.epicgames.launcher://")'
-  "no es web" = 'NOT System.Link.TargetUrl:~<"http" AND NOT System.Link.TargetUrl:~<"file"'
+  "hay dirección" = 'System.Link.TargetUrl:<>[]'
+  "contiene" = 'System.Link.TargetUrl:~="rungameid"'
+  "empieza corto" = 'System.Link.TargetUrl:~<"steam"'
+  "empieza sin may" = 'System.Link.TargetUrl:$<"steam"'
+  "contiene pal" = 'System.Link.TargetUrl:$$"steam"'
+  "igual" = 'System.Link.TargetUrl:="steam://rungameid/730"'
+  "anfitrión" = 'System.Link.TargetUrlHostName:="rungameid"'
+  "ruta destino" = 'System.Link.TargetParsingPath:~<"steam"'
+  "nombre" = 'System.ItemNameDisplay:~<"Steam"'
 }
 foreach ($p in $pruebas.Keys) {
   Remove-Item $k -Recurse -ErrorAction SilentlyContinue
@@ -29,7 +34,7 @@ foreach ($p in $pruebas.Keys) {
   "{0,-16} {1}  ({2:N1} s)" -f $p, ($r -join " | "), ((Get-Date) - $t).TotalSeconds
 }
 $f = (New-Object -ComObject Shell.Application).Namespace($d)
-foreach ($n in $iconos.Keys) { "$n -> TargetUrl: " + $f.ParseName("$n.url").ExtendedProperty("System.Link.TargetUrl") }
+foreach ($q in "System.Link.TargetUrl", "System.Link.TargetUrlHostName", "System.Link.TargetUrlPath", "System.Link.TargetParsingPath", "System.Link.Arguments") { "Steam -> ${q}: " + $f.ParseName("Steam.url").ExtendedProperty($q) }
 "lnk y url, tipo: " + (Get-ItemProperty "Registry::HKEY_CLASSES_ROOT\.url").'(default)'
 "elegido por el usuario: " + (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.url\UserChoice" -ErrorAction SilentlyContinue).ProgId
 Remove-Item $k -Recurse
