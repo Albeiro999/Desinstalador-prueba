@@ -1,0 +1,25 @@
+name: Una carpeta de OneDrive (temporal)
+on:
+  push:
+    paths: ['.github/scripts/nube*', '.github/workflows/temporal13.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  nube:
+    strategy:
+      fail-fast: false
+      matrix:
+        so: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.so }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          gh run download 52011413256 -R $env:GITHUB_REPOSITORY -n raiz-windows-x64 -D nueva
+          & .github\scripts\nube_prueba.ps1 -Cli (Resolve-Path nueva\raiz-cli.exe)
+          exit 0
