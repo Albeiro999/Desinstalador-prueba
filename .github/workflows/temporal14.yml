@@ -1,0 +1,18 @@
+name: La lista de puntos de restauración (temporal)
+on:
+  push:
+    paths: ['.github/scripts/punto3.ps1', '.github/workflows/temporal14.yml']
+permissions:
+  contents: read
+jobs:
+  punto:
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        pide: ['', '-Pide']
+    steps:
+      - uses: actions/checkout@v5
+      - shell: powershell
+        run: '[Console]::OutputEncoding = [Text.Encoding]::UTF8; $s = Get-Content .github\scripts\punto3.ps1 -Raw -Encoding UTF8; & ([scriptblock]::Create($s)) ${{ matrix.pide }}; exit 0'
