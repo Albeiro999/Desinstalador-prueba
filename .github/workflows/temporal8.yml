@@ -1,20 +1,14 @@
 name: Copias que guarda Windows (temporal)
 on:
   push:
-    paths: ['.github/scripts/copias2.ps1', '.github/workflows/temporal8.yml']
+    paths: ['.github/scripts/copias3.ps1', '.github/workflows/temporal8.yml']
 permissions:
   contents: read
 jobs:
   copias:
     runs-on: windows-11-arm
     timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        caso: ['tal cual', 'sin la muerta', 'otra cuenta', 'de la Store']
     steps:
       - uses: actions/checkout@v5
       - shell: powershell
-        env:
-          CASO: ${{ matrix.caso }}
-        run: '$s = Get-Content .github\scripts\copias2.ps1 -Raw -Encoding UTF8; & ([scriptblock]::Create($s)); exit 0'
+        run: '$s = Get-Content .github\scripts\copias3.ps1 -Raw -Encoding UTF8; & ([scriptblock]::Create($s)); exit 0'
