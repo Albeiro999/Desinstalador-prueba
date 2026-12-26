@@ -311,12 +311,42 @@ def restos(n, foto_n, sigue=en_lista):
     comprueba(f"{n} no deja sus datos", not os.path.exists(LOCAL + "\\" + n))
 
 
+def enciende():
+    """El botón del aviso abre la ventana de Windows. Encendida, al volver a Raíz deja crear el punto."""
+    global PUNTO
+    toca("Encenderla…", tipo="ButtonControl")
+    fin = time.time() + 40
+    v = None
+    while time.time() < fin and not (v := win32gui.FindWindow(None, "System Properties")):
+        time.sleep(0.5)
+    time.sleep(1.5)
+    foto("u1-encender")
+    comprueba("«Encenderla…» abre la ventana de la protección del sistema de Windows", bool(v))
+    di("lo que explica Raíz:", [t for t, *_ in nodos() if "Activar protección" in t])
+    di(ps('Enable-ComputerRestore -Drive "C:\\"'))
+    if v:
+        win32gui.PostMessage(v, win32con.WM_CLOSE, 0, 0)
+    time.sleep(1.5)
+    r = win32gui.GetWindowRect(h)
+    clic((r[0] + r[2]) // 2, r[1] + 14)
+    x = espera("Crear antes un punto de restauración", seg=20)
+    foto("u1-encendida")
+    comprueba("encendida, al volver a Raíz ya deja crear el punto", bool(x))
+    PUNTO = "si"
+
+
 def uno():
     di("=== Notepad++, sin preguntas")
     ficha("Notepad++")
     foto("u1-asistente")
     punto()
-    toca("Sin preguntas")
+    if PUNTO == "apagado":
+        enciende()
+    # Una ventana que se abra encima justo entonces se lleva el clic.
+    for _ in range(4):
+        toca("Sin preguntas")
+        if espera("Su propio desinstalador trabaja sin hacer preguntas", seg=4):
+            break
     time.sleep(0.5)
     foto("u2-sin-preguntas")
     toca("Desinstalar", exacto=True, tipo="ButtonControl")
@@ -369,7 +399,9 @@ WA = r"C:\Program Files\WindowsApps"
 
 
 def ps(orden):
-    r = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", orden], capture_output=True)
+    # Windows PowerShell no puede cargar los módulos de PowerShell 7, que es quien abre el robot.
+    limpio = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+    r = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", orden], capture_output=True, env=limpio)
     return (r.stdout + r.stderr).decode("utf-8", "replace").strip()
 
 
@@ -504,6 +536,21 @@ def tanda():
         threading.Thread(target=contesta, args=(n, para), daemon=True).start()
     x = espera("Volver a la lista", seg=400, exacto=True)
     para.set()
+    # Lo que no es seguro que sea suyo se dice, y se quita ahí mismo.
+    dejado = LOCAL + r"\PuTTY\cache\datos.bin"
+    quedan = [t for t, *_ in nodos() if t.startswith(("Se ha quedado", "Se han quedado", "Limpio de raíz", "Abajo decides"))]
+    di("lo que se ha quedado:", quedan, "| la carpeta de PuTTY:", os.path.exists(dejado))
+    foto("t4-quedan")
+    comprueba("no dice «Limpio de raíz» si se queda algo", os.path.exists(dejado) == any(t.startswith("Abajo decides") for t in quedan))
+    if pulsa("Marcarla", "Marcarlas", tipo="ButtonControl", seg=5):
+        time.sleep(0.6)
+        foto("t5-marcado")
+        toca("Quitar 1", "Quitar 2", "Quitar 3", "Quitar 4", tipo="ButtonControl", seg=10)
+        espera("Limpio de raíz.", seg=60)
+        time.sleep(1)
+        foto("t6-quitado")
+        di("ahora:", [t for t, *_ in nodos() if t][6:40])
+        comprueba("la carpeta que dejó PuTTY ya no está", not os.path.exists(dejado))
     time.sleep(1)
     foto("t4-hecha")
     di("final:", [t for t, *_ in nodos() if t][:50])

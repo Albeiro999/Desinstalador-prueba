@@ -21,6 +21,9 @@ jobs:
           - { flujo: arrastrar, so: windows-11-arm, punto: si, tema: light }
     steps:
       - uses: actions/checkout@v5
+      # Este Windows abre cada minuto una ventana de wsl encima de todo, que se lleva los clics.
+      - shell: powershell
+        run: New-Item "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\wsl.exe" -Force | New-ItemProperty -Name Debugger -Value "C:\Windows\System32\systray.exe" | Out-Null
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
@@ -51,7 +54,7 @@ jobs:
           PUNTO: ${{ matrix.punto }}
           TEMA: ${{ matrix.tema }}
         run: |
-          gh run download 52001208187 -R $env:GITHUB_REPOSITORY -n raiz-windows-x64 -D nueva
+          gh run download 52003923494 -R $env:GITHUB_REPOSITORY -n raiz-windows-x64 -D nueva
           python -m pip install -q uiautomation pywin32 pillow
           $env:PYTHONUTF8 = 1
           python -u .github/scripts/ventana_usar.py (Resolve-Path nueva\raiz.exe) capturas ${{ matrix.flujo }}
