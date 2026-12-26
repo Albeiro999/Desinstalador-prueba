@@ -75,7 +75,7 @@ And also:
 
 - **Proof, not resemblance.** Everything it finds says why it belongs to that program. Only what is proven gets ticked on its own.
 - **You can undo it.** What it removes is kept for 7 days (or as many as you choose) and one button puts it back, even if the power went out halfway. Temporary files are deleted for good, and it warns you first.
-- **What is yours stays.** Saved games, bookmarks, passwords and documents are shown separately and never ticked on their own.
+- **What is yours stays.** Saved games, notes, bookmarks, passwords and documents are shown separately and never ticked on their own. And if they were about to go with the program, it warns you first.
 - **Not Windows, not other programs.** What another program uses stays, and it tells you which one.
 - **No ads, no accounts, no spying.** Raíz only goes online to ask GitHub whether there is a new version, and you can turn that off.
 - **Tested on a real Windows.** Before every version is published, a real Windows installs well-known programs, removes them with Raíz, and checks that nothing is left and that whatever is put back is the same as before.

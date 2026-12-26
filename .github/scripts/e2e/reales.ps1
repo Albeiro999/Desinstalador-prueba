@@ -93,10 +93,10 @@ foreach ($r in $puestos) {
     Comprueba (& $marca $c[0]) "$n marca $($c[1])"
   }
   $conLocal = @($items | Where-Object { (Donde $_) -eq $local })
-  # PuTTY se llama «PuTTY release 0.81»: que una carpeta se llame como la primera palabra no basta
-  # para marcarla, solo para enseñarla.
-  $marcaLocal = $n -ne "PuTTY"
-  Comprueba ($conLocal -and $conLocal[0].selected -eq $marcaLocal) "$n $(if ($marcaLocal) { 'marca' } else { 'enseña sin marcar' }) LOCALAPPDATA\$n"
+  Comprueba ($conLocal -and $conLocal[0].selected) "$n marca LOCALAPPDATA\$n"
+  # La sesión de PuTTY la ha apuntado el usuario: es suya, aunque esté en el registro.
+  $sesiones = "HKCU\Software\SimonTatham\PuTTY"
+  if ($n -eq "PuTTY") { Comprueba (@($items | Where-Object { (Donde $_) -eq $sesiones -and $_.personal -eq "Servers" -and -not $_.selected }).Count -eq 1) "PuTTY enseña las sesiones guardadas como cosa del usuario" }
 
   $u = RaizJson @("uninstall", $n, "--yes", "--silent") "$n uninstall --yes --silent"
   if (-not $u) { continue }
@@ -107,8 +107,9 @@ foreach ($r in $puestos) {
   Comprueba (-not (Test-Path -LiteralPath $lnk)) "$n sin el acceso del escritorio"
   Comprueba ((HuellaValor CurrentUser "Software\Microsoft\Windows\CurrentVersion\Run" $n) -eq "(no está)") "$n sin el valor de Run"
   Comprueba ((HuellaTarea $tarea) -eq "(no está)") "$n sin la tarea"
-  Comprueba ((Test-Path -LiteralPath $local) -ne $marcaLocal) "$n $(if ($marcaLocal) { 'sin' } else { 'deja' }) LOCALAPPDATA\$n"
-  foreach ($l in $u.left_untouched) { Comprueba (Test-Path -LiteralPath $l) "$n deja lo tuyo en su sitio: $l" }
+  Comprueba (-not (Test-Path -LiteralPath $local)) "$n sin LOCALAPPDATA\$n"
+  foreach ($l in $u.left_untouched) { Comprueba (Existe $l) "$n deja lo tuyo en su sitio: $l" }
+  if ($n -eq "PuTTY") { Comprueba (Test-Path "HKCU:\Software\SimonTatham\PuTTY\Sessions\raiz") "PuTTY deja las sesiones guardadas" }
   CompruebaResto $foto (Foto) $suyo $n
   $clases = @(Get-ChildItem -LiteralPath "HKLM:\SOFTWARE\Classes" | ForEach-Object PSChildName)
   $faltan = @($clasesAntes | Where-Object { $clases -notcontains $_ })

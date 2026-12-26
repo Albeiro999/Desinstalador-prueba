@@ -36,11 +36,13 @@ If the uninstaller is missing or broken, **Remove without its uninstaller** does
 
 | On screen | When | Ticked on its own? |
 |---|---|---|
-| **Belongs to it** | It is in the program's folder, points to it, runs one of its files, Windows wrote it during setup, or it has exactly the program's name | Yes |
+| **Belongs to it** | It is in the program's folder, points to it, runs one of its files, Windows wrote it during setup, it has the program's name or its folder's, or it is where the program is known to keep its things | Yes |
 | **Looks like it** | The name is short or common, only the first word matches, or it was created together with the program | No |
 | **Not sure** | The name is similar and there is nothing else | No |
 
 The same name isn't always enough. `Google\Chrome` doesn't belong to “Chrome Remote Desktop”, the Blender 3.6 folder isn't Blender 4.1's, and “Foo Beta”'s isn't “Foo”'s.
+
+And some programs go by another name: Visual Studio Code keeps its settings in `Code`, and “Logitech G HUB” in `LGHUB`. Raíz works it out from the names of its folder and its executable and, for the best-known ones, from a list. A test installs over a hundred programs at once and checks that each one finds everything of its own and none shows anything of another.
 
 ## What it never touches
 
@@ -48,7 +50,7 @@ The same name isn't always enough. `Google\Chrome` doesn't belong to “Chrome R
 - **What another installed program uses.** It stays, and Raíz tells you which program needs it.
 - **Shared folders**, such as audio plug-in folders, or a maker's folder with more programs inside.
 - **Your folders.** Your user folder, Documents, Downloads, OneDrive and AppData are never removed. Inside them it only offers the program's own folder and, if that is in Documents, unticked.
-- **What is yours.** Saved games, bookmarks, passwords, mail, messages, wallets and documents get their own section, unticked. If you choose to remove them, they are kept until you delete them yourself, unless you have turned on “Delete permanently” in **Settings**.
+- **What is yours.** Saved games, notes, projects, bookmarks, passwords, servers, mail, messages, wallets and documents get their own section, unticked. So does what you made with the program: OBS scenes, Stream Deck profiles, your brushes. Raíz knows over a hundred and fifty places where programs keep things like these. If you choose to remove them, they are kept until you delete them yourself, unless you have turned on “Delete permanently” in **Settings**. If there is a large cache next to them, the kind a program makes again by itself, that one is ticked, separately.
 - **What it can't read.** A denied permission, a missing drive or an odd path mean “unknown”, and the unknown is never offered.
 
 The rules are checked while searching and again right before removing.
@@ -70,6 +72,8 @@ Only Windows and the PC's administrators can open that folder.
 - Putting things back never overwrites anything newer. If you reinstalled the program and it has new settings, those stay, and the old ones remain kept.
 - After 7 days, or as many as you choose, Raíz tells you and deletes it the next time you open it, with a day's grace. What another account on the PC kept waits until Raíz is opened from that account.
 - Space is freed when what was kept is deleted. Until then Raíz counts it separately.
+
+The restore point is another safety net, and it belongs to Windows: it takes the whole system back to how it was. Windows makes one a day at most, and sometimes says it made one when it didn't: Raíz checks, and tells you.
 
 Two things can't be undone: temporary files from **Clean-up**, and anything you remove with permanent deletion turned on in **Settings**. Both warn you first.
 
@@ -106,6 +110,8 @@ Its uninstaller takes it all away. If something is still kept just in case, it a
 On its own it doesn't remove drivers or Windows components, it doesn't “clean the registry” in general, and it doesn't promise to speed up your PC. Those things break more than they fix. If a driver comes with its own uninstaller, like NVIDIA's, it is in the list and it's up to you.
 
 It also has no say in what each program's own uninstaller does. Some, like Notepad++'s, delete the settings too when told not to ask, and that doesn't go through Raíz: it can't be put back. If you want to keep them, leave “No questions” unticked and answer yourself.
+
+What it does do is warn you. If the program's folder has saved games, notes or documents of yours, or a Store app keeps them (Windows deletes its data along with it), Raíz tells you first and opens the folder so you can copy them. When you remove several at once, it leaves that one for you to do separately.
 
 ## How it is tested
 

@@ -163,6 +163,7 @@ impl Wizard {
         if let Some(rec) = rec {
             match self.done {
                 DoneState::Emptied(b) => freed = freed.saturating_add(b),
+                _ if rec.permanent => freed = freed.saturating_add(rec.bytes),
                 _ if rec.personal => mine = rec.bytes,
                 _ => {
                     bytes = rec.bytes;
@@ -1196,6 +1197,8 @@ mod tests {
         wz.done = DoneState::Idle;
         wz.record.as_mut().unwrap().personal = true;
         assert_eq!(look(&wz), (1, 1, 0, 5, 100, 1, 0));
+        wz.record.as_mut().unwrap().permanent = true;
+        assert_eq!(look(&wz), (1, 1, 0, 0, 105, 1, 0), "borrado para siempre: no está guardado");
 
         // Buscado a mano y cerrado sin quitar nada: el programa sigue ahí.
         wz.mode = Mode::Forced;

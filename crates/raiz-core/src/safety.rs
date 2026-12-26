@@ -4,6 +4,7 @@
 //! quitarlos (defensa en profundidad).
 
 use crate::model::{Hive, Program};
+use crate::names::{NameKeys, NameMatch};
 use crate::platform::{KnownDirs, Platform};
 use crate::winpath::{self, norm};
 
@@ -328,8 +329,8 @@ pub fn validate_anchor(p: &Platform, dir: &str, prog: &Program, other_dirs: &[(S
     }
     // En otras unidades, una carpeta de primer nivel (D:\Juegos) solo vale si se llama como el programa.
     if winpath::depth(&n) < 2 {
-        let keys = crate::names::NameKeys::new(prog.search_name(), prog.publisher.as_deref());
-        if keys.product_match(&winpath::file_name(dir)) < crate::names::NameMatch::ExactShort {
+        let keys = NameKeys::new(prog.search_name(), prog.publisher.as_deref());
+        if keys.product_match(&winpath::file_name(dir)) < NameMatch::ExactShort {
             return Err("demasiado general".into());
         }
     }
@@ -355,18 +356,28 @@ pub fn validate_anchor(p: &Platform, dir: &str, prog: &Program, other_dirs: &[(S
     Ok(())
 }
 
-/// ¿La carpeta tiene dentro, a primer nivel, una carpeta con el nombre exacto de otro
-/// programa instalado? (Programas MSI sin `InstallLocation` no dejan otra pista.)
-pub fn contains_other_program(p: &Platform, dir: &str, others: &[(crate::names::NameKeys, String)]) -> Option<String> {
-    for e in p.fs.list_dir(dir) {
-        if !e.is_dir {
-            continue;
-        }
-        if let Some((_, name)) = others.iter().find(|(k, _)| k.product_match(&e.name) == crate::names::NameMatch::Exact) {
-            return Some(name.clone());
-        }
+/// Aquí se guardan desinstaladores y piezas, no viven programas.
+const NOT_A_HOME: &[&str] = &[r"\package cache\", r"\installshield installation information\", r"\common files\", r"\windows\"];
+
+/// ¿La carpeta tiene dentro, a primer nivel, la de otro programa instalado? Hay programas MSI que
+/// solo dejan esa pista: que se llama como ellos. Si el otro vive en otro sitio es una pieza que se
+/// llama igual, como la carpeta `PuTTY` de WinSCP. `other_dirs`: como en [`validate_anchor`].
+pub fn contains_other_program(p: &Platform, dir: &str, others: &[(NameKeys, String)], other_dirs: &[(String, String)]) -> Option<String> {
+    let inside: Vec<String> = p.fs.list_dir(dir).into_iter().filter(|e| e.is_dir).map(|e| e.name).collect();
+    others.iter().find(|(k, name)| inside.iter().any(|e| k.product_match(e) == NameMatch::Exact) && !lives_elsewhere(p, &norm(dir), k, name, other_dirs)).map(|(_, name)| name.clone())
+}
+
+/// ¿Se sabe que ese programa vive fuera de `dir`? Por lo que dice él, o porque hay otra carpeta con
+/// su nombre donde se instalan los programas.
+fn lives_elsewhere(p: &Platform, dir: &str, keys: &NameKeys, name: &str, other_dirs: &[(String, String)]) -> bool {
+    let outside = |at: &str| !winpath::within_norm(at, dir) && !NOT_A_HOME.iter().any(|x| format!(r"{at}\").contains(x));
+    if other_dirs.iter().any(|(at, who)| who == name && outside(at) && p.fs.exists(at)) {
+        return true;
     }
-    None
+    let d = &p.dirs;
+    let programs = if d.local_app_data.is_empty() { String::new() } else { winpath::join(&d.local_app_data, "Programs") };
+    let found = [&d.program_files, &d.program_files_x86, &programs].into_iter().filter(|r| !r.is_empty()).flat_map(|r| p.fs.list_dir(r));
+    found.into_iter().any(|e| e.is_dir && !e.is_link && outside(&norm(&e.path)) && keys.product_match(&e.name) == NameMatch::Exact)
 }
 
 #[cfg(test)]

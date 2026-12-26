@@ -4,6 +4,7 @@
 
 use chrono::{DateTime, Utc};
 use raiz_core::model::*;
+use raiz_core::platform::POINT_RECENT;
 pub use raiz_core::text::*;
 
 /// Con mayúscula al empezar.
@@ -19,6 +20,9 @@ pub fn fail(lang: Lang, why: &str) -> String {
 
 /// Por qué se desinstala sin el punto de restauración que se pidió.
 pub fn no_restore_point(lang: Lang, why: &str) -> String {
+    if why == POINT_RECENT {
+        return lang.pick("No hace falta otro punto de restauración: Windows ya tiene uno de hace menos de un día.", "No new restore point is needed: Windows already has one less than a day old.").into();
+    }
     ended(lang.fill("Sin punto de restauración: {}", "No restore point: {}", &[&reason(lang, why).trim()]))
 }
 

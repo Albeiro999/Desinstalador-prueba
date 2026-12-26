@@ -571,7 +571,7 @@ impl<'a> Guard<'a> {
                 if let Some((_, name)) = self.other_dirs.iter().find(|(od, _)| winpath::within_norm(od, &n)) {
                     return Err(format!("{HAS_PROGRAM}{name}"));
                 }
-                if let Some(name) = safety::contains_other_program(self.p, path, &self.other_keys) {
+                if let Some(name) = safety::contains_other_program(self.p, path, &self.other_keys, &self.other_dirs) {
                     return Err(format!("{HAS_PROGRAM}{name}"));
                 }
                 Ok(())

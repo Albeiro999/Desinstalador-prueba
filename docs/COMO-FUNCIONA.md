@@ -34,11 +34,13 @@ Las **apps de la Store** las quita Windows, pero se guarda una copia de las que 
 
 | En pantalla | Cuándo | ¿Se marca sola? |
 |---|---|---|
-| **Es suyo** | Está en su carpeta, apunta a ella, ejecuta un archivo suyo, lo apuntó Windows al instalarlo, o se llama exactamente igual que el programa | Sí |
+| **Es suyo** | Está en su carpeta, apunta a ella, ejecuta un archivo suyo, lo apuntó Windows al instalarlo, se llama igual que el programa o que su carpeta, o es donde se sabe que guarda sus cosas | Sí |
 | **Parece suyo** | El nombre es corto o corriente, solo coincide la primera palabra, o se creó a la vez que el programa | No |
 | **No es seguro** | El nombre se parece y no hay nada más | No |
 
 Un nombre igual no siempre basta. `Google\Chrome` no es de «Chrome Remote Desktop», la carpeta de Blender 3.6 no es de Blender 4.1 y la de «Foo Beta» no es de «Foo».
+
+Y hay programas que usan otro nombre: Visual Studio Code guarda sus ajustes en `Code` y «Logitech G HUB» en `LGHUB`. Raíz lo saca de cómo se llaman su carpeta y su ejecutable y, para los más conocidos, de una lista. Una prueba instala más de cien programas a la vez y comprueba que cada uno encuentra todo lo suyo y ninguno enseña nada de otro.
 
 ## Lo que nunca toca
 
@@ -46,7 +48,7 @@ Un nombre igual no siempre basta. `Google\Chrome` no es de «Chrome Remote Deskt
 - **Lo que usa otro programa instalado.** Se queda en su sitio y Raíz te dice cuál es.
 - **Las carpetas compartidas**, como las de complementos de audio, o la de un fabricante con más programas dentro.
 - **Tus carpetas.** La de usuario, Documentos, Descargas, OneDrive o AppData nunca se quitan. Dentro solo propone la del propio programa y, si está en Documentos, sin marcar.
-- **Lo tuyo.** Partidas guardadas, marcadores, contraseñas, correo, mensajes, carteras y documentos salen en su propia sección, sin marcar. Si decides quitarlos se guardan hasta que los borres tú, salvo que en **Ajustes** hayas activado «Borrar para siempre».
+- **Lo tuyo.** Partidas guardadas, notas, proyectos, marcadores, contraseñas, servidores, correo, mensajes, carteras y documentos salen en su propia sección, sin marcar. También lo que hiciste con él: las escenas de OBS, los perfiles de un Stream Deck o tus pinceles. Raíz conoce más de ciento cincuenta sitios donde los programas guardan cosas así. Si decides quitarlos se guardan hasta que los borres tú, salvo que en **Ajustes** hayas activado «Borrar para siempre». Si al lado hay una caché grande, de las que el programa vuelve a hacer solo, esa sí se marca, aparte.
 - **Lo que no puede leer.** Un permiso denegado, un disco que no está o una ruta rara significan «no se sabe», y entonces no se propone.
 
 Las reglas se comprueban al buscar y otra vez justo antes de quitar.
@@ -68,6 +70,8 @@ Esa carpeta solo la pueden abrir Windows y los administradores del equipo.
 - Al devolver nunca se pisa nada más nuevo. Si reinstalaste el programa y ya tiene otros ajustes, los de ahora se quedan y los antiguos siguen guardados.
 - A los 7 días, o los que elijas, Raíz avisa y lo borra la siguiente vez que la abras, con un día de margen. Lo que guardó otra cuenta del equipo espera a que Raíz se abra desde ella.
 - El espacio se libera cuando se borra lo guardado. Mientras tanto Raíz lo cuenta aparte.
+
+El punto de restauración es otra red, y es de Windows: devuelve todo el sistema a como estaba. Windows hace uno al día como mucho, y a veces dice que lo ha hecho y no es verdad: Raíz lo comprueba y te lo cuenta.
 
 Hay dos cosas que no se pueden deshacer: los archivos temporales de **Limpieza** y todo lo que quites con el borrado definitivo de **Ajustes**. En los dos casos se avisa antes.
 
@@ -104,6 +108,8 @@ Su desinstalador se lo lleva todo. Si aún hay algo guardado por si acaso, te pr
 No quita por su cuenta controladores ni componentes de Windows, no «limpia el registro» en general y no promete acelerar el equipo. Esas cosas rompen más de lo que arreglan. Si un controlador trae su propio desinstalador, como los de NVIDIA, sale en la lista y lo decides tú.
 
 Tampoco manda en lo que hace el desinstalador de cada programa. Algunos, como el de Notepad++, borran también los ajustes si se les pide que no pregunten, y eso no pasa por Raíz: no se puede devolver. Si quieres conservarlos, no marques «Sin preguntas» y contesta tú.
+
+Lo que sí hace es avisar. Si en la carpeta del programa hay partidas, notas o documentos tuyos, o los guarda una app de la Store (Windows borra sus datos al quitarla), te lo dice antes y te abre la carpeta para que los copies. Cuando quitas varios a la vez, ese lo deja para que lo hagas aparte.
 
 ## Cómo se prueba
 

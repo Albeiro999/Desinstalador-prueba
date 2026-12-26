@@ -12,17 +12,19 @@ use crate::winpath;
 /// - `R:` AppData\Roaming, `L:` AppData\Local, `D:` ProgramData, `U:` la carpeta de la cuenta,
 ///   `C:` HKCU\Software, `S:` HKLM\SOFTWARE (también la de 32 bits).
 /// - `*` al final: con su versión detrás (`PyCharmCE2024.3`).
-/// - `?` delante: también lo usan otros programas, así que no se marca solo. `!`: se llama igual, pero es de otro.
+/// - `?` delante: también lo usan otros programas, así que no se marca solo (con versión detrás, solo
+///   la suya). `!`: se llama igual, pero es de otro.
 const KNOWN: &str = r"
 4k video downloader|L:4kdownload.com\4K Video Downloader;C:4kdownload.com\4K Video Downloader
 4k video downloader+|L:4kdownload.com\4K Video Downloader+;C:4kdownload.com\4K Video Downloader+
-anaconda3|U:.conda;U:.anaconda;U:.continuum;R:.anaconda;L:conda;?U:.ipython;?U:.jupyter;?R:jupyter
+anaconda3|U:.conda;U:.anaconda;U:.continuum;R:.anaconda;L:conda;L:pip;?U:.ipython;?U:.jupyter;?R:jupyter
 android studio|R:Google\AndroidStudio*;L:Google\AndroidStudio*;?L:Android;?U:.android;?U:.gradle
 anki|R:Anki2;L:AnkiProgramFiles
 arduino|L:Arduino15
 arduino ide|L:Arduino15;U:.arduinoIDE
 blender|S:BlenderFoundation
 calibre|L:calibre-cache;L:calibre-ebook.com;?U:Calibre Library
+cisco webex meetings|L:WebEx
 claude|L:AnthropicClaude;!U:.claude
 clion|R:JetBrains\CLion*;L:JetBrains\CLion*
 corsair icue software|R:Corsair\CUE5;L:Corsair\CUE5;D:Corsair\CUE5;R:Corsair\CUE4;L:Corsair\CUE4;D:Corsair\CUE4
@@ -55,14 +57,16 @@ microsoft teams classic|R:Microsoft\Teams;L:Microsoft\Teams
 microsoft visual studio code|R:Code;U:.vscode;L:Microsoft\vscode-cpptools
 microsoft visual studio code insiders|R:Code - Insiders;U:.vscode-insiders
 minecraft launcher|R:.minecraft;S:Mojang
-miniconda3|U:.conda;L:conda
-node js|R:npm;R:npm-cache;L:npm-cache
+miniconda3|U:.conda;L:conda;L:pip
+miniforge3|U:.conda;L:conda;L:pip
+node js|?R:npm;R:npm-cache;L:npm-cache
 noxplayer|L:Nox;R:Nox;U:.BigNox;L:NoxSrv;L:MultiPlayerManager
+nvm for windows|?R:npm;R:npm-cache;L:npm-cache
 phpstorm|R:JetBrains\PhpStorm*;L:JetBrains\PhpStorm*
 pycharm|R:JetBrains\PyCharm*;L:JetBrains\PyCharm*
 pycharm community edition|R:JetBrains\PyCharmCE*;L:JetBrains\PyCharmCE*
 pycharm professional edition|R:JetBrains\PyCharm*;L:JetBrains\PyCharm*
-python|C:Python\PythonCore\*;S:Python\PythonCore\*;L:pip
+python|?C:Python\PythonCore\*;?S:Python\PythonCore\*;L:pip
 roblox player for*|L:Roblox;C:Roblox;C:ROBLOX Corporation
 roblox studio for*|L:Roblox;C:Roblox;C:ROBLOX Corporation
 rubymine|R:JetBrains\RubyMine*;L:JetBrains\RubyMine*
@@ -76,7 +80,7 @@ ubisoft connect|L:Ubisoft Game Launcher;S:Ubisoft\Launcher
 vmware player|R:VMware;L:VMware;D:VMware;C:VMware, Inc.;S:VMware, Inc.
 vmware workstation|R:VMware;L:VMware;D:VMware;C:VMware, Inc.;S:VMware, Inc.
 vscodium|U:.vscode-oss
-webex|L:CiscoSpark;L:CiscoSparkLauncher;L:WebEx
+webex|L:CiscoSpark;L:CiscoSparkLauncher;?L:WebEx
 webstorm|R:JetBrains\WebStorm*;L:JetBrains\WebStorm*
 windsurf|U:.windsurf;?U:.codeium
 winscp|C:Martin Prikryl\WinSCP 2;S:Martin Prikryl\WinSCP 2
@@ -232,6 +236,11 @@ impl Signs {
     pub fn pair(&self, vendor: &str, name: &str) -> bool {
         let (v, n) = (plain(vendor), plain(name));
         self.pairs.iter().any(|(a, b)| *a == v && *b == n)
+    }
+
+    /// ¿Se sabe que guarda lo suyo justo en esa carpeta? `Some(true)`: y puede que otros también.
+    pub fn keeps(&self, path: &str) -> Option<bool> {
+        self.places.iter().find(|x| matches!(&x.at, At::Folder(f) if !x.versioned && winpath::eq(f, path))).map(|x| x.shared)
     }
 
     /// Se llama igual, pero es de otro programa.

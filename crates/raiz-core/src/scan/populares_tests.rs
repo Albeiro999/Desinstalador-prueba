@@ -268,6 +268,62 @@ fn dos_versiones_del_mismo() {
     assert_eq!(found(&scan(&pc(&[&a]), a.name), pip), Some(Confidence::High));
 }
 
+/// Dos programas distintos que guardan en el mismo sitio, o con el mismo nombre.
+#[test]
+fn lo_que_comparten_dos_programas() {
+    let (local, roaming) = (r"C:\Users\Ana\AppData\Local", r"C:\Users\Ana\AppData\Roaming");
+    let new = |name: &'static str, publisher: &'static str, dir: &str, folders: &[String], keys: &[&str]| Popular { name, publisher, dir: dir.into(), exe: "app.exe", folders: folders.to_vec(), keys: keys.iter().map(|k| (Hive::CurrentUser, k.to_string())).collect() };
+    // El Python de Anaconda no sale en la lista de Windows: su versión no es la que se quita.
+    let py = new("Python 3.12.4 (64-bit)", "Python Software Foundation", &format!(r"{local}\Programs\Python\Python312"), &[format!(r"{local}\pip")], &[r"Software\Python\PythonCore\3.12", r"Software\Python\PythonCore\3.11"]);
+    let conda = new("Anaconda3 2024.02-1 (Python 3.11.7 64-bit)", "Anaconda, Inc.", r"C:\Users\Ana\anaconda3", &[], &[]);
+    let see = |list: &[&Popular]| {
+        let r = scan(&pc(list), list[0].name);
+        places(list[0]).iter().map(|t| found(&r, t)).collect::<Vec<_>>()
+    };
+    let (high, medium) = (Some(Confidence::High), Some(Confidence::Medium));
+    assert_eq!(see(&[&py]), [high, high, medium]);
+    assert_eq!(see(&[&py, &conda]), [None, high, medium], "la caché de pip también es de Anaconda");
+    // Y si las dos son la misma versión, lo dice la clave.
+    let e = pc(&[&py, &conda]);
+    e.p.reg.set_value(Hive::CurrentUser, r"Software\Python\PythonCore\3.12\InstallPath", &RegValue::sz("", r"C:\Users\Ana\anaconda3")).unwrap();
+    assert_eq!(found(&scan(&e, py.name), &places(&py)[1]), None, "ahora apunta a la de Anaconda");
+
+    let webex = new("Webex", "Cisco Systems, Inc", &format!(r"{local}\Programs\Cisco Spark"), &[format!(r"{local}\WebEx"), format!(r"{local}\CiscoSpark")], &[]);
+    let meetings = new("Cisco Webex Meetings", "Cisco Webex LLC", r"C:\Program Files (x86)\Webex\Webex\Applications", &[], &[]);
+    assert_eq!(see(&[&webex]), [medium, high], "por mucho que se llame igual");
+    assert_eq!(see(&[&webex, &meetings]), [None, high]);
+
+    // Lo que se instala con npm lo ha puesto el usuario.
+    let node = new("Node.js", "Node.js Foundation", r"C:\Program Files\nodejs", &[format!(r"{roaming}\npm"), format!(r"{local}\npm-cache")], &[]);
+    let nvm = new("NVM for Windows 1.1.12", "Ecor Ventures LLC", &format!(r"{roaming}\nvm"), &[], &[]);
+    assert_eq!(see(&[&node]), [medium, high]);
+    assert_eq!(see(&[&node, &nvm]), [None, None]);
+}
+
+/// WinSCP trae una carpeta `PuTTY`: con PuTTY instalado en su sitio, sigue siendo una pieza de WinSCP.
+#[test]
+fn una_pieza_que_se_llama_como_otro_programa() {
+    let new = |name: &'static str, publisher: &'static str, dir: &str, exe: &'static str| Popular { name, publisher, dir: dir.into(), exe, folders: Vec::new(), keys: Vec::new() };
+    let (scp, putty) = (new("WinSCP 6.3.5", "Martin Prikryl", r"C:\Program Files (x86)\WinSCP", "WinSCP.exe"), new("PuTTY release 0.81 (64-bit)", "Simon Tatham", r"C:\Program Files\PuTTY", "putty.exe"));
+    let path = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\WinSCP.exe";
+    let points = Target::RegKey { hive: Hive::LocalMachine, path: path.into() };
+    let see = |e: &Engine| found(&scan(e, scp.name), &points);
+    let e = pc(&[&scp, &putty]);
+    e.p.fs.create_dir_all(r"C:\Program Files (x86)\WinSCP\PuTTY").unwrap();
+    e.p.fs.write_file(r"C:\Program Files (x86)\WinSCP\PuTTY\putty.exe", b"x").unwrap();
+    e.p.reg.set_value(Hive::LocalMachine, path, &RegValue::sz("", r"C:\Program Files (x86)\WinSCP\WinSCP.exe")).unwrap();
+    assert_eq!(see(&e), Some(Confidence::High));
+    // Si no se sabe dónde vive el otro, puede ser él.
+    let key = format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{}", putty.name);
+    for v in ["InstallLocation", "DisplayIcon", "UninstallString"] {
+        e.p.reg.delete_value(Hive::LocalMachine, &key, v).unwrap();
+    }
+    e.p.reg.set_value(Hive::LocalMachine, &key, &RegValue::sz("UninstallString", "MsiExec.exe /X{0F2A1D3C-5B6E-4F70-8A9B-C0D1E2F30415}")).unwrap();
+    assert_eq!(see(&e), Some(Confidence::High), "está en Archivos de programa");
+    e.p.fs.remove_dir_all(r"C:\Program Files\PuTTY").unwrap();
+    assert_eq!(see(&e), None);
+}
+
 /// `.claude` es de Claude Code, que no sale en la lista de Windows: no es de la app Claude.
 #[test]
 fn se_llama_igual_y_es_de_otro() {

@@ -155,8 +155,17 @@ De quién es cada cosa (`names.rs`, `scan/ajeno_tests.rs`):
 - La carpeta del desinstalador o del icono solo cuenta si es del programa: no la de Java o Python, ni la del desinstalador común de un fabricante.
 - Si lo declarado es la carpeta del fabricante y el producto está dentro, vale la de dentro.
 - Una versión distinta, una beta, la primera palabra o una palabra corriente nunca bastan para marcar.
+- Muchos guardan lo suyo con otro nombre (`signs.rs`): el de su carpeta (`LGHUB`), el de su ejecutable (`Code`) o uno que hay que saberse, en la lista `KNOWN`. Ahí se apunta también lo que usan varios (`?`, no se marca solo) y lo que se llama igual y es de otro (`!`). `scan/populares_tests.rs` instala a la vez más de cien programas: cada uno encuentra todo lo suyo y ninguno enseña nada de otro.
+- Una carpeta que se llama como otro programa, dentro de la de este (la `PuTTY` de WinSCP), es una pieza suya si el otro vive en otro sitio (`safety::contains_other_program`).
 - Un tipo de archivo que abre otro programa pierde solo el verbo que se le añadió. Una clave que además nombra la carpeta de otro programa se queda.
 - Las carpetas comunes de complementos (VST, OBS…) no son de ninguno.
+
+Lo del usuario (`personal.rs`) nunca se marca solo. Se reconoce por los nombres de dentro, sin abrir nada:
+
+- La tabla `YOURS` dice dónde guarda cada programa lo que no se recupera, y `YOUR_KEYS` lo mismo en el registro (servidores de WinSCP o PuTTY, lo jugado en juegos pequeños de Unity). Lo que no está en la tabla se reconoce por carpetas y extensiones (`saves`, `.kdbx`, `wallet.dat`).
+- Ante la duda se dice que sí: el coste es una casilla sin marcar. Lo que tienen todos sin haber hecho nada (ajustes, una caché) no cuenta.
+- Las cachés de 10 MB o más que haya al lado, y los modelos de inteligencia artificial (`.gguf`), salen aparte y marcados (`Evidence::Cache`): lo del usuario se queda y los gigas se van.
+- Lo que se iría con el propio desinstalador se mira antes (`Anchors::yours`): los datos de una app de la Store, que borra Windows, o lo que haya en la carpeta del programa. Se avisa, la tanda no lo toca y la línea de comandos pregunta si nadie más lo va a hacer. Los juegos de Steam no: Steam solo quita lo que descargó.
 
 ### Deshacer (`quarantine.rs`)
 
@@ -164,6 +173,7 @@ De quién es cada cosa (`names.rs`, `scan/ajeno_tests.rs`):
 - Al devolver no se pisa nada más nuevo, y mientras algo no haya vuelto su copia se queda y no caduca.
 - Lo caducado se avisa y se borra a partir de un día después, solo desde la cuenta que lo guardó: cada una tiene sus días.
 - Una entrada escrita por una versión más nueva de Raíz no se toca.
+- El punto de restauración lo hace Windows, uno al día como mucho, y a veces dice que sí y no está. Después de pedirlo se mira en su lista (`platform::point_made`). Si la protección del sistema está apagada se respeta: Raíz lo dice y ofrece encenderla.
 
 ### Archivos temporales (`cleanup.rs`)
 

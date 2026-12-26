@@ -466,7 +466,7 @@ impl<'a> Ctx<'a> {
         // Una carpeta que contiene la de otro programa instalado no es «del programa».
         let dirs: Vec<String> = validate_with(p, prog, &raw, &other_dirs)
             .into_iter()
-            .filter(|d| safety::contains_other_program(p, d, &other_keys).is_none())
+            .filter(|d| safety::contains_other_program(p, d, &other_keys, &other_dirs).is_none())
             .collect();
         let inside = |d: &str| other_dirs.iter().any(|(o, _)| winpath::is_strictly_within(d, o));
         let signs = Signs::new(p, prog, &dirs, &inside);
@@ -681,13 +681,16 @@ impl<'a> Ctx<'a> {
         if self.in_anchor(&e.path) || self.signs.is_not_its(&e.path) {
             return;
         }
+        // Se sabe que otros también la usan: por mucho que se llame igual, no se marca sola.
+        let cap = if self.signs.keeps(&e.path) == Some(true) { cap.min(Confidence::Medium) } else { cap };
         let Some(m) = self.weigh(None, name) else {
             if self.keys.vendor_match(name) || self.signs.vendor(name) {
                 self.consider_vendor(e, name, cap);
             }
             return;
         };
-        if let Some(owner) = self.owner(None, name, &m, &|| self.names_beside(&e.path)) {
+        let keeper = || self.other_signs.iter().find(|(s, _)| s.keeps(&e.path).is_some()).map(|(_, n)| n.clone());
+        if let Some(owner) = self.owner(None, name, &m, &|| self.names_beside(&e.path)).or_else(keeper) {
             self.exclude(e.path.clone(), ExcludeReason::SharedWith { program: owner });
             return;
         }
@@ -805,7 +808,7 @@ impl<'a> Ctx<'a> {
                 }
                 if self.path_owner(&e.path).is_some()
                     || self.other_keys.iter().any(|(k, _)| k.product_match(&e.name) >= NameMatch::ExactShort || k.vendor_match(&e.name))
-                    || safety::contains_other_program(self.p, &e.path, &self.other_keys).is_some()
+                    || safety::contains_other_program(self.p, &e.path, &self.other_keys, &self.other_dirs).is_some()
                 {
                     continue;
                 }
@@ -948,7 +951,7 @@ impl<'a> Ctx<'a> {
                         }
                         found += usize::from(m.conf > Confidence::Low);
                         self.add(LeftoverKind::RegistryKey, Target::RegKey { hive, path: cpath }, m.conf, m.ev);
-                    } else if self.key_tree_refs(hive, &cpath, 3) && !self.key_tree_names_others(hive, &cpath, 3) {
+                    } else if self.key_tree_refs(hive, &cpath, 3) && self.key_tree_other(hive, &cpath, 3).is_none() {
                         let ev = Evidence::ReferencesInstallDir { data: format!(r"{}\{cpath}", hive.short()) };
                         self.add(LeftoverKind::RegistryKey, Target::RegKey { hive, path: cpath }, Confidence::High, ev);
                         found += 1;
@@ -967,19 +970,25 @@ impl<'a> Ctx<'a> {
     /// Los sitios que se saben de antemano (`signs`).
     fn scan_known(&mut self) {
         for place in std::mem::take(&mut self.signs.places) {
-            let sure = if place.shared { Confidence::Medium } else { Confidence::High };
             for (target, version) in self.at(&place) {
                 // Otro que también lo usa: solo es suyo si lleva su versión (dos PyCharm instalados).
                 let other = self.other_signs.iter().find(|(s, _)| s.places.iter().any(|x| x.at == place.at)).map(|(_, n)| n.clone());
                 let mine = version.is_some_and(|v| self.keys.versions.iter().any(|m| *m == v || m.starts_with(&format!("{v}.")) || v.starts_with(&format!("{m}."))));
                 let last = winpath::file_name(&target.location());
-                let owner = other.filter(|_| !mine).or_else(|| self.vendor_shared(&last)).or_else(|| if let Target::Path { path, .. } = &target { self.path_owner(path) } else { None });
+                let theirs = || match &target {
+                    Target::Path { path, .. } => self.path_owner(path),
+                    Target::RegKey { hive, path } => self.key_tree_other(*hive, path, 3),
+                    _ => None,
+                };
+                let owner = other.filter(|_| !mine).or_else(|| self.vendor_shared(&last)).or_else(theirs);
                 if let Some(program) = owner {
                     self.exclude(target.location(), ExcludeReason::SharedWith { program });
                     continue;
                 }
                 let kind = if matches!(target, Target::Path { .. }) { LeftoverKind::Folder } else { LeftoverKind::RegistryKey };
-                self.add(kind, target, sure, Evidence::KnownPlace { shared: place.shared });
+                // `PythonCore\3.11` al quitar el 3.12: puede ser de un Python que no se conoce.
+                let shared = place.shared && !mine;
+                self.add(kind, target, if shared { Confidence::Medium } else { Confidence::High }, Evidence::KnownPlace { shared });
             }
         }
     }
@@ -1007,13 +1016,17 @@ impl<'a> Ctx<'a> {
         self.key_tree_any(hive, path, depth, &|s| self.refs(s))
     }
 
-    /// ¿Nombra además la carpeta de otro programa? Entonces es de varios (`Acme\Comun`).
-    fn key_tree_names_others(&self, hive: Hive, path: &str, depth: usize) -> bool {
+    /// El programa cuya carpeta también nombra: entonces es de varios (`Acme\Comun`).
+    fn key_tree_other(&self, hive: Hive, path: &str, depth: usize) -> Option<String> {
+        let found = std::cell::RefCell::new(None);
         self.key_tree_any(hive, path, depth, &|s| {
             let t = winpath::norm_text(&self.p.expand(s));
             // Lo que contiene al programa (Steam, para un juego suyo) no cuenta.
-            self.other_dirs.iter().any(|(d, _)| !self.dir_norms.iter().any(|a| winpath::within_norm(a, d)) && winpath::text_references(&t, d))
-        })
+            let other = self.other_dirs.iter().find(|(d, _)| !self.dir_norms.iter().any(|a| winpath::within_norm(a, d)) && winpath::text_references(&t, d));
+            *found.borrow_mut() = other.map(|(_, name)| name.clone());
+            other.is_some()
+        });
+        found.into_inner()
     }
 
     fn key_tree_any(&self, hive: Hive, path: &str, depth: usize, hit: &dyn Fn(&str) -> bool) -> bool {
@@ -1602,6 +1615,8 @@ pub(crate) fn complete(p: &Platform, items: &mut Vec<Leftover>, in_program: &dyn
             // En las carpetas del usuario, un juego guarda sobre todo las partidas.
             let played = game && winpath::within_norm(&n, &profile) && !in_program(&n);
             it.personal = if played { personal::inspect_game(p, path) } else { personal::inspect(p, path) };
+        } else if let Target::RegKey { hive, path } = &it.target {
+            it.personal = personal::inspect_key(p, *hive, path);
         }
         it.selected = it.confidence == Confidence::High && it.personal.is_none();
         apart.extend(set_apart(p, it));
@@ -1622,12 +1637,14 @@ fn set_apart(p: &Platform, it: &mut Leftover) -> Vec<Leftover> {
     let mut out = Vec::new();
     for path in personal::caches(p, path) {
         let size = p.fs.dir_size(&path);
-        let target = Target::Path { path, is_dir: true };
+        let is_dir = p.fs.stat(&path).is_some_and(|e| e.is_dir);
+        let target = Target::Path { path, is_dir };
         if size < CACHE_WORTH || is_target_protected(p, &target) {
             continue;
         }
         it.size = it.size.saturating_sub(size);
-        out.push(Leftover { id: 0, target, evidence: vec![Evidence::Cache], size, user_data: false, personal: None, selected: true, ..it.clone() });
+        let kind = if is_dir { it.kind } else { LeftoverKind::File };
+        out.push(Leftover { id: 0, kind, target, evidence: vec![Evidence::Cache], size, user_data: false, personal: None, selected: true, ..it.clone() });
     }
     out
 }

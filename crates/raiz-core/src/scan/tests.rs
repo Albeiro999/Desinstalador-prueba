@@ -196,6 +196,12 @@ fn putty_se_llama_putty() {
     e.p.fs.write_file(&winpath::join(&cache, "datos.bin"), b"x").unwrap();
     let r = forced_scan(&e, "PuTTY");
     expect_high(&r, path_item(&r, &cache), "sus datos");
+    // Los servidores los apuntó el usuario: se enseñan como suyos y la clave de encima se queda.
+    expect_personal(&r, item(&r, |t| matches!(t, Target::RegKey { path, .. } if path.ends_with(r"SimonTatham\PuTTY"))), crate::model::Personal::Servers);
+    assert!(item(&r, |t| matches!(t, Target::RegKey { path, .. } if path.ends_with("SimonTatham"))).is_none(), "{}", dump(&r));
+    e.p.reg.delete_key_tree(Hive::CurrentUser, r"Software\SimonTatham\PuTTY\Sessions").unwrap();
+    set(Hive::CurrentUser, r"Software\SimonTatham\PuTTY", "Idioma", "es");
+    let r = forced_scan(&e, "PuTTY");
     expect_high(&r, item(&r, |t| matches!(t, Target::RegKey { path, .. } if path.to_lowercase().contains("simontatham"))), "sus ajustes");
 }
 

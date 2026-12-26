@@ -261,6 +261,10 @@ pub enum Evidence {
 /// Qué hay del usuario dentro de un resto.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Personal {
+    /// Escenas, perfiles, listas, pinceles, plantillas.
+    Creations,
+    /// Servidores y conexiones apuntados a mano, con o sin contraseña.
+    Servers,
     /// Está en Documentos, Imágenes, Escritorio...
     Documents,
     SavedGames,

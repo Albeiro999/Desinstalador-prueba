@@ -554,10 +554,15 @@ fn cmd_uninstall(cx: &Ctx, a: &UninstallArgs) -> Result<()> {
     }
 
     if let Some((dir, kind)) = &anchors.yours {
-        say!(cx, "{}\n  {dir}", text::yours_warning(cx.lang, *kind, prog.is_store()));
-        // Windows las borra sin preguntar: se pregunta aquí.
-        if prog.is_store() && !a.yes && !a.dry_run && !cx.confirm(cx.lang.pick("¿Quitarla de todas formas?", "Remove it anyway?"))? {
-            return Err(cx.cancelled());
+        let warning = format!("{}\n  {dir}", text::yours_warning(cx.lang, *kind, prog.is_store()));
+        // Windows, y un desinstalador sin ventanas, se lo llevan sin preguntar: se pregunta aquí.
+        if (prog.is_store() || a.silent) && !a.yes && !a.dry_run {
+            eprintln!("{warning}");
+            if !cx.confirm(cx.lang.pick("¿Seguir de todas formas?", "Go on anyway?"))? {
+                return Err(cx.cancelled());
+            }
+        } else {
+            say!(cx, "{warning}");
         }
     }
 
@@ -1169,6 +1174,30 @@ mod tests {
         let (r, out) = exec(&e, Lang::Es, "", &["uninstall", "firefox", "--yes", "--force"]);
         r.unwrap();
         assert!(!e.p.fs.exists(dir) && e.history()[0].name.contains("Firefox"), "{out}");
+    }
+
+    /// Un desinstalador sin ventanas no pregunta nada: si se llevaría cosas del usuario, pregunta Raíz.
+    #[test]
+    fn en_silencio_pregunta_antes_de_llevarse_lo_tuyo() {
+        let (dir, mine) = (r"C:\Program Files\7-Zip", r"C:\Program Files\7-Zip\saves\partida.sav");
+        let start = || {
+            let e = demo();
+            e.p.fs.create_dir_all(r"C:\Program Files\7-Zip\saves").unwrap();
+            e.p.fs.write_file(mine, b"x").unwrap();
+            e
+        };
+        let e = start();
+        for args in [&["uninstall", "7-Zip", "--silent"][..], &["uninstall", "7-Zip", "--silent", "--json"]] {
+            let (r, out) = exec(&e, Lang::Es, "n\n", args);
+            assert!(r.is_err() && e.p.fs.exists(mine) && e.history().is_empty(), "{args:?}: {out}");
+        }
+        // Con sus ventanas, ya pregunta él; con --yes, está dicho.
+        for (args, input) in [(&["uninstall", "7-Zip"][..], "s\n"), (&["uninstall", "7-Zip", "--silent"], "s\ns\n"), (&["uninstall", "7-Zip", "--silent", "--yes"], "")] {
+            let e = start();
+            let (r, out) = exec(&e, Lang::Es, input, args);
+            r.unwrap_or_else(|err| panic!("{args:?}: {err:#}\n{out}"));
+            assert!(!e.p.fs.exists(&format!(r"{dir}\7zFM.exe")) && !e.history().is_empty(), "{args:?}: {out}");
+        }
     }
 
     #[test]

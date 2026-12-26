@@ -197,10 +197,12 @@ impl BatchState {
         let Rest { report, whose, gone, .. } = &mut self.rest;
         *gone += done.len();
         report.items.retain(|it| whose.get(&it.id) != Some(&i) || !done.contains(it.location().as_str()));
-        if let Some(BatchStatus::Done { count, later, failed, bytes, mine, records, .. }) = self.items.get_mut(i).map(|it| &mut it.status) {
+        if let Some(BatchStatus::Done { count, later, failed, bytes, mine, freed, records, .. }) = self.items.get_mut(i).map(|it| &mut it.status) {
             *count += done.len();
             *later += rec.at_restart();
-            if rec.personal {
+            if rec.permanent {
+                *freed = freed.saturating_add(rec.bytes);
+            } else if rec.personal {
                 *mine = mine.saturating_add(rec.bytes);
             } else {
                 *bytes = bytes.saturating_add(rec.bytes);
@@ -802,6 +804,9 @@ mod tests {
         assert_eq!((b.sums(), b.rest.is_empty()), (Sums { freed: 134, kept: 7, mine: 7 }, true));
         b.kept = Kept::Emptied;
         assert_eq!(b.sums(), Sums { freed: 141, kept: 0, mine: 7 });
+        // Borrado para siempre no queda guardado en ninguna parte, sea de quien sea.
+        b.removed(0, &Record { personal: true, permanent: true, ..rec(r"C:\otra", ItemStatus::Done) });
+        assert_eq!(b.sums(), Sums { freed: 148, kept: 0, mine: 7 });
     }
 
     /// Lo que no salió se hace aparte, y al volver la tanda sigue ahí con lo suyo.

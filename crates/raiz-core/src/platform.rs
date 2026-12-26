@@ -320,6 +320,19 @@ pub trait FileSystem: Send + Sync {
 
 /// Por qué no hay puntos de restauración, cuando basta con encender la protección del sistema.
 pub const PROTECTION_OFF: &str = "la protección del sistema está apagada en Windows";
+/// Windows hace uno al día como mucho, y no dice que se salta los demás.
+pub const POINT_RECENT: &str = "Windows ya tiene uno de hace menos de un día";
+pub const POINT_LOST: &str = "Windows no lo ha guardado";
+
+/// ¿Está el punto que se acaba de pedir? `list`: nombre y minutos que tiene cada uno.
+#[cfg(any(windows, test))]
+pub(crate) fn point_made(list: &[(String, i64)], description: &str) -> io::Result<()> {
+    // Windows corta los nombres muy largos.
+    if list.iter().any(|(name, age)| !name.is_empty() && description.starts_with(name.as_str()) && *age < 60) {
+        return Ok(());
+    }
+    Err(if list.iter().any(|(_, age)| *age < 24 * 60) { io::Error::new(io::ErrorKind::AlreadyExists, POINT_RECENT) } else { io::Error::other(POINT_LOST) })
+}
 
 /// Operaciones del sistema que no son ni registro ni archivos.
 pub trait System: Send + Sync {
@@ -609,6 +622,19 @@ pub fn expand_env(s: &str, env: &HashMap<String, String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn el_punto_de_restauracion_esta_de_verdad() {
+        let made = |list: &[(&str, i64)]| point_made(&list.iter().map(|(n, m)| (n.to_string(), *m)).collect::<Vec<_>>(), "Raíz: antes de desinstalar Acme").map_err(|e| e.to_string());
+        assert_eq!(made(&[("Python 3.13", 5000), ("Raíz: antes de desinstalar Acme", 0)]), Ok(()));
+        assert_eq!(made(&[("Raíz: antes de desinstalar Ac", 1)]), Ok(()), "Windows corta los nombres largos");
+        // Windows no hace dos el mismo día. El de ayer con el mismo nombre no es este.
+        assert_eq!(made(&[("Python 3.13", 90)]), Err(POINT_RECENT.into()));
+        assert_eq!(made(&[("Raíz: antes de desinstalar Acme", 600)]), Err(POINT_RECENT.into()));
+        assert_eq!(made(&[("Raíz: antes de desinstalar Acme", 3000)]), Err(POINT_LOST.into()));
+        assert_eq!(made(&[("", 3000)]), Err(POINT_LOST.into()));
+        assert_eq!(made(&[]), Err(POINT_LOST.into()));
+    }
 
     #[test]
     fn regvalue_roundtrip() {

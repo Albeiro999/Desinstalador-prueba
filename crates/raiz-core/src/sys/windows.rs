@@ -64,7 +64,7 @@ use winreg::enums::*;
 
 use super::{guard, session, shell};
 use crate::model::{DiskSpace, FileInfo, Hive, IconImage, ProcessInfo, RecycleBin, StoreApp};
-use crate::platform::{FileSystem, FsEntry, KnownDirs, Platform, RegValue, Registry, System};
+use crate::platform::{FileSystem, FsEntry, KnownDirs, Platform, RegValue, Registry, System, point_made};
 use crate::wait::{self, Running, UninstallWait, WaitCtx, WaitKind};
 use crate::winpath;
 
@@ -648,6 +648,8 @@ fn check_output(out: std::process::Output, read: impl Fn(&[u8]) -> String) -> io
 fn powershell(script: &str, arg: &str) -> io::Result<std::process::Output> {
     Command::new(system_exe(r"WindowsPowerShell\v1.0\powershell.exe"))
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        // Si Raíz se abre desde PowerShell 7, heredaría la lista de sus módulos, y este no puede cargarlos.
+        .env_remove("PSModulePath")
         .env("RAIZ_ARG", arg)
         .creation_flags(CREATE_NO_WINDOW)
         .output()
@@ -1157,11 +1159,21 @@ impl System for WinSystem {
     }
 
     fn create_restore_point(&self, description: &str) -> io::Result<()> {
-        let Err(e) = shell::create_restore_point(description) else { return Ok(()) };
-        match shell::points_missing(&e) {
-            Some(why) => Err(io::Error::new(io::ErrorKind::Unsupported, why)),
-            None => powershell_do("Checkpoint-Computer -Description $env:RAIZ_ARG -RestorePointType APPLICATION_UNINSTALL", description),
+        if let Err(e) = shell::create_restore_point(description) {
+            match shell::points_missing(&e) {
+                Some(why) => return Err(io::Error::new(io::ErrorKind::Unsupported, why)),
+                None => powershell_do("Checkpoint-Computer -Description $env:RAIZ_ARG -RestorePointType APPLICATION_UNINSTALL", description)?,
+            }
         }
+        // A veces dice que sí y no lo crea: se mira en su lista. Si no la da (o tarda), se le cree.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let script = "$ErrorActionPreference='Stop'; ConvertTo-Json -Compress @(Get-ComputerRestorePoint | ForEach-Object { @{ name = $_.Description; age = [long]((Get-Date) - $_.ConvertToDateTime($_.CreationTime)).TotalMinutes } })";
+            drop(tx.send(ps_json(script, "")));
+        });
+        let Ok(Some(serde_json::Value::Array(list))) = rx.recv_timeout(Duration::from_secs(30)) else { return Ok(()) };
+        let list: Vec<(String, i64)> = list.iter().filter_map(|x| Some((x["name"].as_str()?.to_string(), x["age"].as_i64()?))).collect();
+        point_made(&list, description)
     }
 
     fn no_restore_points(&self) -> Option<&'static str> {

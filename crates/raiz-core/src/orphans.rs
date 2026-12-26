@@ -705,7 +705,7 @@ impl Finder<'_> {
             let ghost = Evidence::GhostProgram { name: name.clone(), exe };
             let mut left = 0;
             for dir in dirs {
-                if !free(&winpath::file_name(&dir)) || installed.touches(&dir) || self.is_used(&dir) || safety::is_protected_path(p, &dir) || safety::contains_other_program(p, &dir, &installed.names).is_some() || self.has_program(&dir, 4) {
+                if !free(&winpath::file_name(&dir)) || installed.touches(&dir) || self.is_used(&dir) || safety::is_protected_path(p, &dir) || safety::contains_other_program(p, &dir, &installed.names, &[]).is_some() || self.has_program(&dir, 4) {
                     continue;
                 }
                 if let Some(days) = self.idle_days(&dir, last_used) {

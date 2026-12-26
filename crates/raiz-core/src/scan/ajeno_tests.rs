@@ -463,3 +463,25 @@ fn coincidir_en_la_hora_es_poca_prueba() {
     assert_eq!(conf("D3DSCache"), None);
     assert_eq!(conf("Tardona"), None);
 }
+
+/// Un editor de vídeo deja junto a tus proyectos una caché que pueden ser gigas: lo tuyo se queda y
+/// la caché se va aparte. La que no vale la pena no añade una línea más.
+#[test]
+fn lo_tuyo_se_queda_y_su_cache_se_va() {
+    let pc = Pc::new();
+    let data = r"C:\Users\Ana\AppData\Local\CapCut";
+    pc.programa("CapCut", &[("DisplayName", "CapCut"), ("Publisher", "Bytedance Pte. Ltd."), ("InstallLocation", r"C:\Program Files\CapCut")]);
+    for (file, mb) in [(r"User Data\Projects\com.lveditor.draft\Boda\draft_content.json", 2), (r"User Data\Cache\effect\uno.bin", 900), (r"User Data\Log\Cache\dos.bin", 1)] {
+        pc.fs.add_file(&format!(r"{data}\{file}"), mb << 20, SystemTime::UNIX_EPOCH);
+    }
+    pc.archivos(&[r"C:\Program Files\CapCut\CapCut.exe"]);
+    let r = pc.informe("CapCut");
+    let seen: Vec<(String, u64, Option<Personal>, bool)> = r.items.iter().filter(|i| i.location().starts_with(data)).map(|i| (i.location(), i.size >> 20, i.personal, i.selected)).collect();
+    assert_eq!(seen, [(data.to_string(), 3, Some(Personal::Documents), false), (format!(r"{data}\User Data\Cache"), 900, None, true)]);
+    // En la carpeta que se queda no falta nada más.
+    let e = pc.motor();
+    let prog = e.programs().remove(0);
+    e.execute(&prog, &r, &crate::engine::ExecuteOptions { permanent: false, forced: true }).unwrap();
+    let left = |f: &str| pc.fs.stat(&format!(r"{data}\{f}")).is_some();
+    assert!(left(r"User Data\Projects\com.lveditor.draft\Boda\draft_content.json") && left(r"User Data\Log\Cache\dos.bin") && !left(r"User Data\Cache"));
+}

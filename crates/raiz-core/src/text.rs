@@ -208,6 +208,8 @@ pub fn kind_label(lang: Lang, k: LeftoverKind) -> &'static str {
 /// Lo que hay del usuario en un resto.
 pub fn personal_label(lang: Lang, k: Personal) -> &'static str {
     match k {
+        Personal::Creations => lang.pick("Cosas hechas por ti", "Things you made"),
+        Personal::Servers => lang.pick("Servidores guardados", "Saved servers"),
         Personal::Documents => lang.pick("Documentos tuyos", "Your documents"),
         Personal::SavedGames => lang.pick("Partidas guardadas", "Saved games"),
         Personal::BrowserProfile => lang.pick("Marcadores y contraseñas", "Bookmarks and passwords"),
@@ -221,6 +223,8 @@ pub fn personal_label(lang: Lang, k: Personal) -> &'static str {
 /// Lo mismo, dentro de una frase.
 pub fn personal_things(lang: Lang, k: Personal) -> &'static str {
     match k {
+        Personal::Creations => lang.pick("perfiles, listas o plantillas que hiciste", "profiles, lists or templates you made"),
+        Personal::Servers => lang.pick("servidores guardados", "saved servers"),
         Personal::Documents => lang.pick("documentos o notas", "documents or notes"),
         Personal::SavedGames => lang.pick("partidas guardadas", "saved games"),
         Personal::BrowserProfile => lang.pick("marcadores y contraseñas", "bookmarks and passwords"),
@@ -307,6 +311,8 @@ const REASONS: &[(&str, &str)] = &[
     ("ya no está: quizá lo quitó el propio programa", "it is gone: the program itself may have removed it"),
     ("la protección del sistema está apagada en Windows", "System Protection is turned off in Windows"),
     ("este Windows no tiene puntos de restauración", "this Windows has no restore points"),
+    ("Windows ya tiene uno de hace menos de un día", "Windows already has one less than a day old"),
+    ("Windows no lo ha guardado", "Windows did not keep it"),
     ("Windows no dijo por qué", "Windows did not say why"),
     ("código ", "code "),
     ("lo decide quien administra este equipo", "whoever manages this PC decides it"),
