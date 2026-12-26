@@ -1,9 +1,10 @@
 """Raíz usada como la usaría una persona, en un Windows de verdad: busca, desinstala uno con la ventana de su
 desinstalador, otro sin preguntas, dos a la vez, y devuelve lo guardado."""
-import json, os, subprocess, sys, threading, time, winreg
+import ctypes, json, os, shutil, subprocess, sys, threading, time, winreg
+from ctypes import wintypes
 
 import uiautomation as auto
-import win32api, win32con, win32gui, win32process
+import win32api, win32con, win32gui, win32process, win32security
 from PIL import ImageGrab
 
 EXE, OUT = sys.argv[1], sys.argv[2]
@@ -42,10 +43,14 @@ W, H = win32api.GetSystemMetrics(0), win32api.GetSystemMetrics(1)
 di("pantalla", W, H)
 
 
+def mueve(x, y):
+    win32api.mouse_event(win32con.MOUSEEVENTF_MOVE | win32con.MOUSEEVENTF_ABSOLUTE, int(x * 65535 / (W - 1)), int(y * 65535 / (H - 1)), 0, 0)
+
+
 def clic(x, y):
     """Como un ratón de verdad: el movimiento entra en la cola antes que el botón. (SetCursorPos lo avisa después.)"""
     for dx in (9, 0):
-        win32api.mouse_event(win32con.MOUSEEVENTF_MOVE | win32con.MOUSEEVENTF_ABSOLUTE, int((x + dx) * 65535 / (W - 1)), int(y * 65535 / (H - 1)), 0, 0)
+        mueve(x + dx, y)
         time.sleep(0.12)
     win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
     time.sleep(0.09)
@@ -385,6 +390,173 @@ def tanda():
     foto("t5-lista")
 
 
+def nivel(pid):
+    """Cuánto puede un programa: 8192 es lo normal y 12288, administrador."""
+    try:
+        t = win32security.OpenProcessToken(win32api.OpenProcess(0x1000, False, pid), win32con.TOKEN_QUERY)
+        sid = win32security.GetTokenInformation(t, win32security.TokenIntegrityLevel)[0]
+        return sid.GetSubAuthority(sid.GetSubAuthorityCount() - 1)
+    except Exception as e:
+        return repr(e)
+
+
+class Etiqueta(ctypes.Structure):
+    _fields_ = [("sid", ctypes.c_void_p), ("attr", wintypes.DWORD)]
+
+
+def sin_permisos(orden):
+    """Abre un programa sin permiso de administrador, como los que abre cualquiera en su equipo."""
+    adv = ctypes.WinDLL("advapi32", use_last_error=True)
+    adv.DuplicateTokenEx.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+    adv.SetTokenInformation.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+
+    def bien(r):
+        if not r:
+            raise ctypes.WinError(ctypes.get_last_error())
+    mio = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.MAXIMUM_ALLOWED)
+    t, sid = ctypes.c_void_p(), ctypes.c_void_p()
+    bien(adv.DuplicateTokenEx(int(mio), win32con.MAXIMUM_ALLOWED, None, 2, 1, ctypes.byref(t)))
+    bien(adv.ConvertStringSidToSidW("S-1-16-8192", ctypes.byref(sid)))
+    e = Etiqueta(sid, 0x20)
+    bien(adv.SetTokenInformation(t, 25, ctypes.byref(e), ctypes.sizeof(e) + 12))
+    return win32process.CreateProcessAsUser(t.value, None, orden, None, None, False, 0, None, None, win32process.STARTUPINFO())[2]
+
+
+def ventanas(clase=None, pid=None):
+    out = []
+    def una(v, _):
+        try:
+            if win32gui.IsWindowVisible(v) and win32gui.GetWindowText(v) and clase in (None, win32gui.GetClassName(v)) and pid in (None, win32process.GetWindowThreadProcessId(v)[1]):
+                out.append(v)
+        except Exception:
+            pass
+    win32gui.EnumWindows(una, None)
+    return out
+
+
+def arrastra_de(cuales, n, foto_n, *debe, tipo=None):
+    """Coge un acceso directo con el ratón en una ventana recién abierta y lo suelta en la de Raíz."""
+    fin = time.time() + 30
+    while not (nuevas := cuales()):
+        if time.time() > fin:
+            foto(foto_n + "-no-abre")
+            raise Falta("la ventana desde la que se arrastra")
+        time.sleep(0.5)
+    v = nuevas[0]
+    pid = win32process.GetWindowThreadProcessId(v)[1]
+    di("se arrastra desde", win32gui.GetClassName(v), repr(win32gui.GetWindowText(v)), "nivel", nivel(pid), "| Raíz, nivel", nivel(p.pid))
+    win32gui.ShowWindow(v, win32con.SW_RESTORE)
+    win32gui.SetWindowPos(v, win32con.HWND_TOPMOST, 1262, 60, W - 1270, 640, 0)
+    time.sleep(3)
+    cosa = None
+    for _ in range(20):
+        for c, _ in auto.WalkControl(auto.ControlFromHandle(v), maxDepth=20):
+            try:
+                if c.ControlTypeName == "ListItemControl" and c.Name.startswith(n):
+                    cosa = c.BoundingRectangle
+            except Exception:
+                pass
+        if cosa:
+            break
+        time.sleep(0.7)
+    if not cosa:
+        foto(foto_n + "-no-esta")
+        raise Falta("el acceso directo de " + n)
+    x0, y0 = cosa.left + min(40, cosa.width() // 2), (cosa.top + cosa.bottom) // 2
+    r = win32gui.GetWindowRect(h)
+    x1, y1 = (r[0] + r[2]) // 2, (r[1] + r[3]) // 2
+    mueve(x0 + 4, y0)
+    time.sleep(0.3)
+    mueve(x0, y0)
+    time.sleep(0.3)
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+    time.sleep(0.3)
+    for i in range(1, 41):
+        mueve(x0 + (x1 - x0) * i // 40, y0 + (y1 - y0) * i // 40)
+        time.sleep(0.03)
+    time.sleep(0.6)
+    foto(foto_n + "-encima")
+    win32api.mouse_event(win32con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    x = espera(*debe, tipo=tipo, seg=15)
+    foto(foto_n + "-soltado")
+    comprueba(f"al soltar el acceso directo de {n}, Raíz dice: {x and x[0]!r}", bool(x))
+    win32gui.PostMessage(v, win32con.WM_CLOSE, 0, 0)
+    time.sleep(1)
+
+
+CARPETA = os.path.join(os.environ["PUBLIC"], "arrastrar")
+
+
+def un_juego():
+    """Un juego de Steam de mentira, con su icono, para la lista."""
+    os.makedirs(r"C:\Juegos\Juego Raro", exist_ok=True)
+    os.makedirs(CARPETA, exist_ok=True)
+    shutil.copy(r"C:\Windows\System32\notepad.exe", r"C:\Juegos\Juego Raro\juego.exe")
+    shutil.copy(r"C:\Windows\System32\notepad.exe", r"C:\Juegos\steam.exe")
+    with winreg.CreateKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 99999") as k:
+        for n, v in (("DisplayName", "Juego Raro"), ("InstallLocation", r"C:\Juegos\Juego Raro"), ("UninstallString", r'"C:\Juegos\steam.exe" steam://uninstall/99999')):
+            winreg.SetValueEx(k, n, 0, winreg.REG_SZ, v)
+    open(CARPETA + r"\Juego Raro.url", "w", newline="").write("[{000214A0-0000-0000-C000-000000000046}]\r\nProp3=19,0\r\n[InternetShortcut]\r\nIDList=\r\nIconIndex=0\r\nURL=steam://rungameid/99999\r\nIconFile=C:\\Juegos\\steam.exe\r\n")
+
+
+def arrastrar():
+    di("=== Arrastrar accesos directos a la ventana")
+    carpeta = CARPETA
+    for raiz in (os.environ["ProgramData"] + r"\Microsoft\Windows\Start Menu", os.environ["APPDATA"] + r"\Microsoft\Windows\Start Menu", os.environ["PUBLIC"] + r"\Desktop"):
+        for d, _, fs in os.walk(raiz):
+            for f in fs:
+                if f in ("Notepad++.lnk", "WinSCP.lnk", "PuTTY.lnk"):
+                    shutil.copy(os.path.join(d, f), carpeta)
+    di("accesos directos:", os.listdir(carpeta))
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System") as k:
+        for v in ("EnableLUA", "ConsentPromptBehaviorAdmin", "EnableUIPI"):
+            try:
+                di(v, winreg.QueryValueEx(k, v)[0])
+            except OSError:
+                di(v, "no está")
+    barra = win32gui.FindWindow("Shell_TrayWnd", None)
+    di("la barra de tareas (Explorador), nivel", nivel(win32process.GetWindowThreadProcessId(barra)[1]) if barra else "no hay")
+    # ¿Separa este Windows a los programas normales de los de administrador, como el de cualquiera?
+    ruta = os.path.join(carpeta, "separa.txt")
+    sin_permisos(f'"{sys.executable}" -c "import ctypes; u=ctypes.WinDLL(\'user32\', use_last_error=True); r=u.PostMessageW({h}, 0x477, 0, 0); open(r\'{ruta}\', \'w\').write(str((r, ctypes.get_last_error())))"')
+    time.sleep(6)
+    di("un programa normal le manda un mensaje cualquiera a Raíz (0 y 5: Windows no le deja):", open(ruta).read() if os.path.exists(ruta) else "no contesta")
+    toca("Inicio")
+    antes = ventanas("CabinetWClass")
+    subprocess.Popen(["explorer.exe", carpeta])
+    arrastra_de(lambda: [v for v in ventanas("CabinetWClass") if v not in antes], "Notepad++", "a1-explorador", "Desinstalar: Notepad++", tipo="ButtonControl")
+    fm = f'"{PF}\\7-Zip\\7zFM.exe" "{carpeta}"'
+    toca("Inicio")
+    time.sleep(1)
+    pid = sin_permisos(fm)
+    arrastra_de(lambda: ventanas(pid=pid), "WinSCP", "a2-7zip", "Desinstalar: WinSCP", tipo="ButtonControl")
+    # El icono de un juego de Steam no es un acceso directo como los demás.
+    toca("Inicio")
+    time.sleep(1)
+    pid = sin_permisos(fm)
+    arrastra_de(lambda: ventanas(pid=pid), "Juego Raro", "a3-juego", "Desinstalar: Juego Raro", tipo="ButtonControl")
+    # Con otro programa a medias: lo dice, y lo enseña al acabar.
+    ficha("PuTTY")
+    pid = sin_permisos(fm)
+    arrastra_de(lambda: ventanas(pid=pid), "Notepad++", "a4-asistente", "Cerrar el aviso: Cuando acabes aquí, verás Notepad++")
+    di("se ve:", [t for t, *_ in nodos() if t][:60])
+
+
+def despeja():
+    """Este Windows abre él solo una terminal encima de todo («hay que actualizar WSL»): se aparta."""
+    def una(v, _):
+        clase = win32gui.GetClassName(v)
+        if win32gui.IsWindowVisible(v) and not win32gui.IsIconic(v) and (clase == "CASCADIA_HOSTING_WINDOW_CLASS" or clase == "ConsoleWindowClass" and "wsl" in win32gui.GetWindowText(v).lower()):
+            di("apartada:", clase, repr(win32gui.GetWindowText(v)))
+            win32gui.ShowWindow(v, win32con.SW_SHOWMINNOACTIVE)
+    while True:
+        try:
+            win32gui.EnumWindows(una, None)
+        except Exception:
+            pass
+        time.sleep(0.7)
+
+
 def aparta():
     """Un Windows recién creado enseña encima de todo la pantalla de la privacidad: se cierra antes de empezar."""
     for n in ("WWAHost.exe", "UserOOBEBroker.exe", "CloudExperienceHostBroker.exe"):
@@ -399,17 +571,20 @@ def aparta():
 
 
 FLUJO = sys.argv[3]
+threading.Thread(target=despeja, daemon=True).start()
 aparta()
 for n in ("Notepad++", "WinSCP", "PuTTY", "7-Zip"):
     di("instalado:", en_lista(n))
     os.makedirs(LOCAL + "\\" + n + r"\cache", exist_ok=True)
     open(LOCAL + "\\" + n + r"\cache\datos.bin", "w").write("x" * 3_000_000)
+if FLUJO == "arrastrar":
+    un_juego()
 p, h = abrir(TEMA, "es")
 time.sleep(8)
 toca("Programas")
 time.sleep(2)
 try:
-    {"uno": uno, "ventana": ventana, "tanda": tanda, "tienda": tienda}[FLUJO]()
+    {"uno": uno, "ventana": ventana, "tanda": tanda, "tienda": tienda, "arrastrar": arrastrar}[FLUJO]()
 except Falta as e:
     comprueba(f"no se pudo seguir: {e}", False)
     foto("parado")
