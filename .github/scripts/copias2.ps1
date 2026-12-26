@@ -10,29 +10,37 @@ function Estado($n) {
   "      de fábrica: $([bool](Get-AppxProvisionedPackage -Online | Where-Object DisplayName -eq $n))"
 }
 $yo = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-# Lo mismo que hará Raíz.
-$quitar = @'
-$n = $env:RAIZ_ARG; $yo = '{0}'; $solo = $false; $de = $n.Split('_')[0];
-$suyas = {{ @(Get-AppxPackage -AllUsers -Name $de | Where-Object {{ $_.PackageFullName -like "$($de)_*$($n.Substring($n.LastIndexOf('_')))" }}) }};
-try {{
-  $quien = @(& $suyas | ForEach-Object {{ $_.PackageUserInformation }} | Where-Object {{ "$($_.InstallState)" -eq 'Installed' }} | ForEach-Object {{ $_.UserSecurityId.Sid }});
-  $vivas = @(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' | ForEach-Object {{ $_.PSChildName -replace '\.bak$' }});
-  $solo = ($quien -contains $yo) -and -not ($quien | Where-Object {{ $_ -ne $yo -and $vivas -contains $_ }})
-}} catch {{ "  (no se pudo mirar: $($_.Exception.Message))" }}
-Remove-AppxPackage -Package $n;
-if ($solo) {{ try {{ & $suyas | ForEach-Object {{ Remove-AppxPackage -Package $_.PackageFullName -AllUsers }} }} catch {{ "  (no se pudo quitar la copia: $($_.Exception.Message))" }} }}
-"  quién=$($quien -join ',') solo=$solo"
-'@ -f $yo
+# Las dos órdenes que usará Raíz.
+$quien = @'
+$n = $env:RAIZ_ARG; $f = $n.Substring($n.LastIndexOf('_'));
+ConvertTo-Json -Compress @(Get-AppxPackage -AllUsers -Name $n.Split('_')[0] | Where-Object { $_.PackageFamilyName.EndsWith($f) } | ForEach-Object { $_.PackageUserInformation } | Where-Object { [string]$_.InstallState -eq 'Installed' } | ForEach-Object { [string]$_.UserSecurityId.Sid })
+'@
+$todas = @'
+Remove-AppxPackage -Package $env:RAIZ_ARG;
+try { $n = $env:RAIZ_ARG; $f = $n.Substring($n.LastIndexOf('_')); Get-AppxPackage -AllUsers -Name $n.Split('_')[0] | Where-Object { $_.PackageFamilyName.EndsWith($f) } | ForEach-Object { Remove-AppxPackage -Package $_.PackageFullName -AllUsers } } catch { 'copia: ' + $_.Exception.Message }
+'@
+$una = 'Remove-AppxPackage -Package $env:RAIZ_ARG'
+function Orden($guion) {
+  $g = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; `$ProgressPreference='SilentlyContinue'; `$ErrorActionPreference='Stop'; try { $guion } catch { `$_.Exception.Message; exit 1 }"
+  $t = [Diagnostics.Stopwatch]::StartNew()
+  $r = powershell.exe -NoProfile -NonInteractive -EncodedCommand ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($g))) 2>$null | Out-String
+  "$($r.Trim()) ($([math]::Round($t.Elapsed.TotalSeconds,1)) s, código $LASTEXITCODE)"
+}
 function Quitar($n) {
   $p = Get-AppxPackage -Name $n
   if (-not $p) { '   no la tengo'; return }
   $env:RAIZ_ARG = $p.PackageFullName
-  $t = [Diagnostics.Stopwatch]::StartNew()
-  $r = powershell.exe -NoProfile -NonInteractive -Command "`$ErrorActionPreference='Stop'; `$ProgressPreference='SilentlyContinue'; try { $quitar } catch { `$_.Exception.Message; exit 1 }" 2>&1 | Out-String
-  "   quitada en $([math]::Round($t.Elapsed.TotalSeconds,1)) s, código $LASTEXITCODE $($r.Trim())"
+  $q = Orden $quien
+  "   la tienen: $q"
+  $vivas = @(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' | ForEach-Object { $_.PSChildName })
+  $otras = @($q | Select-String 'S-1-[0-9-]+' -AllMatches | ForEach-Object { $_.Matches.Value } | Where-Object { $_ -ne $yo -and $vivas -contains $_ })
+  "   otras vivas que la tienen: $($otras -join ', ')"
+  "   quitar: $(if ($otras) { 'solo la mía ' + (Orden $una) } else { 'del todo ' + (Orden $todas) })"
   "   al momento: $(Tam $p.InstallLocation)"
   Estado $n
+  "   ahora la tienen: $(Orden $quien)"
 }
+Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' | ForEach-Object { "   perfil $($_.PSChildName) $($_.GetValue('ProfileImagePath')) existe=$(Test-Path $_.GetValue('ProfileImagePath'))" }
 switch ($env:CASO) {
   'tal cual' {
     foreach ($n in 'Clipchamp.Clipchamp', 'Microsoft.WindowsCalculator', 'Microsoft.BingWeather') { "=== $n"; Estado $n; Quitar $n }
@@ -63,11 +71,12 @@ switch ($env:CASO) {
     "   perfiles: $((Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList').PSChildName -join ', ')"
   }
   'de la Store' {
+    $winget = Join-Path (Get-AppxPackage Microsoft.DesktopAppInstaller).InstallLocation 'winget.exe'; "   $winget $(Test-Path $winget)"
     foreach ($par in @(@('9WZDNCRFHVN5', 'Microsoft.WindowsCalculator'), @('9P1J8S7CCWWT', 'Clipchamp.Clipchamp'))) {
       $id, $n = $par
       "=== $n"; Quitar $n
       $t = [Diagnostics.Stopwatch]::StartNew()
-      $r = winget install --id $id --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Out-String
+      $r = & $winget install --id $id --source msstore --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Out-String
       "   winget: $([math]::Round($t.Elapsed.TotalSeconds,1)) s, código $LASTEXITCODE, $(($r -split "`n" | Where-Object { $_.Trim().Length -gt 3 } | Select-Object -Last 2) -join ' / ')"
       Estado $n; Quitar $n
     }
