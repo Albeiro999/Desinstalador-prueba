@@ -1,0 +1,35 @@
+name: Nombres de la Store (temporal)
+on:
+  push:
+    paths: ['.github/scripts/nombres.ps1', '.github/workflows/temporal7.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  nombres:
+    runs-on: windows-11-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 51965037969 -R $env:GITHUB_REPOSITORY -n raiz-windows-x64 -D nueva
+          ./.github/scripts/nombres.ps1 -Cli (Resolve-Path nueva\raiz-cli.exe)
+      - name: Qué hay delante en la pantalla
+        shell: pwsh
+        run: |
+          Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -or $_.Name -match "WWAHost|CloudExperience|UserOOBE|WebExperience" } | Format-Table Name, Id, MainWindowTitle, Path -AutoSize | Out-String -Width 220
+          Stop-Process -Name WWAHost, UserOOBEBroker, CloudExperienceHostBroker -Force -ErrorAction SilentlyContinue
+          Start-Sleep 5
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $i = New-Object Drawing.Bitmap $b.Width, $b.Height
+          [Drawing.Graphics]::FromImage($i).CopyFromScreen(0, 0, 0, 0, $i.Size)
+          $i.Save("$pwd\pantalla.png")
+          Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -or $_.Name -match "WWAHost|CloudExperience|UserOOBE" } | Format-Table Name, Id, MainWindowTitle -AutoSize | Out-String -Width 200
+      - uses: actions/upload-artifact@v6
+        with:
+          name: pantalla-arm
+          path: pantalla.png
