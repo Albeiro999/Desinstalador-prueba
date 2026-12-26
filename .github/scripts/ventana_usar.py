@@ -246,12 +246,18 @@ def toca(*que, **k):
 def ficha(n):
     """Busca un programa y abre su desinstalación con el ratón."""
     escribe(n)
-    toca(n, tipo="ListItemControl", seg=20)
+    # A este Windows se le abren ventanas encima, y a veces se llevan el clic.
+    for _ in range(4):
+        toca(n, tipo="ListItemControl", seg=20)
+        if espera("Desinstalar: " + n, tipo="ButtonControl", seg=6):
+            break
     time.sleep(0.6)
     foto("0-ficha-" + "".join(c for c in n if c.isalnum()))
-    toca("Desinstalar: " + n, tipo="ButtonControl", seg=20)
-    if not espera("Crear antes un punto", "Sin punto de restauración", seg=90):
-        raise Falta("la primera pantalla")
+    for _ in range(3):
+        toca("Desinstalar: " + n, tipo="ButtonControl", seg=20)
+        if espera("Crear antes un punto", "Sin punto de restauración", seg=40):
+            return
+    raise Falta("la primera pantalla")
 
 
 FRASE = {"apagado": "Sin punto de restauración: la protección del sistema está apagada en Windows.", "no": "Sin punto de restauración: este Windows no tiene puntos de restauración."}
@@ -265,7 +271,19 @@ def punto(seg=60):
         comprueba(f"dice en una frase que no hay punto de restauración: {x and x[0]!r}", bool(x) and x[0] == FRASE[PUNTO])
 
 
+def proteccion():
+    """Si Windows la tiene encendida (0 o 1) y los puntos que hay."""
+    r = ps(r"[Console]::OutputEncoding=[Text.Encoding]::UTF8; (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore').RPSessionInterval; Get-ComputerRestorePoint | ForEach-Object Description").splitlines()
+    return r[0], [x for x in r[1:] if x.strip()]
+
+
 def punto_creado(n):
+    if PUNTO == "apagado":
+        ahora = proteccion()
+        di("la protección, antes y ahora:", ANTES, ahora)
+        comprueba("Raíz no ha pedido ningún punto de restauración", not any(d.startswith("Raíz") for d in ahora[1]))
+        # Los desinstaladores .msi piden el suyo por su cuenta.
+        comprueba("la protección del sistema sigue apagada, como la tenía el usuario", ahora == ANTES or len(ahora[1]) > len(ANTES[1]))
     if PUNTO == "si":
         out = subprocess.run(["powershell.exe", "-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-ComputerRestorePoint | ForEach-Object Description"], capture_output=True).stdout.decode("utf-8", "replace").split("\r\n")
         comprueba(f"Windows tiene el punto de restauración: {out}", any(d.startswith("Raíz: antes de desinstalar " + n) for d in out))
@@ -297,13 +315,13 @@ def uno():
     di("=== Notepad++, sin preguntas")
     ficha("Notepad++")
     foto("u1-asistente")
+    punto()
     toca("Sin preguntas")
     time.sleep(0.5)
     foto("u2-sin-preguntas")
     toca("Desinstalar", exacto=True, tipo="ButtonControl")
     time.sleep(2)
     foto("u3-desinstalando")
-    punto()
     restos("Notepad++", "u4")
     punto_creado("Notepad++")
     comprueba("su carpeta tampoco está", not os.path.exists(PF + r"\Notepad++\notepad++.exe"))
@@ -688,6 +706,10 @@ def aparta():
 
 
 FLUJO = sys.argv[3]
+ANTES = proteccion()
+di("protección del sistema al empezar:", ANTES)
+if PUNTO != "no":
+    comprueba("la protección está como pide la prueba", ANTES[0] == {"si": "1", "apagado": "0"}[PUNTO])
 threading.Thread(target=despeja, daemon=True).start()
 aparta()
 for n in ("Notepad++", "WinSCP", "PuTTY", "7-Zip"):

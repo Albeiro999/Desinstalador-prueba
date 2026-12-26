@@ -14,22 +14,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - { flujo: uno, so: windows-11-arm, punto: apagado, tema: light }
+          - { flujo: ventana, so: windows-11-arm, punto: si, tema: dark }
           - { flujo: tanda, so: windows-11-arm, punto: apagado, tema: dark }
           - { flujo: tienda, so: windows-11-arm, punto: si, tema: light }
           - { flujo: arrastrar, so: windows-11-arm, punto: si, tema: light }
     steps:
       - uses: actions/checkout@v5
-      # Antes que nada: el instalador de Python también crea un punto, y Windows solo hace uno al día.
-      - if: matrix.punto == 'apagado'
-        shell: powershell
-        run: |
-          # Sin haber hecho nunca ninguno, Windows no hace caso de que se apague.
-          Enable-ComputerRestore -Drive "C:\"
-          Checkpoint-Computer -Description "Antes" -RestorePointType APPLICATION_UNINSTALL
-          Disable-ComputerRestore -Drive "C:\"
-      - if: matrix.punto != 'no'
-        shell: powershell
-        run: New-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore" -Name SystemRestorePointCreationFrequency -Value 0 -PropertyType DWord -Force | Out-Null
       - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
@@ -41,19 +32,32 @@ jobs:
             foreach ($i in 1..3) { Invoke-Expression "choco install $p -y --no-progress --force" | Select-Object -Last 3; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep 10 }
           }
           exit 0
+      # Después de instalar: los instaladores también piden puntos, y con eso Windows enciende la protección.
+      - if: matrix.punto != 'no'
+        shell: powershell
+        run: |
+          New-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore" -Name SystemRestorePointCreationFrequency -Value 0 -PropertyType DWord -Force | Out-Null
+          "al llegar: " + (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore").RPSessionInterval
+          Get-ComputerRestorePoint | ForEach-Object Description
+          Enable-ComputerRestore -Drive "C:\"
+      - if: matrix.punto == 'apagado'
+        shell: powershell
+        run: |
+          Checkpoint-Computer -Description "Antes" -RestorePointType APPLICATION_UNINSTALL
+          Disable-ComputerRestore -Drive "C:\"
       - shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           PUNTO: ${{ matrix.punto }}
           TEMA: ${{ matrix.tema }}
         run: |
-          gh run download 51976858210 -R $env:GITHUB_REPOSITORY -n raiz-windows-x64 -D nueva
+          gh run download 52001208187 -R $env:GITHUB_REPOSITORY -n raiz-windows-x64 -D nueva
           python -m pip install -q uiautomation pywin32 pillow
           $env:PYTHONUTF8 = 1
           python -u .github/scripts/ventana_usar.py (Resolve-Path nueva\raiz.exe) capturas ${{ matrix.flujo }}
       - if: always()
         shell: pwsh
-        run: Get-Content "$env:LOCALAPPDATA\Raiz\raiz.log" -ErrorAction SilentlyContinue | Select-Object -Last 60
+        run: Get-Content "$env:LOCALAPPDATA\Raiz\raiz.log" -ErrorAction SilentlyContinue | Select-Object -Last 90
       - uses: actions/upload-artifact@v6
         if: always()
         with:
