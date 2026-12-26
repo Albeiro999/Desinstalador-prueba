@@ -320,8 +320,40 @@ fn una_pieza_que_se_llama_como_otro_programa() {
     }
     e.p.reg.set_value(Hive::LocalMachine, &key, &RegValue::sz("UninstallString", "MsiExec.exe /X{0F2A1D3C-5B6E-4F70-8A9B-C0D1E2F30415}")).unwrap();
     assert_eq!(see(&e), Some(Confidence::High), "está en Archivos de programa");
+    // Ni si lo que hay fuera es una carpeta vacía o la de un desinstalador: el de dentro puede ser él.
+    e.p.fs.remove_file(r"C:\Program Files\PuTTY\putty.exe").unwrap();
+    assert_eq!(see(&e), None, "ahí no hay ningún programa");
     e.p.fs.remove_dir_all(r"C:\Program Files\PuTTY").unwrap();
     assert_eq!(see(&e), None);
+    e.p.reg.set_value(Hive::LocalMachine, &key, &RegValue::sz("UninstallString", r"C:\ProgramData\{0F2A1D3C-5B6E-4F70-8A9B-C0D1E2F30415}\setup.exe")).unwrap();
+    e.p.fs.create_dir_all(r"C:\ProgramData\{0F2A1D3C-5B6E-4F70-8A9B-C0D1E2F30415}").unwrap();
+    e.p.fs.write_file(r"C:\ProgramData\{0F2A1D3C-5B6E-4F70-8A9B-C0D1E2F30415}\setup.exe", b"x").unwrap();
+    assert_eq!(see(&e), None, "el desinstalador guardado no es el programa");
+}
+
+/// Con dos versiones, una puede vivir en su sitio y la otra ser justo la de dentro.
+#[test]
+fn de_dos_versiones_una_puede_estar_dentro() {
+    let new = |name: &'static str, dir: &str, exe: &'static str| Popular { name, publisher: "Casa", dir: dir.into(), exe, folders: Vec::new(), keys: Vec::new() };
+    let x = new("Taller Grande", r"D:\Taller Grande", "taller.exe");
+    let programs = r"C:\Users\Ana\AppData\Local\Programs\Python";
+    let (old, late) = (new("Python 3.11.9 (64-bit)", &format!(r"{programs}\Python311"), "python.exe"), new("Python 3.12.4 (64-bit)", &format!(r"{programs}\Python312"), "python.exe"));
+    let e = pc(&[&x, &old, &late]);
+    e.p.fs.create_dir_all(r"D:\Taller Grande\Python").unwrap();
+    e.p.fs.write_file(r"D:\Taller Grande\Python\python.exe", b"x").unwrap();
+    e.p.fs.create_dir_all(&format!(r"{programs}\Launcher")).unwrap();
+    e.p.fs.write_file(&format!(r"{programs}\Launcher\py.exe"), b"x").unwrap();
+    // Como en la vida real: Python no dice dónde está.
+    for v in [&old, &late] {
+        for value in ["InstallLocation", "DisplayIcon", "UninstallString"] {
+            e.p.reg.delete_value(Hive::LocalMachine, &format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{}", v.name), value).unwrap();
+        }
+        e.p.reg.set_value(Hive::LocalMachine, &format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{}", v.name), &RegValue::sz("UninstallString", r"C:\Users\Ana\AppData\Local\Package Cache\{1}\python.exe /uninstall")).unwrap();
+    }
+    let dir = Target::Path { path: x.dir.clone(), is_dir: true };
+    assert_eq!(found(&scan(&e, x.name), &dir), Some(Confidence::High), "las dos están en su sitio: la de dentro es una pieza");
+    e.p.fs.remove_dir_all(&format!(r"{programs}\Python311")).unwrap();
+    assert_eq!(found(&scan(&e, x.name), &dir), None, "la que falta puede ser la de dentro");
 }
 
 /// `.claude` es de Claude Code, que no sale en la lista de Windows: no es de la app Claude.

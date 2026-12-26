@@ -256,6 +256,8 @@ pub enum Evidence {
     SameAsFolder { dir: String },
     /// Se sabe de antemano que guarda lo suyo ahí. `shared`: y puede que otros también.
     KnownPlace { shared: bool },
+    /// Su desinstalador lo borró sin preguntar y Raíz lo ha devuelto a su sitio.
+    PutBack,
 }
 
 /// Qué hay del usuario dentro de un resto.
@@ -388,6 +390,11 @@ pub enum Stays {
 }
 
 impl ScanReport {
+    /// Lo del usuario que borró su desinstalador y Raíz ha devuelto a su sitio.
+    pub fn put_back(&self) -> impl Iterator<Item = &Leftover> {
+        self.items.iter().filter(|i| i.evidence.first() == Some(&Evidence::PutBack))
+    }
+
     pub fn stays(&self) -> Stays {
         match (self.left_bytes, self.shared) {
             (1.., true) => Stays::OtherAccount,

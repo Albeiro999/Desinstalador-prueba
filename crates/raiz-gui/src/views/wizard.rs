@@ -672,7 +672,7 @@ impl RaizApp {
             // ---- Opciones
             ui.add_space(12.0);
             if wz.can_silent && wz.launcher.is_none() && !wz.prog.is_store() {
-                kit::check_row(ui, &mut wz.silent, lang.pick("Sin preguntas", "No questions"), lang.pick("Su desinstalador trabaja solo, sin enseñar ventanas. Algunos borran también sus ajustes, y eso no se puede devolver.", "Its uninstaller works on its own, without showing windows. Some also delete their settings, and that cannot be put back."));
+                kit::check_row(ui, &mut wz.silent, lang.pick("Sin preguntas", "No questions"), lang.pick("Su desinstalador trabaja solo, sin enseñar ventanas. Algunos borran también sus ajustes. Si se lleva cosas tuyas, como partidas o notas, Raíz las devuelve.", "Its uninstaller works on its own, without showing windows. Some also delete their settings. If it takes things of yours, such as saved games or notes, Raíz puts them back."));
             }
             match self.engine.no_restore_points() {
                 None => {
@@ -811,12 +811,18 @@ impl RaizApp {
             _ => (lang.fill("Ha dejado {}", "It left {}", &[&things]), lang.fill("{} se ha desinstalado, pero esto se ha quedado. Lo marcado es suyo con seguridad.", "{} has been uninstalled, but this stayed. What is ticked surely belongs to it.", &[&name])),
         };
         let exec_error = wz.exec_error.clone();
+        let put_back = report.put_back().filter_map(|i| i.personal).max();
         let head = |ui: &mut Ui, wz: &Wizard| {
             kit::title(ui, &title, 25.0);
             if !sub.is_empty() {
                 kit::dim(ui, sub.as_str());
             }
             self.scan_note(ui, wz);
+            if let Some(kind) = put_back {
+                ui.add_space(6.0);
+                let text = lang.fill("Su desinstalador borró sin preguntar cosas tuyas ({}). Raíz las había guardado antes y las ha devuelto a su sitio.", "Its uninstaller deleted things of yours without asking ({}). Raíz had saved them first and put them back.", &[&i18n::personal_things(lang, kind)]);
+                kit::notice(ui, icons::SHIELD_CHECK, p.accent, &text);
+            }
             if let Some(e) = &exec_error {
                 ui.add_space(6.0);
                 kit::notice(ui, icons::WARNING_CIRCLE, p.danger, &lang.fill("No se pudo quitar: {}", "Could not remove it: {}", &[&i18n::reason(lang, e)]));

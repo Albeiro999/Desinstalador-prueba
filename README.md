@@ -75,7 +75,7 @@ Y además:
 
 - **Pruebas, no parecidos.** Cada cosa que encuentra trae escrito por qué es de ese programa. Solo se marca sola la que está demostrada.
 - **Se puede deshacer.** Lo que quita se guarda 7 días (o los que elijas) y lo devuelves con un botón, aunque se vaya la luz a mitad de camino. Los archivos temporales sí se borran para siempre, y te avisa antes.
-- **Lo tuyo no se toca.** Partidas guardadas, notas, marcadores, contraseñas y documentos se enseñan aparte y nunca se marcan solos. Y si se fueran a ir con el programa, te avisa antes.
+- **Lo tuyo no se toca.** Partidas guardadas, notas, marcadores, contraseñas y documentos se enseñan aparte y nunca se marcan solos. Si se fueran a ir con el programa, te avisa antes. Y si su desinstalador las borra sin preguntar, Raíz las devuelve a su sitio.
 - **Ni Windows ni otros programas.** Lo que usa otro programa se queda, y te dice cuál es.
 - **Sin anuncios, sin cuentas y sin espiarte.** Raíz solo se conecta para preguntar a GitHub si hay una versión nueva, y lo puedes apagar.
 - **Probada en Windows de verdad.** Antes de publicar cada versión, un Windows real instala programas conocidos, los quita con Raíz, comprueba que no queda nada y que lo devuelto está igual que antes.

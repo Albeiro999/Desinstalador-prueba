@@ -356,28 +356,53 @@ pub fn validate_anchor(p: &Platform, dir: &str, prog: &Program, other_dirs: &[(S
     Ok(())
 }
 
-/// Aquí se guardan desinstaladores y piezas, no viven programas.
-const NOT_A_HOME: &[&str] = &[r"\package cache\", r"\installshield installation information\", r"\common files\", r"\windows\"];
+/// Aquí se guardan desinstaladores, piezas y datos: que haya algo suyo no dice que viva ahí.
+const NOT_A_HOME: &[&str] = &[r"\programdata\", r"\appdata\roaming\", r"\installshield installation information\", r"\common files\", r"\windows\"];
 
 /// ¿La carpeta tiene dentro, a primer nivel, la de otro programa instalado? Hay programas MSI que
 /// solo dejan esa pista: que se llama como ellos. Si el otro vive en otro sitio es una pieza que se
 /// llama igual, como la carpeta `PuTTY` de WinSCP. `other_dirs`: como en [`validate_anchor`].
 pub fn contains_other_program(p: &Platform, dir: &str, others: &[(NameKeys, String)], other_dirs: &[(String, String)]) -> Option<String> {
-    let inside: Vec<String> = p.fs.list_dir(dir).into_iter().filter(|e| e.is_dir).map(|e| e.name).collect();
-    others.iter().find(|(k, name)| inside.iter().any(|e| k.product_match(e) == NameMatch::Exact) && !lives_elsewhere(p, &norm(dir), k, name, other_dirs)).map(|(_, name)| name.clone())
+    let at = norm(dir);
+    p.fs.list_dir(dir).into_iter().filter(|e| e.is_dir).find_map(|e| {
+        let same: Vec<&(NameKeys, String)> = others.iter().filter(|(k, _)| k.product_match(&e.name) == NameMatch::Exact).collect();
+        let first = same.first()?;
+        // Con dos versiones instaladas, una puede estar fuera y la otra ser justo esta.
+        (homes_outside(p, &at, &same, other_dirs) < same.len()).then(|| first.1.clone())
+    })
 }
 
-/// ¿Se sabe que ese programa vive fuera de `dir`? Por lo que dice él, o porque hay otra carpeta con
-/// su nombre donde se instalan los programas.
-fn lives_elsewhere(p: &Platform, dir: &str, keys: &NameKeys, name: &str, other_dirs: &[(String, String)]) -> bool {
+/// En cuántos sitios distintos, fuera de `dir`, vive de verdad alguno de esos programas: una carpeta
+/// con su nombre y un ejecutable. La dice él, o está donde se instalan los programas (y entonces el
+/// ejecutable también se llama así: una carpeta vacía o la de su lanzador no es él).
+fn homes_outside(p: &Platform, dir: &str, same: &[&(NameKeys, String)], other_dirs: &[(String, String)]) -> usize {
     let outside = |at: &str| !winpath::within_norm(at, dir) && !NOT_A_HOME.iter().any(|x| format!(r"{at}\").contains(x));
-    if other_dirs.iter().any(|(at, who)| who == name && outside(at) && p.fs.exists(at)) {
-        return true;
-    }
+    let named = |s: &str| same.iter().any(|(k, _)| k.product_match(s) == NameMatch::Exact);
+    let exe = |at: &str, any: bool| {
+        let has = |d: &str| p.fs.list_dir(d).iter().any(|f| !f.is_dir && f.name.to_lowercase().strip_suffix(".exe").is_some_and(|stem| any || named(stem)));
+        has(at) || has(&winpath::join(at, "bin"))
+    };
+    let mut homes: Vec<String> =
+        other_dirs.iter().filter(|(at, who)| same.iter().any(|(_, n)| n == who) && outside(at) && at.split('\\').any(named) && exe(at, true)).map(|(at, _)| at.clone()).collect();
     let d = &p.dirs;
     let programs = if d.local_app_data.is_empty() { String::new() } else { winpath::join(&d.local_app_data, "Programs") };
-    let found = [&d.program_files, &d.program_files_x86, &programs].into_iter().filter(|r| !r.is_empty()).flat_map(|r| p.fs.list_dir(r));
-    found.into_iter().any(|e| e.is_dir && !e.is_link && outside(&norm(&e.path)) && keys.product_match(&e.name) == NameMatch::Exact)
+    let folders = |d: &str| p.fs.list_dir(d).into_iter().filter(|e| e.is_dir && !e.is_link).map(|e| e.path).collect::<Vec<_>>();
+    for home in [&d.program_files, &d.program_files_x86, &programs].into_iter().filter(|r| !r.is_empty()).flat_map(|r| folders(r)) {
+        if named(&winpath::file_name(&home)) {
+            // Suelto, o una carpeta por versión (`Python\Python312`).
+            let found = if exe(&home, false) { vec![home] } else { folders(&home).into_iter().filter(|v| exe(v, false)).collect() };
+            homes.extend(found.iter().map(|h| norm(h)).filter(|h| outside(h)));
+        }
+    }
+    // Una dentro de otra es la misma.
+    homes.sort_by_key(|h| h.len());
+    let mut out: Vec<String> = Vec::new();
+    for h in homes {
+        if !out.iter().any(|o| winpath::within_norm(&h, o)) {
+            out.push(h);
+        }
+    }
+    out.len()
 }
 
 #[cfg(test)]

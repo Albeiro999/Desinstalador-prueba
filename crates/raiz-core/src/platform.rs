@@ -214,6 +214,11 @@ pub trait FileSystem: Send + Sync {
     fn rename(&self, from: &str, to: &str) -> io::Result<()>;
     /// Al volver, la copia ya está en el disco: si se va la luz justo después, sigue ahí.
     fn copy_file(&self, from: &str, to: &str) -> io::Result<()>;
+    /// Le da al archivo un segundo nombre en otra carpeta de su unidad: no se copia ni ocupa más.
+    /// Borrar uno de los dos nombres no toca el otro.
+    fn link_file(&self, _from: &str, _to: &str) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
     fn remove_file(&self, path: &str) -> io::Result<()>;
     /// Borra una carpeta vacía.
     fn remove_dir(&self, path: &str) -> io::Result<()>;

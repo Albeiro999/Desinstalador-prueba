@@ -244,7 +244,8 @@ begin
   DeleteProfileData;
 
   Store := ExpandConstant('{commonappdata}\Raiz');
-  Keep := HasContent(Store + '\quarantine');
+  // En «red» hay algo si Raíz se cerró de golpe mientras quitaba un programa.
+  Keep := HasContent(Store + '\quarantine') or HasContent(Store + '\red');
   if Keep and not UninstallSilent then
     Keep := SuppressibleMsgBox(CustomMessage('KeptQuestion'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) <> IDYES;
   if not Keep then

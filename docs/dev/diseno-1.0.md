@@ -156,7 +156,7 @@ De quién es cada cosa (`names.rs`, `scan/ajeno_tests.rs`):
 - Si lo declarado es la carpeta del fabricante y el producto está dentro, vale la de dentro.
 - Una versión distinta, una beta, la primera palabra o una palabra corriente nunca bastan para marcar.
 - Muchos guardan lo suyo con otro nombre (`signs.rs`): el de su carpeta (`LGHUB`), el de su ejecutable (`Code`) o uno que hay que saberse, en la lista `KNOWN`. Ahí se apunta también lo que usan varios (`?`, no se marca solo) y lo que se llama igual y es de otro (`!`). `scan/populares_tests.rs` instala a la vez más de cien programas: cada uno encuentra todo lo suyo y ninguno enseña nada de otro.
-- Una carpeta que se llama como otro programa, dentro de la de este (la `PuTTY` de WinSCP), es una pieza suya si el otro vive en otro sitio (`safety::contains_other_program`).
+- Una carpeta que se llama como otro programa, dentro de la de este (la `PuTTY` de WinSCP), es una pieza suya solo si se ve al otro, con su ejecutable, en otro sitio; con dos versiones, a las dos (`safety::contains_other_program`).
 - Un tipo de archivo que abre otro programa pierde solo el verbo que se le añadió. Una clave que además nombra la carpeta de otro programa se queda.
 - Las carpetas comunes de complementos (VST, OBS…) no son de ninguno.
 
@@ -166,6 +166,7 @@ Lo del usuario (`personal.rs`) nunca se marca solo. Se reconoce por los nombres 
 - Ante la duda se dice que sí: el coste es una casilla sin marcar. Lo que tienen todos sin haber hecho nada (ajustes, una caché) no cuenta.
 - Las cachés de 10 MB o más que haya al lado, y los modelos de inteligencia artificial (`.gguf`), salen aparte y marcados (`Evidence::Cache`): lo del usuario se queda y los gigas se van.
 - Lo que se iría con el propio desinstalador se mira antes (`Anchors::yours`): los datos de una app de la Store, que borra Windows, o lo que haya en la carpeta del programa. Se avisa, la tanda no lo toca y la línea de comandos pregunta si nadie más lo va a hacer. Los juegos de Steam no: Steam solo quita lo que descargó.
+- **La red** (`rescue.rs`), para los desinstaladores en silencio, que no pueden preguntar: antes de abrirlo, cada archivo de una carpeta con cosas del usuario recibe un segundo nombre en `ProgramData\Raiz\red` (un enlace duro; en otra unidad se copia, hasta 2 GB) y se apuntan sus claves del registro. Al acabar, si falta algo suyo vuelve todo lo de esa carpeta, menos cachés y ejecutables; de la carpeta del programa, solo lo suyo. Sin red no se empieza (`rescue::Unsafe`). Si se corta a la mitad se recoge al abrir Raíz: `quarantine/faults.rs` lo prueba con un corte en cada operación. Con ventanas no se pone: pregunta el desinstalador y manda la respuesta.
 
 ### Deshacer (`quarantine.rs`)
 

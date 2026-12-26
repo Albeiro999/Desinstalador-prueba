@@ -171,11 +171,11 @@ const MAX_TASK_BYTES: usize = 4 << 20;
 
 /// Copia de una clave del registro con todo lo que cuelga de ella.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-struct RegTree {
+pub(crate) struct RegTree {
     #[serde(default)]
-    values: Vec<RegValue>,
+    pub(crate) values: Vec<RegValue>,
     #[serde(default)]
-    subkeys: Vec<(String, RegTree)>,
+    pub(crate) subkeys: Vec<(String, RegTree)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -354,7 +354,7 @@ fn stored_path(dir: &str, rel: &str) -> Result<String, String> {
 
 // ================================================================== Registro
 
-fn export_key(p: &Platform, hive: Hive, path: &str) -> Result<RegTree, String> {
+pub(crate) fn export_key(p: &Platform, hive: Hive, path: &str) -> Result<RegTree, String> {
     let mut count = 0usize;
     fn walk(p: &Platform, hive: Hive, path: &str, count: &mut usize, depth: usize) -> Result<RegTree, String> {
         *count += 1;
@@ -374,7 +374,7 @@ fn export_key(p: &Platform, hive: Hive, path: &str) -> Result<RegTree, String> {
 
 /// Vuelve a crear la clave. Los valores que ya existan (más nuevos) no se pisan. `true`: había
 /// alguno distinto, así que la copia todavía hace falta.
-fn import_key(p: &Platform, hive: Hive, path: &str, t: &RegTree) -> io::Result<bool> {
+pub(crate) fn import_key(p: &Platform, hive: Hive, path: &str, t: &RegTree) -> io::Result<bool> {
     p.reg.create_key(hive, path)?;
     let mut newer = false;
     for v in &t.values {
@@ -514,7 +514,7 @@ impl<'a> Remover<'a> {
 
 /// Copia a su sitio solo lo que falte: nunca pisa nada. `true`: algo de lo que ya había allí
 /// no es igual que lo guardado, así que la copia todavía hace falta.
-fn copy_missing(p: &Platform, from: &str, to: &str) -> io::Result<bool> {
+pub(crate) fn copy_missing(p: &Platform, from: &str, to: &str) -> io::Result<bool> {
     let st = p.fs.stat(from).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, GONE_COPY))?;
     if st.is_link {
         return Err(io::Error::new(io::ErrorKind::Unsupported, format!("contiene un enlace o un archivo en la nube: {from}")));

@@ -15,6 +15,7 @@ use raiz_core::engine::ExecuteOptions;
 use raiz_core::history::HistoryEvent;
 use raiz_core::model::*;
 use raiz_core::quarantine::{Record, RestoreReport};
+use raiz_core::rescue::Unsafe;
 use raiz_core::startup::StartupEntry;
 use raiz_core::update::Release;
 use raiz_core::usage::UsageIndex;
@@ -512,7 +513,7 @@ fn batch_one(engine: &Engine, prog: &Program, ctl: &BatchControl, permanent: boo
         return set(BatchStatus::Yours(kind));
     }
     match run_uninstaller(engine, prog, silent, false, &ctl.skip) {
-        Err(e) => return set(BatchStatus::Error(format!("{e:#}"))),
+        Err(e) => return set(e.downcast_ref::<Unsafe>().map_or_else(|| BatchStatus::Error(format!("{e:#}")), |u| BatchStatus::Yours(u.0))),
         Ok(UninstallOutcome::Cancelled) => return set(if ctl.stopping() { BatchStatus::Cancelled } else { BatchStatus::Skipped }),
         Ok(UninstallOutcome::NoUninstaller) => return set(BatchStatus::NoUninstaller),
         Ok(UninstallOutcome::NeedsAdmin { .. }) => return set(BatchStatus::NeedsAdmin),

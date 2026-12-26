@@ -311,6 +311,13 @@ pub(super) fn copy_file(from: &str, to: &str) -> io::Result<()> {
     if ok == 0 { Err(last_error()) } else { settle(&to) }
 }
 
+/// Un segundo nombre para el mismo archivo (un enlace duro). Falla si no es la misma unidad.
+pub(super) fn link_file(from: &str, to: &str) -> io::Result<()> {
+    let (_a, from) = pinned(from)?;
+    let (_b, to) = pinned(to)?;
+    std::fs::hard_link(from, to)
+}
+
 /// Espera a que un archivo recién copiado esté de verdad en el disco: Windows lo tiene unos
 /// segundos en la memoria, y después de copiar se borra el original.
 fn settle(path: &std::path::Path) -> io::Result<()> {

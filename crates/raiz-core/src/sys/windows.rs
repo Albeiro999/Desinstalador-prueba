@@ -340,6 +340,10 @@ impl FileSystem for WinFs {
         guard::copy_file(from, to)
     }
 
+    fn link_file(&self, from: &str, to: &str) -> io::Result<()> {
+        guard::link_file(from, to)
+    }
+
     fn remove_file(&self, path: &str) -> io::Result<()> {
         guard::remove_file(path)
     }

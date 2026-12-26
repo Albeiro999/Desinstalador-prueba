@@ -16,7 +16,7 @@ use crate::quarantine::{self, ItemStatus, Record, RecordItem, RestoreReport};
 use crate::startup::{self, StartupEntry};
 use crate::update::{self, Release};
 use crate::usage::{self, UsageIndex};
-use crate::{cmdline, inventory, orphans, scan, wait, winpath};
+use crate::{cmdline, inventory, orphans, rescue, scan, wait, winpath};
 
 /// Opciones al quitar los restos.
 #[derive(Clone, Debug, Default)]
@@ -79,6 +79,10 @@ pub struct Engine {
     exes_gate: Arc<Mutex<()>>,
     /// Por qué no habría punto de restauración, si es que Windows no los da.
     no_points: Arc<Mutex<Option<&'static str>>>,
+    /// Lo del usuario que borró el desinstalador de cada programa (por id) y Raíz devolvió.
+    put_back: Arc<Mutex<HashMap<String, Vec<Target>>>>,
+    /// Redes de desinstaladores a los que se dejó de esperar.
+    nets: Arc<Mutex<Vec<rescue::Net>>>,
 }
 
 /// ¿Es la propia Raíz, instalada con su instalador? No puede quitarse a sí misma: su programa está
@@ -102,7 +106,7 @@ fn only_setup(dirs: &[String]) -> bool {
 
 impl Engine {
     pub fn new(p: Platform) -> Self {
-        Self { p, cache: Arc::default(), exes_gate: Arc::default(), no_points: Arc::default() }
+        Self { p, cache: Arc::default(), exes_gate: Arc::default(), no_points: Arc::default(), put_back: Arc::default(), nets: Arc::default() }
     }
 
     /// Olvida lo calculado (después de desinstalar o restaurar).
@@ -172,6 +176,7 @@ impl Engine {
         // entra en ella con «Continuar».
         if e.p.sys.is_elevated() {
             let _ = quarantine::secure_store(&e.p);
+            rescue::recover(&e.p);
         }
         Ok(e)
     }
@@ -464,6 +469,8 @@ impl Engine {
         // Carpetas del programa (validadas: nunca las de otro programa, como la de Steam).
         let dirs = self.program_dirs(prog, &self.programs());
         let gone = || self.gone(prog, &dirs);
+        // Sin ventanas no puede preguntar si se lleva también lo del usuario: se pone una red debajo.
+        let net = if cmd.silent && cmd.url.is_none() { self.cast_net(prog, &dirs)? } else { None };
         let result = match &cmd.url {
             // Steam y compañía: se le pide al lanzador y se espera a que el juego desaparezca.
             Some(url) => self.p.sys.open_url(url).and_then(|()| wait::wait_for_launcher(cancel, &gone)).map(|_| None),
@@ -477,12 +484,33 @@ impl Engine {
             }
         };
         self.invalidate();
+        let waiting = !matches!(&result, Err(e) if e.kind() == std::io::ErrorKind::Interrupted);
+        let back = match net {
+            Some(net) if waiting => net.pull(&self.p),
+            // Ya no se le espera, pero puede seguir borrando: la red se queda hasta que se abra Raíz otra vez.
+            Some(net) => {
+                self.nets.lock().unwrap_or_else(|e| e.into_inner()).push(net);
+                Vec::new()
+            }
+            None => Vec::new(),
+        };
+        self.put_back.lock().unwrap_or_else(|e| e.into_inner()).insert(prog.id.clone(), back);
         match result {
             Ok(code) => Ok(UninstallOutcome::Finished { exit_code: code }),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Ok(UninstallOutcome::Cancelled),
             Err(e) if wait::needs_admin(&e) => Ok(UninstallOutcome::NeedsAdmin { exe: cmd.exe }),
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// Pone a salvo lo del usuario mientras trabaja un desinstalador en silencio.
+    fn cast_net(&self, prog: &Program, dirs: &[String]) -> Result<Option<rescue::Net>> {
+        let others: Vec<Program> = self.programs().into_iter().filter(|o| o.id != prog.id).collect();
+        let items = scan::yours(&self.p, prog, &others);
+        rescue::cast(&self.p, &items, dirs, wait::is_game(prog)).map_err(|e| match items.iter().filter_map(|i| i.personal).max() {
+            Some(kind) => rescue::Unsafe(kind).into(),
+            None => e.into(),
+        })
     }
 
     /// Si el programa se desinstala desde un lanzador (Steam...), su nombre: el usuario tendrá
@@ -503,7 +531,14 @@ impl Engine {
     /// Busca los restos. `progress` recibe cada fase y cada hallazgo.
     pub fn scan(&self, prog: &Program, anchors: &Anchors, mode: ScanMode, progress: &dyn Fn(ScanEvent)) -> ScanReport {
         let others: Vec<Program> = self.programs().into_iter().filter(|o| o.id != prog.id).collect();
-        scan::scan(&self.p, prog, anchors, &others, mode, progress)
+        let mut report = scan::scan(&self.p, prog, anchors, &others, mode, progress);
+        let put_back = self.put_back.lock().unwrap_or_else(|e| e.into_inner());
+        for t in put_back.get(&prog.id).into_iter().flatten() {
+            for it in report.items.iter_mut().filter(|i| i.personal.is_some() && (i.target == *t || scan::covers(&i.target, t) || scan::covers(t, &i.target))) {
+                it.evidence.insert(0, Evidence::PutBack);
+            }
+        }
+        report
     }
 
     /// Quita los restos marcados (a la cuarentena, salvo `permanent`) y lo apunta en el
@@ -534,6 +569,14 @@ impl Engine {
         if !selected.is_empty() {
             self.p.sys.notify_changes();
         }
+        // Lo del usuario que se quita a propósito no puede volver de una red que se quedó puesta.
+        self.nets.lock().unwrap_or_else(|e| e.into_inner()).retain(|n| {
+            let kept = !selected.iter().any(|i| i.personal.is_some() && n.holds(&i.target));
+            if !kept {
+                n.remove(&self.p);
+            }
+            kept
+        });
         // El historial es informativo: si no se puede escribir, lo demás ya está hecho.
         let _ = history::add(&self.p, HistoryEvent {
             id: if record.id.is_empty() { record.created.format("%Y%m%d-%H%M%S-%3f").to_string() } else { record.id.clone() },

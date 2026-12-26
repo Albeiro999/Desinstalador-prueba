@@ -107,9 +107,9 @@ Su desinstalador se lo lleva todo. Si aún hay algo guardado por si acaso, te pr
 
 No quita por su cuenta controladores ni componentes de Windows, no «limpia el registro» en general y no promete acelerar el equipo. Esas cosas rompen más de lo que arreglan. Si un controlador trae su propio desinstalador, como los de NVIDIA, sale en la lista y lo decides tú.
 
-Tampoco manda en lo que hace el desinstalador de cada programa. Algunos, como el de Notepad++, borran también los ajustes si se les pide que no pregunten, y eso no pasa por Raíz: no se puede devolver. Si quieres conservarlos, no marques «Sin preguntas» y contesta tú.
+Tampoco manda en lo que hace el desinstalador de cada programa. Algunos, como el de Notepad++, borran también los ajustes y tus notas si se les pide que no pregunten. Contra eso Raíz pone una red: antes de abrirlo en silencio guarda lo tuyo, sin copiarlo ni ocupar más sitio, y si el desinstalador lo borra lo devuelve a donde estaba. Si no lo puede guardar, no lo abre. Con sus ventanas es distinto: ahí te pregunta él, y vale lo que le contestes.
 
-Lo que sí hace es avisar. Si en la carpeta del programa hay partidas, notas o documentos tuyos, o los guarda una app de la Store (Windows borra sus datos al quitarla), te lo dice antes y te abre la carpeta para que los copies. Cuando quitas varios a la vez, ese lo deja para que lo hagas aparte.
+Y avisa. Si en la carpeta del programa hay partidas, notas o documentos tuyos, o los guarda una app de la Store (Windows borra sus datos al quitarla), te lo dice antes y te abre la carpeta para que los copies. Cuando quitas varios a la vez, ese lo deja para que lo hagas aparte.
 
 ## Cómo se prueba
 

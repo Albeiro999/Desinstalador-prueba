@@ -109,9 +109,9 @@ Its uninstaller takes it all away. If something is still kept just in case, it a
 
 On its own it doesn't remove drivers or Windows components, it doesn't “clean the registry” in general, and it doesn't promise to speed up your PC. Those things break more than they fix. If a driver comes with its own uninstaller, like NVIDIA's, it is in the list and it's up to you.
 
-It also has no say in what each program's own uninstaller does. Some, like Notepad++'s, delete the settings too when told not to ask, and that doesn't go through Raíz: it can't be put back. If you want to keep them, leave “No questions” unticked and answer yourself.
+It also has no say in what each program's own uninstaller does. Some, like Notepad++'s, delete the settings and your notes too when told not to ask. Raíz puts a net under that: before opening it silently it saves what is yours, without copying it or taking up more space, and if the uninstaller deletes it, Raíz puts it back where it was. If it can't save it, it doesn't open it. With its own windows it is different: there it asks you, and your answer is what counts.
 
-What it does do is warn you. If the program's folder has saved games, notes or documents of yours, or a Store app keeps them (Windows deletes its data along with it), Raíz tells you first and opens the folder so you can copy them. When you remove several at once, it leaves that one for you to do separately.
+And it warns you. If the program's folder has saved games, notes or documents of yours, or a Store app keeps them (Windows deletes its data along with it), Raíz tells you first and opens the folder so you can copy them. When you remove several at once, it leaves that one for you to do separately.
 
 ## How it is tested
 

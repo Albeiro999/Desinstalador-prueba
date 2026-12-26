@@ -170,6 +170,10 @@ impl FileSystem for Fs {
             Hit::Dead => Err(boom()),
         }
     }
+    fn link_file(&self, a: &str, b: &str) -> io::Result<()> {
+        self.f.op()?;
+        self.fs.link_file(a, b)
+    }
     fn remove_file(&self, p: &str) -> io::Result<()> {
         self.f.op()?;
         self.fs.remove_file(p)
@@ -577,4 +581,39 @@ fn devolver_con_el_disco_lleno_no_deja_un_fallo_para_siempre() {
     w.f.full.store(false, Ordering::SeqCst);
     let report = restore(&w.p, &id).unwrap();
     assert!(report.failed.is_empty(), "{report:?}");
+}
+
+/// La red de `rescue`: falle lo que falle y se vaya la luz cuando se vaya, lo del usuario acaba en su sitio.
+#[test]
+fn la_red_aguanta_cualquier_corte() {
+    let mut tried = 0;
+    for (no_rename, cut) in [(false, false), (false, true), (true, false), (true, true)] {
+        for n in 1.. {
+            let w = world(no_rename);
+            let foo = winpath::join(&w.p.dirs.app_data, "Foo");
+            w.fs.add_file_bytes(&format!(r"{foo}\saves\uno.sav"), b"doscientas horas".to_vec(), SystemTime::UNIX_EPOCH);
+            w.reg.put(Hive::CurrentUser, r"Software\Foo\Juego", RegValue::sz("SaveGame0_h1867918426", "nivel 12"));
+            let mut items: Vec<Leftover> = w.items.iter().filter(|i| i.location() == foo || i.location() == r"HKCU\Software\Foo").cloned().collect();
+            items.iter_mut().for_each(|i| i.personal = Some(Personal::SavedGames));
+            assert_eq!(items.len(), 2);
+            let before = snapshot(&w);
+            arm(&w, n, cut);
+            // Sin red no se abre el desinstalador. Con ella, se lo lleva todo.
+            if let Ok(net) = crate::rescue::cast(&w.p, &items, &[], false) {
+                w.fs.remove_dir_all(&foo).unwrap();
+                w.reg.delete_key_tree(Hive::CurrentUser, r"Software\Foo").unwrap();
+                net.expect("hay partidas").pull(&w.p);
+            }
+            let hit = w.f.count.load(Ordering::SeqCst) >= n;
+            reboot(&w);
+            crate::rescue::recover(&w.p);
+            assert_eq!(diff(&before, &snapshot(&w)), Vec::<String>::new(), "operación {n}, sin mover: {no_rename}, corte: {cut}");
+            assert!(w.fs.list_dir(r"C:\ProgramData\Raiz\red").is_empty(), "queda una red: operación {n}, corte: {cut}");
+            if !hit {
+                break;
+            }
+            tried += 1;
+        }
+    }
+    assert!(tried > 60, "{tried}");
 }

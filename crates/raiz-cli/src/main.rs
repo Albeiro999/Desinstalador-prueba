@@ -683,9 +683,10 @@ fn cmd_uninstall(cx: &Ctx, a: &UninstallArgs) -> Result<()> {
     };
     if a.json {
         let left: Vec<String> = report.items.iter().filter(|i| i.personal.is_some()).map(|i| i.location()).collect();
+        let back: Vec<String> = report.put_back().map(|i| i.location()).collect();
         let freed = report.uninstaller_bytes.saturating_add(record.as_ref().filter(|r| r.permanent).map_or(0, |r| r.bytes));
         let kept = record.as_ref().filter(|r| !r.permanent && !r.id.is_empty()).map_or(0, |r| r.bytes);
-        cx.json(&json!({ "program": prog.name, "uninstaller_bytes": report.uninstaller_bytes, "freed_bytes": freed, "kept_bytes": kept, "left_bytes": report.left_bytes, "other_account": report.shared, "record": record, "left_untouched": left }))?;
+        cx.json(&json!({ "program": prog.name, "uninstaller_bytes": report.uninstaller_bytes, "freed_bytes": freed, "kept_bytes": kept, "left_bytes": report.left_bytes, "other_account": report.shared, "record": record, "left_untouched": left, "put_back": back }))?;
     }
     Ok(())
 }
@@ -732,6 +733,13 @@ fn print_outcome(cx: &Ctx, report: &ScanReport, record: Option<&Record>) {
                 format!("To put it back: raiz-cli quarantine restore {}  (the program itself doesn't come back: you would have to install it again).", r.id),
             ));
         }
+    }
+    if let Some(kind) = report.put_back().filter_map(|i| i.personal).max() {
+        let what = text::personal_things(cx.lang, kind);
+        say!(cx, "{}", cx.t(
+            format!("Su desinstalador borró sin preguntar cosas tuyas ({what}). Raíz las había guardado antes y las ha devuelto a su sitio."),
+            format!("Its uninstaller deleted things of yours without asking ({what}). Raíz had saved them first and put them back."),
+        ));
     }
     let mut mine: Vec<&str> = report.items.iter().filter_map(|i| i.personal).map(|p| text::personal_label(cx.lang, p)).collect();
     mine.sort_unstable();

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use egui::epaint::Mesh;
 use egui::{Align, Align2, CentralPanel, Color32, Context, Frame, Id, Key, Layout, Margin, Panel, Rect, RichText, Role, ScrollArea, Sense, Shape, Stroke, TextureHandle, Ui, Vec2, WidgetInfo, pos2, vec2};
-use raiz_core::model::{Confidence, Leftover, Program, ScanReport, Stays};
+use raiz_core::model::{Confidence, Evidence, Leftover, Program, ScanReport, Stays};
 use raiz_core::quarantine::Record;
 
 use super::cleanup;
@@ -577,7 +577,7 @@ fn status_text(lang: Lang, s: &BatchStatus, left: usize) -> String {
         BatchStatus::Launcher(who) => lang.fill("Confirma en la ventana de {}", "Confirm in the {} window", &[who]),
         BatchStatus::Scanning => lang.pick("Buscando lo que ha dejado…", "Looking for what it left…").into(),
         BatchStatus::Removing => lang.pick("Quitando sus restos…", "Removing its leftovers…").into(),
-        BatchStatus::Done { count, failed, stays, .. } => {
+        BatchStatus::Done { count, failed, stays, rest, .. } => {
             let mut t = match stays {
                 Stays::OtherAccount => lang.pick("Ya no está en tu cuenta. Otra la usa: sus archivos siguen en el disco.", "Gone from your account. Another one uses it: its files stay on the disk."),
                 Stays::Files => lang.pick("Ya no está, pero Windows todavía guarda sus archivos.", "Gone, but Windows still keeps its files."),
@@ -597,12 +597,15 @@ fn status_text(lang: Lang, s: &BatchStatus, left: usize) -> String {
                 1 => t += lang.pick(" Se ha quedado 1 cosa.", " 1 thing stayed."),
                 n => t += &lang.fill(" Se han quedado {} cosas.", " {} things stayed.", &[&lang.number(n as u64)]),
             }
+            if rest.iter().any(|i| i.evidence.contains(&Evidence::PutBack)) {
+                t += lang.pick(" Su desinstalador borró cosas tuyas y Raíz las ha devuelto.", " Its uninstaller deleted things of yours and Raíz put them back.");
+            }
             t
         }
         BatchStatus::StillInstalled => lang.pick("Sigue instalado: su desinstalador no llegó al final.", "Still installed: its uninstaller did not finish.").into(),
         BatchStatus::NoUninstaller => lang.pick("No tiene desinstalador. Raíz puede quitarlo sin él.", "It has no uninstaller. Raíz can remove it without one.").into(),
         BatchStatus::NeedsAdmin => lang.pick("Su desinstalador pide permisos de administrador: hazlo aparte.", "Its uninstaller asks for administrator permissions: do it separately.").into(),
-        BatchStatus::Yours(k) => lang.fill("Dentro hay cosas tuyas que se perderían: {}. Hazlo aparte.", "It has things of yours inside that would be lost: {}. Do it separately.", &[&i18n::personal_things(lang, *k)]),
+        BatchStatus::Yours(k) => lang.fill("Se llevaría cosas tuyas: {}. Hazlo aparte.", "It would take things of yours: {}. Do it separately.", &[&i18n::personal_things(lang, *k)]),
         BatchStatus::Error(e) => i18n::fail(lang, e),
         BatchStatus::Skipped => lang.pick("Saltado", "Skipped").into(),
         BatchStatus::Cancelled => lang.pick("No se ha tocado", "Not touched").into(),

@@ -414,6 +414,14 @@ impl FileSystem for MemFs {
         Ok(())
     }
 
+    fn link_file(&self, from: &str, to: &str) -> io::Result<()> {
+        let drive = |p: &str| winpath::norm(p).split('\\').next().map(str::to_string);
+        if drive(from) != drive(to) {
+            return Err(io::Error::new(io::ErrorKind::CrossesDevices, "es otra unidad"));
+        }
+        self.copy_file(from, to)
+    }
+
     fn remove_file(&self, path: &str) -> io::Result<()> {
         if self.is_locked(path) || self.is_loaded(path, false) {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "archivo en uso"));
@@ -497,6 +505,18 @@ pub struct NullSystem {
     pub store_users: Option<Vec<String>>,
     /// Sitio en el disco.
     pub disk: Mutex<Option<DiskSpace>>,
+    /// Lo que hacen los desinstaladores.
+    pub job: Job,
+}
+
+/// Lo que hace un desinstalador de prueba.
+#[derive(Default)]
+pub struct Job(pub Option<Box<dyn Fn() + Send + Sync>>);
+
+impl std::fmt::Debug for Job {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(if self.0.is_some() { "Job" } else { "-" })
+    }
 }
 
 impl NullSystem {
@@ -533,7 +553,13 @@ impl System for NullSystem {
         if ctx.as_user && self.asks_admin.load(Ordering::Relaxed) {
             return Err(io::Error::from_raw_os_error(crate::wait::ELEVATION_REQUIRED));
         }
-        if self.broken { Err(io::ErrorKind::InvalidData.into()) } else { Ok(Some(0)) }
+        if self.broken {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        if let Some(work) = &self.job.0 {
+            work();
+        }
+        if ctx.cancel.load(Ordering::Relaxed) { Err(io::ErrorKind::Interrupted.into()) } else { Ok(Some(0)) }
     }
     fn open_url(&self, url: &str) -> io::Result<()> {
         self.log(format!("open {url}"));

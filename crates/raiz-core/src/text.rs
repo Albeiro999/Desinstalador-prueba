@@ -296,6 +296,7 @@ pub fn evidence_text(lang: Lang, e: &Evidence) -> String {
         SameAsFolder { dir } => lang.fill("Se llama como su carpeta: {}", "It has the same name as its folder: {}", &[dir]),
         KnownPlace { shared: false } => lang.pick("Es donde este programa guarda lo suyo.", "It is where this program keeps its things.").into(),
         KnownPlace { shared: true } => lang.pick("Este programa guarda cosas ahí, pero puede que otros también.", "This program keeps things there, but others may too.").into(),
+        PutBack => lang.pick("Su desinstalador lo borró sin preguntar. Raíz lo había guardado y lo ha devuelto a su sitio.", "Its uninstaller deleted it without asking. Raíz had saved it and put it back.").into(),
         Cache => lang.pick("Se vuelve a hacer o a descargar solo. Lo tuyo, que está al lado, se queda.", "It gets made or downloaded again by itself. What is yours, next to it, stays.").into(),
     }
 }
@@ -303,6 +304,7 @@ pub fn evidence_text(lang: Lang, e: &Evidence) -> String {
 /// Fallos de fuera de la cuarentena que puede ver el usuario. Los que acaban en espacio llevan detrás el detalle.
 const REASONS: &[(&str, &str)] = &[
     ("Raíz ya está trabajando en otra ventana. Espera a que termine.", "Raíz is already working in another window. Wait for it to finish."),
+    ("podría llevarse cosas tuyas y no se han podido poner a salvo. Quítalo con sus ventanas", "it could take things of yours and they could not be saved. Remove it with its own windows"),
     ("Windows no contestó a tiempo", "Windows did not answer in time"),
     ("Windows no ha guardado el cambio", "Windows did not save the change"),
     ("Windows no devolvió el proceso", "Windows did not return the process"),

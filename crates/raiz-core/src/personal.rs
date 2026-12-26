@@ -8,12 +8,14 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::LazyLock;
 
 use crate::model::{Hive, Personal};
-use crate::platform::{FsEntry, Platform};
+use crate::platform::{FsEntry, Platform, RegValue};
 use crate::winpath;
 
 /// Hasta dónde se mira dentro de una carpeta.
 const MAX_DEPTH: usize = 6;
 const MAX_ENTRIES: usize = 6_000;
+/// Archivos de una carpeta que se llegan a apuntar.
+const MAX_FILES: usize = 100_000;
 
 /// Dónde guarda cada programa lo que no se recupera, en minúsculas:
 ///
@@ -166,7 +168,8 @@ const YOURS: &[(Personal, &str)] = &[
         com.tinyapp.tableplus\data\connections.plist
         .minecraft\servers.dat
     "),
-    // Escenas, perfiles, listas, pinceles, plantillas, planos: horas de trabajo que nadie repite.
+    // Escenas, perfiles, listas, pinceles, plantillas, planos: horas de trabajo que nadie repite. Las
+    // de `roaming\` también vienen de fábrica en la carpeta del programa, y esas no son de nadie.
     (Personal::Creations, r"
         obs-studio\basic\scenes\*.json
         slobs-client\scenecollections\*.json
@@ -179,16 +182,16 @@ const YOURS: &[(Personal, &str)] = &[
         .node-red\flows*.json
         comfyui\user\...\workflows\...\*.json
         actions palette.psp
-        cameraraw\settings\...\*.xmp
+        roaming\adobe\cameraraw\settings\...\*.xmp
         captureone\...\*.costyle
         darktable\library.db
-        gimp\...\brushes\*
-        paintoppresets\*.kpp
+        roaming\gimp\...\brushes\*
+        roaming\krita\paintoppresets\*.kpp
         celsysuserdata\...\*.todb
         .affinity\...\*.propcol
-        sketchup\...\*.skp
-        blender\...\startup.blend
-        quality_changes\*.inst.cfg
+        roaming\sketchup\...\*.skp
+        roaming\blender foundation\...\startup.blend
+        roaming\cura\...\quality_changes\*.inst.cfg
         bambustudio\user\...\*.json
         orcaslicer\user\...\*.json
         prusaslicer\filament\*.ini
@@ -196,10 +199,10 @@ const YOURS: &[(Personal, &str)] = &[
         prusaslicer\printer\*.ini
         rekordbox\master.db
         virtualdj\database.xml
-        reaper\reaper-kb.ini
-        reaper\projecttemplates\
-        reaper\tracktemplates\
-        steinberg\...\*.cpr
+        roaming\reaper\reaper-kb.ini
+        roaming\reaper\projecttemplates\
+        roaming\reaper\tracktemplates\
+        roaming\steinberg\...\*.cpr
         winamp\...\playlists.xml
         *.fpl
         *.fplite
@@ -286,6 +289,8 @@ const YOUR_KEYS: &[(&str, Personal)] = &[
     (r"\premiumsoft\navicatpg\servers\", Personal::Servers),
     (r"\premiumsoft\navicatmssql\servers\", Personal::Servers),
     (r"\premiumsoft\navicatora\servers\", Personal::Servers),
+    (r"\premiumsoft\navicatmariadb\servers\", Personal::Servers),
+    (r"\premiumsoft\navicatsqlite\servers\", Personal::Servers),
     (r"\premiumsoft\navicatmongodb\servers\", Personal::Servers),
     (r"\ftpware\coreftp\sites\", Personal::Servers),
     (r"\mobatek\mobaxterm\p\", Personal::Passwords),
@@ -375,16 +380,20 @@ pub fn inspect_key(p: &Platform, hive: Hive, path: &str) -> Option<Personal> {
         if seen > MAX_KEYS {
             break;
         }
-        let values = p.reg.values(hive, &key);
-        let place = format!(r"\{}\", key.to_lowercase());
-        // La de serie no la ha apuntado nadie.
-        let named = !place.ends_with(r"\default%20settings\");
-        let listed = YOUR_KEYS.iter().filter(|(at, _)| named && place.contains(at) && (!values.is_empty() || !place.ends_with(at))).map(|(_, kind)| *kind).max();
-        let played = values.iter().any(|v| is_progress(&v.name)).then_some(Personal::SavedGames);
-        best = best.max(listed).max(played);
+        best = best.max(of_key(&key, &p.reg.values(hive, &key)));
         stack.extend(p.reg.subkeys(hive, &key).into_iter().map(|k| format!(r"{key}\{k}")));
     }
     best
+}
+
+/// Lo que hay del usuario en los valores de una sola clave.
+pub(crate) fn of_key(path: &str, values: &[RegValue]) -> Option<Personal> {
+    let place = format!(r"\{}\", path.to_lowercase());
+    // La de serie no la ha apuntado nadie.
+    let named = !place.ends_with(r"\default%20settings\");
+    let listed = YOUR_KEYS.iter().filter(|(at, _)| named && place.contains(at) && (!values.is_empty() || !place.ends_with(at))).map(|(_, kind)| *kind).max();
+    let played = values.iter().any(|v| is_progress(&v.name)).then_some(Personal::SavedGames);
+    listed.max(played)
 }
 
 /// `SaveGame0_h1867918426`: Unity añade a cada nombre un número suyo.
@@ -396,20 +405,54 @@ fn is_progress(value: &str) -> bool {
 }
 
 fn look(p: &Platform, path: &str, game: bool) -> Option<Personal> {
+    match placed(p, path) {
+        Some(Personal::SavedGames) => Some(Personal::SavedGames),
+        place => scan(p, path, game).or(place),
+    }
+}
+
+/// Lo que dice el sitio: lo que hay en las carpetas del usuario es suyo, sea lo que sea.
+fn placed(p: &Platform, path: &str) -> Option<Personal> {
     let n = winpath::norm(path);
     let d = &p.dirs;
-    let saved_games = if d.user_profile.is_empty() { String::new() } else { winpath::join(&d.user_profile, "Saved Games") };
-    if !saved_games.is_empty() && winpath::is_within(path, &saved_games) {
+    if !d.user_profile.is_empty() && winpath::is_within(path, &winpath::join(&d.user_profile, "Saved Games")) {
         return Some(Personal::SavedGames);
     }
-    let mut found = scan(p, path, game);
     let folders = [&d.documents, &d.pictures, &d.music, &d.videos, &d.desktop, &d.downloads];
     // Un acceso directo del escritorio es del programa, no un documento.
     let shortcut = matches!(winpath::extension(&n).as_deref(), Some("lnk" | "url"));
-    if found.is_none() && !shortcut && folders.iter().any(|r| !r.is_empty() && winpath::within_norm(&n, &winpath::norm(r))) {
-        found = Some(Personal::Documents);
+    (!shortcut && folders.iter().any(|r| !r.is_empty() && winpath::within_norm(&n, &winpath::norm(r)))).then_some(Personal::Documents)
+}
+
+/// Los archivos de una carpeta (o uno suelto) y si cada uno es de lo del usuario. Sin las cachés ni
+/// los programas que haya dentro: eso se vuelve a hacer o a instalar.
+pub(crate) fn files(p: &Platform, root: &str, game: bool) -> Vec<(FsEntry, bool)> {
+    let Some(e) = p.fs.stat(root).filter(|e| !e.is_link) else { return Vec::new() };
+    if !e.is_dir {
+        return vec![(e, true)];
     }
-    found
+    let all = placed(p, root).is_some();
+    let skip: HashSet<String> = caches(p, root).iter().map(|c| winpath::norm(c)).collect();
+    let mut out = Vec::new();
+    let mut stack = vec![(e.path, game)];
+    while let Some((dir, game)) = stack.pop() {
+        let list = p.fs.list_dir(&dir);
+        let spot = Spot::new(p, &dir, &list, game);
+        for e in list.into_iter().filter(|e| !e.is_link && !skip.contains(&winpath::norm(&e.path))) {
+            if e.is_dir {
+                stack.push((e.path, spot.game));
+                continue;
+            }
+            let yours = all || spot.file(&e).is_some();
+            if yours || !matches!(winpath::extension(&e.name).as_deref(), Some("exe" | "dll" | "sys" | "msi")) {
+                out.push((e, yours));
+            }
+            if out.len() >= MAX_FILES {
+                return out;
+            }
+        }
+    }
+    out
 }
 
 /// Mira los nombres de dentro. Gana lo más difícil de recuperar (el orden de [`Personal`]).
@@ -465,7 +508,9 @@ pub(crate) fn caches(p: &Platform, root: &str) -> Vec<String> {
         }
         let spot = Spot::new(p, &dir, &list, false);
         // Los modelos de inteligencia artificial se descargan otra vez, y son lo que de verdad ocupa.
-        out.extend(list.iter().filter(|e| !e.is_dir && !e.is_link && winpath::extension(&e.name).as_deref() == Some("gguf")).map(|e| e.path.clone()));
+        // Los que trajo el usuario puede que no: LM Studio los pone aparte.
+        let brought = spot.place.contains(r"\imported-models\");
+        out.extend(list.iter().filter(|e| !brought && !e.is_dir && !e.is_link && winpath::extension(&e.name).as_deref() == Some("gguf")).map(|e| e.path.clone()));
         // Junto a lo suyo no se toca nada: puede ser parte de ello. Menos en un navegador, que lo guarda todo junto.
         if list.iter().any(|e| !e.is_dir && !e.is_link && spot.file(e).is_some_and(|k| k != Personal::BrowserProfile)) {
             continue;
@@ -708,7 +753,15 @@ mod tests {
             (&format!(r"{ROAMING}\Dolphin Emulator\GC\SRAM.raw"), 900),
             (&format!(r"{ROAMING}\Dolphin Emulator\Wii\title\00000001\00000002\data\setting.txt"), 900),
             (&format!(r"{ROAMING}\OpenVPN\sample-config\client.ovpn"), 900),
+            // De fábrica, en la carpeta del programa.
+            (r"C:\Program Files\SketchUp\SketchUp 2025\SketchUp\resources\es\Templates\Interior.skp", 900),
+            (r"C:\Program Files\GIMP 3\share\gimp\3.0\brushes\Pimiento.gpb", 900),
+            (r"C:\Program Files\Krita (x64)\share\krita\paintoppresets\tinta.kpp", 900),
+            (r"C:\Program Files\Blender Foundation\Blender 4.2\4.2\scripts\startup\bl_app_templates_system\Sculpting\startup.blend", 900),
         ]);
+        for d in ["SketchUp", "GIMP 3", "Krita (x64)", "Blender Foundation"] {
+            assert_eq!(inspect(&p, &format!(r"C:\Program Files\{d}")), None, "{d}");
+        }
         for d in ["App", "Juego", "Vacio", "Musica", "Chat", "Editor", "Dibujo", "Base", "CapCut", "Slack", "discord", "Code", "obs-studio", "Dolphin Emulator", "OpenVPN"] {
             assert_eq!(inspect(&p, &format!(r"{ROAMING}\{d}")), None, "{d}");
         }

@@ -1649,6 +1649,18 @@ fn set_apart(p: &Platform, it: &mut Leftover) -> Vec<Leftover> {
     out
 }
 
+/// Lo del usuario que el programa tiene ahora en sus carpetas y en el registro, antes de quitarlo.
+pub(crate) fn yours(p: &Platform, prog: &Program, others: &[Program]) -> Vec<Leftover> {
+    let (anchors, quiet) = (prepare(p, prog), |_: ScanEvent| {});
+    let mut ctx = Ctx::new(p, prog, &anchors, others, &quiet);
+    ctx.scan_files();
+    ctx.scan_registry_names();
+    ctx.scan_known();
+    let mut items = ctx.finish(ScanMode::Forced, Instant::now()).items;
+    items.retain(|i| i.personal.is_some() && i.confidence >= Confidence::Medium);
+    items
+}
+
 /// Busca los restos de `prog`. `others` son los demás programas instalados (después de
 /// desinstalar), para no tocar nada que sea suyo. `progress` recibe cada fase y cada hallazgo.
 pub fn scan(

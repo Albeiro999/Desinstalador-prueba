@@ -5,7 +5,8 @@
 //! 1. [`inventory`] lee los programas instalados (registro + Microsoft Store).
 //! 2. [`engine::Engine::prepare`] recuerda dónde vivía el programa antes de desinstalarlo.
 //! 3. Se ejecuta el desinstalador oficial (o se le pide a su lanzador, como Steam) y se
-//!    espera a que termine de verdad ([`wait`]).
+//!    espera a que termine de verdad ([`wait`]). Si no puede preguntar, lo del usuario queda antes
+//!    a salvo ([`rescue`]).
 //! 4. [`scan`] busca los restos con pruebas y un nivel de confianza para cada uno.
 //! 5. [`quarantine`] los mueve a una cuarentena recuperable en vez de borrarlos.
 //!
@@ -32,6 +33,7 @@ pub mod orphans;
 pub mod personal;
 pub mod platform;
 pub mod quarantine;
+pub mod rescue;
 pub mod safety;
 pub mod scan;
 mod signs;

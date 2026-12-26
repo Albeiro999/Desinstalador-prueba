@@ -5,7 +5,7 @@ function Entrada($patron) {
 }
 
 $reales = @(
-  @{ n = "Notepad++"; pkg = "notepadplusplus.install"; ver = "8.7.1"; nombre = "^Notepad\+\+"; dir = "$env:ProgramFiles\Notepad++"; exe = "notepad++.exe"; datos = { Archivos "$env:APPDATA\Notepad++" }; recorta = $true; suyo = 'notepad\+\+|NotepadPlusPlus' },
+  @{ n = "Notepad++"; pkg = "notepadplusplus.install"; ver = "8.7.1"; nombre = "^Notepad\+\+"; dir = "$env:ProgramFiles\Notepad++"; exe = "notepad++.exe"; datos = { Archivos "$env:APPDATA\Notepad++" }; suyo = 'notepad\+\+|NotepadPlusPlus' },
   @{ n = "WinSCP"; pkg = "winscp.install"; ver = "6.3.5"; nombre = "^WinSCP"; dir = "${env:ProgramFiles(x86)}\WinSCP"; exe = "WinSCP.exe"; datos = { (HuellaClave CurrentUser "Software\Martin Prikryl") -replace 'DDExtEnabled/DWord=\d+;?' }; suyo = 'winscp|Martin Prikryl' },
   @{ n = "PuTTY"; pkg = "putty.install"; ver = "0.81.0"; nombre = "^PuTTY"; dir = "$env:ProgramFiles\PuTTY"; exe = "putty.exe"; datos = { HuellaClave CurrentUser "Software\SimonTatham" }; suyo = 'putty|SimonTatham' },
   @{ n = "7-Zip"; pkg = "7zip.install"; ver = "24.8.0"; nombre = "^7-Zip"; dir = "$env:ProgramFiles\7-Zip"; exe = "7zFM.exe"; datos = { HuellaClave CurrentUser "Software\7-Zip" }; suyo = '7-?zip|7zFM' }
@@ -54,6 +54,9 @@ foreach ($r in $puestos) {
   if ($n -eq "WinSCP" -and -not (Test-Path "HKCU:\Software\Martin Prikryl\WinSCP 2")) {
     New-Item -Force -Path "HKCU:\Software\Martin Prikryl\WinSCP 2\Configuration" | Out-Null
   }
+  # Una nota sin guardar. Sin preguntas, su desinstalador la borra, con todos los ajustes.
+  $nota = "$env:APPDATA\Notepad++\backup\nueva 1@2026-12-26_101010"
+  if ($n -eq "Notepad++") { Archivo $nota "la lista de la compra" }
   # PuTTY solo apunta algo al guardar una sesión.
   if ($n -eq "PuTTY") {
     New-Item -Force "HKCU:\Software\SimonTatham\PuTTY\Sessions\raiz" | Out-Null
@@ -110,6 +113,11 @@ foreach ($r in $puestos) {
   Comprueba (-not (Test-Path -LiteralPath $local)) "$n sin LOCALAPPDATA\$n"
   foreach ($l in $u.left_untouched) { Comprueba (Existe $l) "$n deja lo tuyo en su sitio: $l" }
   if ($n -eq "PuTTY") { Comprueba (Test-Path "HKCU:\Software\SimonTatham\PuTTY\Sessions\raiz") "PuTTY deja las sesiones guardadas" }
+  if ($n -eq "Notepad++") {
+    Comprueba ((Test-Path -LiteralPath $nota) -and (Get-Content -Raw -LiteralPath $nota) -eq "la lista de la compra") "Notepad++ deja la nota sin guardar"
+    Comprueba (@($u.put_back) -contains "$env:APPDATA\Notepad++") "Raíz dice que su desinstalador la borró y que la ha devuelto: $($u.put_back -join ', ')"
+  }
+  Comprueba (-not (Get-ChildItem -LiteralPath "$env:ProgramData\Raiz\red" -Force -ErrorAction SilentlyContinue)) "$n no deja nada a medias en la carpeta de Raíz"
   CompruebaResto $foto (Foto) $suyo $n
   $clases = @(Get-ChildItem -LiteralPath "HKLM:\SOFTWARE\Classes" | ForEach-Object PSChildName)
   $faltan = @($clasesAntes | Where-Object { $clases -notcontains $_ })
@@ -124,14 +132,6 @@ foreach ($r in $puestos) {
   CompruebaDevuelto $u.record $n $r.dir
   $despuesH = & $huellas
   foreach ($k in $antesH.Keys) {
-    if ($k -eq "datos" -and $r.recorta) {
-      # Sin preguntas, su desinstalador borra él mismo casi todos los ajustes: eso no lo quita Raíz.
-      # Lo que dejó tiene que volver igual.
-      $antes = $antesH[$k] -split "\|"; $ahora = @($despuesH[$k] -split "\|" | Where-Object { $_ })
-      $otros = @($ahora | Where-Object { $antes -cnotcontains $_ })
-      Comprueba (-not $otros) "$n devuelto igual: los $($ahora.Count) de $($antes.Count) datos que dejó su desinstalador $($otros -join ', ')"
-      continue
-    }
     Comprueba ($despuesH[$k] -ceq $antesH[$k]) "$n devuelto igual: $k"
     if ($despuesH[$k] -cne $antesH[$k]) { Write-Host "   antes: $($antesH[$k])`n   ahora: $($despuesH[$k])" }
   }
