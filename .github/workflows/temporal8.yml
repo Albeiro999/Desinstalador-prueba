@@ -1,7 +1,7 @@
 name: Copias que guarda Windows (temporal)
 on:
   push:
-    paths: ['.github/scripts/copias.ps1', '.github/workflows/temporal8.yml']
+    paths: ['.github/scripts/copias2.ps1', '.github/workflows/temporal8.yml']
 permissions:
   contents: read
 jobs:
@@ -11,10 +11,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        casos: ['Clipchamp.Clipchamp=dism,Microsoft.WindowsCalculator=api', 'Clipchamp.Clipchamp=api,Microsoft.WindowsCalculator=todos,Microsoft.BingNews=dism']
+        caso: ['tal cual', 'sin la muerta', 'otra cuenta', 'de la Store']
     steps:
       - uses: actions/checkout@v5
       - shell: powershell
         env:
-          CASOS: ${{ matrix.casos }}
-        run: '& .github\scripts\copias.ps1; exit 0'
+          CASO: ${{ matrix.caso }}
+        run: '$s = Get-Content .github\scripts\copias2.ps1 -Raw -Encoding UTF8; & ([scriptblock]::Create($s)); exit 0'
