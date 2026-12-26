@@ -406,32 +406,25 @@ impl RaizApp {
             });
             ui.add_space(8.0);
         }
-        let mut area = ScrollArea::vertical().auto_shrink([false, false]);
-        if b.finished && b.seen != usize::MAX {
-            // Al acabar, lo primero es lo que se ha ganado.
-            b.seen = usize::MAX;
-            area = area.vertical_scroll_offset(0.0);
-        }
-        area.show(ui, |ui| {
+        // Al acabar es otra lista, desde arriba: lo primero es lo que se ha ganado.
+        ScrollArea::vertical().id_salt(("tanda", b.id, b.finished)).auto_shrink([false, false]).show(ui, |ui| {
             ui.set_width(ui.available_width() - 14.0);
             let held = kept.saturating_add(mine);
             if b.finished && freed.saturating_add(held) > 0 {
-                let wide = kit::figure_width(ui.available_width());
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing.x = 14.0;
-                    if freed > 0 {
-                        kit::figure(ui, lang.pick("Liberado ya", "Freed now"), &fmt_size(lang, freed), lang.pick("en tu disco", "on your disk"), p.accent, wide);
-                    }
-                    if held > 0 {
-                        let days = lang.count(self.settings.quarantine_days as usize, ("día", "días"), ("day", "days"));
-                        let until = match (kept, mine) {
-                            (_, 0) => lang.fill("se borra al abrir Raíz, pasados {}", "deleted when you open Raíz, after {}", &[&days]),
-                            (0, _) => lang.pick("es tuyo: se queda hasta que lo borres tú, en Historial", "it is yours: it stays until you delete it, in History").to_string(),
-                            _ => lang.fill("{}, y lo tuyo hasta que lo borres tú", "{}, and what is yours until you delete it", &[&days]),
-                        };
-                        kit::figure(ui, lang.pick("Guardado por si acaso", "Kept just in case"), &fmt_size(lang, held), &until, p.dim, wide);
-                    }
-                });
+                let mut list = Vec::new();
+                if freed > 0 {
+                    list.push(kit::Figure { name: lang.pick("Liberado ya", "Freed now"), value: fmt_size(lang, freed), note: lang.pick("en tu disco", "on your disk").into(), color: p.accent });
+                }
+                if held > 0 {
+                    let days = lang.count(self.settings.quarantine_days as usize, ("día", "días"), ("day", "days"));
+                    let note = match (kept, mine) {
+                        (_, 0) => lang.fill("se borra al abrir Raíz, pasados {}", "deleted when you open Raíz, after {}", &[&days]),
+                        (0, _) => lang.pick("es tuyo: se queda hasta que lo borres tú, en Historial", "it is yours: it stays until you delete it, in History").to_string(),
+                        _ => lang.fill("{}, y lo tuyo hasta que lo borres tú", "{}, and what is yours until you delete it", &[&days]),
+                    };
+                    list.push(kit::Figure { name: lang.pick("Guardado por si acaso", "Kept just in case"), value: fmt_size(lang, held), note, color: p.dim });
+                }
+                kit::figures(ui, &list);
                 ui.add_space(12.0);
             }
             if b.finished && !b.rest.is_empty() {

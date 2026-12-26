@@ -515,7 +515,7 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> egui::InnerRespon
 }
 
 /// Ancho del texto de cada una de dos cifras puestas una al lado de otra en `total`.
-pub fn figure_width(total: f32) -> f32 {
+fn figure_width(total: f32) -> f32 {
     // 38: margen y borde de cada tarjeta; 14: el hueco entre las dos.
     ((total - 14.0) / 2.0 - 38.0).clamp(110.0, 192.0)
 }
@@ -528,16 +528,34 @@ pub fn galley_rows(painter: &Painter, text: &str, font: FontId, color: Color32, 
 }
 
 /// Cifra grande con su nombre y una aclaración.
-pub fn figure(ui: &mut Ui, name: &str, value: &str, note: &str, color: Color32, width: f32) {
+pub struct Figure {
+    pub name: &'static str,
+    pub value: String,
+    pub note: String,
+    pub color: Color32,
+}
+
+/// Una o dos cifras, una al lado de otra y con la misma altura.
+pub fn figures(ui: &mut Ui, list: &[Figure]) {
     let p = Palette::of(ui);
-    Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(14).inner_margin(Margin::symmetric(18, 14)).show(ui, |ui| {
-        ui.vertical(|ui| {
-            ui.set_width(width);
-            ui.spacing_mut().item_spacing.y = 1.0;
-            ui.label(RichText::new(name).font(theme::strong(13.5)).color(p.dim));
-            ui.label(RichText::new(value).font(theme::display(29.0)).color(color));
-            ui.add(egui::Label::new(RichText::new(note).font(theme::body(13.0)).color(p.dim)).wrap());
-        });
+    let width = figure_width(ui.available_width());
+    let note = |ui: &Ui, f: &Figure| ui.painter().layout(f.note.clone(), theme::body(13.0), p.dim, width);
+    let tall = list.iter().map(|f| note(ui, f).size().y).fold(0.0, f32::max);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 14.0;
+        for f in list {
+            Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(14).inner_margin(Margin::symmetric(18, 14)).show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(width);
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(RichText::new(f.name).font(theme::strong(13.5)).color(p.dim));
+                    ui.label(RichText::new(&f.value).font(theme::display(29.0)).color(f.color));
+                    let short = tall - note(ui, f).size().y;
+                    ui.add(egui::Label::new(RichText::new(&f.note).font(theme::body(13.0)).color(p.dim)).wrap());
+                    ui.add_space(short);
+                });
+            });
+        }
     });
 }
 

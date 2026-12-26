@@ -904,17 +904,15 @@ impl RaizApp {
                 _ if rec.permanent => (direct.saturating_add(rec.bytes), 0),
                 _ => (direct, rec.bytes),
             };
-            let wide = kit::figure_width(ui.available_width());
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 14.0;
-                if freed > 0 {
-                    kit::figure(ui, lang.pick("Liberado ya", "Freed now"), &fmt_size(lang, freed), lang.pick("en tu disco", "on your disk"), p.accent, wide);
-                }
-                if kept > 0 {
-                    let when = if rec.personal { lang.pick("tiene cosas tuyas: se queda hasta que lo vacíes tú", "has things of yours: it stays until you empty it").to_string() } else { lang.fill("se borra al abrir Raíz, desde el {}", "deleted when you open Raíz, from {} on", &[&i18n::fmt_day(lang, rec.created, self.settings.quarantine_days)]) };
-                    kit::figure(ui, lang.pick("Guardado por si acaso", "Kept just in case"), &fmt_size(lang, kept), &when, p.dim, wide);
-                }
-            });
+            let mut list = Vec::new();
+            if freed > 0 {
+                list.push(kit::Figure { name: lang.pick("Liberado ya", "Freed now"), value: fmt_size(lang, freed), note: lang.pick("en tu disco", "on your disk").into(), color: p.accent });
+            }
+            if kept > 0 {
+                let note = if rec.personal { lang.pick("tiene cosas tuyas: se queda hasta que lo vacíes tú", "has things of yours: it stays until you empty it").to_string() } else { lang.fill("se borra al abrir Raíz, desde el {}", "deleted when you open Raíz, from {} on", &[&i18n::fmt_day(lang, rec.created, self.settings.quarantine_days)]) };
+                list.push(kit::Figure { name: lang.pick("Guardado por si acaso", "Kept just in case"), value: fmt_size(lang, kept), note, color: p.dim });
+            }
+            kit::figures(ui, &list);
             ui.add_space(16.0);
 
             // ---- Avisos
