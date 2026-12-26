@@ -317,8 +317,7 @@ impl RaizApp {
         wz.note = None;
         wz.cancel = Arc::new(AtomicBool::new(false));
         // El punto de restauración se crea una sola vez.
-        // Si en este equipo no los hay, ya lo dice la primera pantalla.
-        let restore_point = std::mem::take(&mut wz.restore_point) && !admin && self.engine.no_restore_points().is_none();
+        let restore_point = std::mem::take(&mut wz.restore_point) && !admin;
         let opts = RunOpts { silent: wz.silent && wz.can_silent, restore_point, admin };
         worker::wiz_run(self.engine.clone(), self.tx.clone(), wz.id, wz.prog.clone(), anchors, opts, wz.cancel.clone());
     }
@@ -814,6 +813,7 @@ impl RaizApp {
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             kit::title(ui, &lang.fill("{} ya no está", "{} is gone", &[&name]), 29.0);
             let left = wz.report.as_ref().map_or(0, |r| r.items.iter().filter(|i| !i.selected).count());
+            let (failed, later) = (rec.failed(), rec.at_restart() > 0);
             let size = fmt_size(lang, wz.report.as_ref().map_or(0, |r| r.left_bytes));
             let stays = match wz.report.as_ref().map_or(Stays::Nothing, |r| r.stays()) {
                 Stays::Nothing => String::new(),
@@ -830,6 +830,8 @@ impl RaizApp {
                 lang.pick("Su desinstalador no ha dejado nada. Limpio de raíz.", "Its uninstaller left nothing behind. Clean down to the root.").to_string()
             } else if left > 0 {
                 lang.fill("Se ha quedado lo que no marcaste: {}.", "What you did not tick stayed: {}.", &[&lang.count(left, ("cosa", "cosas"), ("thing", "things"))])
+            } else if later || !failed.is_empty() {
+                lang.pick("Para volver a usarlo hay que instalarlo otra vez.", "To use it again you have to install it again.").to_string()
             } else {
                 lang.pick("Sin restos. Para volver a usarlo hay que instalarlo otra vez.", "No leftovers. To use it again you have to install it again.").to_string()
             };
@@ -864,20 +866,10 @@ impl RaizApp {
             if let DoneState::Restored(n) = wz.done {
                 kit::notice(ui, icons::ARROW_COUNTER_CLOCKWISE, p.info, &lang.count(n, ("resto ha vuelto a su sitio.", "restos han vuelto a su sitio."), ("leftover is back in place.", "leftovers are back in place.")));
             }
-            if rec.items.iter().any(|i| i.status == ItemStatus::PendingReboot) {
-                kit::notice(ui, icons::POWER, p.info, lang.pick("Algo estaba en uso: se quitará la próxima vez que reinicies Windows.", "Something was in use: it will be removed next time you restart Windows."));
+            if later {
+                kit::notice(ui, icons::POWER, p.info, i18n::at_restart(lang));
             }
-            let failed: Vec<(&str, &str)> = rec.items.iter().filter_map(|i| if let ItemStatus::Failed(e) = &i.status { Some((i.location.as_str(), e.as_str())) } else { None }).collect();
-            if !failed.is_empty() {
-                kit::notice(ui, icons::WARNING, p.warn, &lang.count(failed.len(), ("cosa no se pudo quitar:", "cosas no se pudieron quitar:"), ("thing could not be removed:", "things could not be removed:")));
-                for (place, why) in failed.iter().take(40) {
-                    let w = ui.available_width() - 12.0;
-                    let (r, _) = ui.allocate_exact_size(vec2(w, 38.0), Sense::hover());
-                    kit::read(ui, r, ("fallo", *place), format!("{place}: {}", i18n::reason(lang, why)));
-                    kit::paint_path(ui.painter(), pos2(r.left() + 12.0, r.top() + 9.0), Align2::LEFT_CENTER, place, 12.0, p.text, w - 16.0);
-                    kit::text_fit(ui.painter(), pos2(r.left() + 12.0, r.top() + 28.0), Align2::LEFT_CENTER, &i18n::reason(lang, why), theme::body(13.0), p.dim, w - 16.0);
-                }
-            }
+            super::failures(ui, lang, &failed);
         });
     }
 

@@ -201,6 +201,7 @@ impl RaizApp {
         let (p, lang) = (Palette::of(ui), self.lang);
         let (n, gone, at) = (b.items.len(), b.gone(), b.current());
         let (freed, kept, mine) = b.sums();
+        let later = b.finished && b.items.iter().any(|i| matches!(i.status, BatchStatus::Done { later: 1.., .. }));
         let (title, sub) = if !b.finished {
             (
                 lang.fill("Desinstalando {} de {}", "Uninstalling {} of {}", &[&(at + 1), &n]),
@@ -220,12 +221,16 @@ impl RaizApp {
                 lang.fill("Se queda lo que es tuyo: {}.", "What is yours stays: {}.", &[&lang.count(mine, ("cosa", "cosas"), ("thing", "things"))])
             } else if gone < n {
                 lang.pick("Los que faltan puedes hacerlos aparte.", "You can do the remaining ones separately.").to_string()
+            } else if b.items.iter().any(|i| matches!(&i.status, BatchStatus::Done { failed, .. } if !failed.is_empty())) {
+                lang.pick("Algún resto no se pudo quitar: abajo está cuál y por qué.", "Some leftover could not be removed: see below which one and why.").to_string()
             } else {
                 let stays = |s: &[Stays]| b.items.iter().any(|i| matches!(&i.status, BatchStatus::Done { stays, .. } if s.contains(stays)));
                 if stays(&[Stays::Files, Stays::OtherAccount]) {
                     lang.pick("Windows todavía guarda los archivos de alguno.", "Windows still keeps the files of some of them.").to_string()
                 } else if stays(&[Stays::Common]) {
                     lang.pick("Se queda lo que puede usar otra cuenta de este equipo.", "What another account on this computer may use stays.").to_string()
+                } else if later {
+                    lang.pick("Falta reiniciar Windows.", "Windows has to restart.").to_string()
                 } else {
                     lang.pick("Limpio de raíz.", "Clean down to the root.").to_string()
                 }
@@ -235,8 +240,13 @@ impl RaizApp {
         kit::title(ui, &title, 27.0);
         kit::dim(ui, sub);
         ui.add_space(12.0);
-        if let Some(Err(e)) = &b.point {
-            kit::notice(ui, icons::INFO, p.dim, &i18n::no_restore_point(lang, e));
+        let point = b.point.as_ref().and_then(|r| r.as_ref().err()).map(|e| (icons::INFO, p.dim, i18n::no_restore_point(lang, e)));
+        for (icon, color, text) in point.into_iter().chain(later.then(|| (icons::POWER, p.info, i18n::at_restart(lang).to_string()))) {
+            // Tan ancho como las filas.
+            ui.scope(|ui| {
+                ui.set_max_width(ui.available_width() - 14.0);
+                kit::notice(ui, icon, color, &text);
+            });
             ui.add_space(8.0);
         }
         let mut area = ScrollArea::vertical().auto_shrink([false, false]);
@@ -269,6 +279,12 @@ impl RaizApp {
                     b.seen = at;
                     ui.scroll_to_rect(rect.expand(30.0), None);
                 }
+            }
+            if finished {
+                let failed: Vec<(&str, &str)> = b.items.iter().filter_map(|i| if let BatchStatus::Done { failed, .. } = &i.status { Some(failed) } else { None }).flatten().map(|(place, why)| (place.as_str(), why.as_str())).collect();
+                ui.add_space(16.0);
+                ui.spacing_mut().item_spacing.y = 10.0;
+                super::failures(ui, lang, &failed);
             }
             ui.add_space(20.0);
             kit::follow_focus(ui);
@@ -377,17 +393,20 @@ fn status_text(lang: Lang, s: &BatchStatus) -> String {
         BatchStatus::Launcher(who) => lang.fill("Confirma en la ventana de {}", "Confirm in the {} window", &[who]),
         BatchStatus::Scanning => lang.pick("Buscando lo que ha dejado…", "Looking for what it left…").into(),
         BatchStatus::Removing => lang.pick("Quitando sus restos…", "Removing its leftovers…").into(),
-        BatchStatus::Done { count, personal, stays, .. } => {
+        BatchStatus::Done { count, failed, personal, stays, .. } => {
             let mut t = match stays {
                 Stays::OtherAccount => lang.pick("Ya no está en tu cuenta. Otra la usa: sus archivos siguen en el disco.", "Gone from your account. Another one uses it: its files stay on the disk."),
                 Stays::Files => lang.pick("Ya no está, pero Windows todavía guarda sus archivos.", "Gone, but Windows still keeps its files."),
                 Stays::Common => lang.pick("Ya no está. Se queda lo que puede usar otra cuenta.", "Gone. What another account may use stays."),
-                Stays::Nothing if *count == 0 => lang.pick("Ya no está. No dejó nada.", "Gone. It left nothing."),
+                Stays::Nothing if *count == 0 && failed.is_empty() => lang.pick("Ya no está. No dejó nada.", "Gone. It left nothing."),
                 Stays::Nothing => lang.pick("Ya no está.", "Gone."),
             }
             .to_string();
             if *count > 0 {
                 t += &format!(" {}.", lang.count(*count, ("resto quitado", "restos quitados"), ("leftover removed", "leftovers removed")));
+            }
+            if !failed.is_empty() {
+                t += &format!(" {}.", lang.count(failed.len(), ("no se pudo quitar", "no se pudieron quitar"), ("could not be removed", "could not be removed")));
             }
             if *personal > 0 {
                 t += &lang.fill(" Se queda lo tuyo: {}.", " What is yours stays: {}.", &[&lang.count(*personal, ("cosa", "cosas"), ("thing", "things"))]);
@@ -491,7 +510,7 @@ mod tests {
 
     #[test]
     fn cuentas_del_final() {
-        let done = |freed, bytes, personal| BatchStatus::Done { count: 1, bytes, freed, personal, stays: Stays::Nothing, record: "r".into() };
+        let done = |freed, bytes, personal| BatchStatus::Done { count: 1, later: 0, failed: Vec::new(), bytes, freed, personal, stays: Stays::Nothing, record: "r".into() };
         let mut b = state(vec![done(100, 20, 1), BatchStatus::Skipped, done(u64::MAX, 5, 2)]);
         assert_eq!(b.gone(), 2);
         assert_eq!(b.sums(), (u64::MAX, 25, 3));
@@ -526,7 +545,7 @@ mod tests {
     #[test]
     fn todos_los_estados_tienen_texto() {
         use BatchStatus::*;
-        let done = |count, personal, stays| Done { count, bytes: 0, freed: 0, personal, stays, record: String::new() };
+        let done = |count, personal, stays| Done { count, later: 0, failed: Vec::new(), bytes: 0, freed: 0, personal, stays, record: String::new() };
         for s in [Pending, Uninstalling, Launcher("Steam".into()), Scanning, Removing, StillInstalled, NoUninstaller, NeedsAdmin, Error("x".into()), Skipped, Cancelled, done(0, 1, Stays::Nothing)] {
             for lang in [Lang::Es, Lang::En] {
                 assert!(!status_text(lang, &s).is_empty());
@@ -540,5 +559,9 @@ mod tests {
         assert_eq!(say(0, 0, Stays::Files), "Ya no está, pero Windows todavía guarda sus archivos.");
         assert_eq!(say(0, 0, Stays::Common), "Ya no está. Se queda lo que puede usar otra cuenta.");
         assert_eq!(say(1, 0, Stays::OtherAccount), "Ya no está en tu cuenta. Otra la usa: sus archivos siguen en el disco. 1 resto quitado.");
+        // Lo que no se pudo quitar no se cuenta como quitado, ni se calla.
+        let stuck = |count, n| status_text(Lang::Es, &Done { count, later: 0, failed: vec![Default::default(); n], bytes: 0, freed: 0, personal: 0, stays: Stays::Nothing, record: String::new() });
+        assert_eq!(stuck(9, 2), "Ya no está. 9 restos quitados. 2 no se pudieron quitar.");
+        assert_eq!(stuck(0, 1), "Ya no está. 1 no se pudo quitar.");
     }
 }

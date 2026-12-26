@@ -112,10 +112,10 @@ pub fn log_path() -> Option<PathBuf> {
 fn without_names(line: &str) -> String {
     const USERS: &str = r"\users\";
     let mut out = String::with_capacity(line.len());
-    // Las barras pueden venir de dos en dos.
-    let (mut rest, lower) = (line, line.to_ascii_lowercase());
-    while let Some(i) = lower[line.len() - rest.len()..].find("\\users\\") {
-        let name = rest[i + USERS.len()..].trim_start_matches('\\');
+    // Las barras pueden venir de dos en dos, o del revés.
+    let (mut rest, lower) = (line, line.to_ascii_lowercase().replace('/', r"\"));
+    while let Some(i) = lower[line.len() - rest.len()..].find(USERS) {
+        let name = rest[i + USERS.len()..].trim_start_matches(['\\', '/']);
         let end = name.find(['\\', '/', ':', '*', '?', '"', '<', '>', '|', '\n']).unwrap_or(name.len());
         out.push_str(&rest[..rest.len() - name.len()]);
         out.push_str(if matches!(name[..end].to_ascii_lowercase().as_str(), "" | "public" | "default") { &name[..end] } else { "(tú)" });
@@ -265,6 +265,7 @@ mod tests {
         assert_eq!(without_names(r"C:\Users\Ana María\AppData\x: acceso denegado"), r"C:\Users\(tú)\AppData\x: acceso denegado");
         assert_eq!(without_names(r#"argumentos ["--target", "c:\\users\\ana\\Desktop\\Ñu.lnk"]"#), r#"argumentos ["--target", "c:\\users\\(tú)\\Desktop\\Ñu.lnk"]"#);
         assert_eq!(without_names("a C:\\Users\\Ana\nb D:\\Users\\Luis: ñ"), "a C:\\Users\\(tú)\nb D:\\Users\\(tú): ñ");
+        assert_eq!(without_names("un.exe --dir=C:/Users/Ana/AppData/X"), "un.exe --dir=C:/Users/(tú)/AppData/X");
         same(r"C:\Users\Public\Desktop\Juego.lnk");
         same(r"C:\Program Files\Users Tool\x");
         same("Inventario: 59 programas.");

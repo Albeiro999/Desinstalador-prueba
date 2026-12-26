@@ -9,7 +9,7 @@ use chrono::{DateTime, Datelike, Utc};
 use egui::epaint::{Mesh, Vertex};
 use egui::{Align2, Color32, CursorIcon, Id, Pos2, Rect, RichText, Role, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2, vec2};
 use raiz_core::history::{EventKind, Fate, HistoryEvent};
-use raiz_core::quarantine::{ItemStatus, Record};
+use raiz_core::quarantine::{ItemStatus, Record, RecordItem};
 
 use crate::app::{Confirm, RaizApp};
 use crate::garden::ribbon;
@@ -403,19 +403,20 @@ impl RaizApp {
     }
 }
 
-/// «marzo de 2025» al principio de una línea.
-/// Lo que hay dentro de una entrada guardada.
+/// Lo que hay dentro de una entrada guardada. Lo que no salió bien, lo primero: puede haber cientos.
 fn kept_items(ui: &mut Ui, lang: Lang, r: &Record, last: bool) {
     const SHOWN: usize = 60;
     let p = Palette::of(ui);
-    let more = r.items.len().saturating_sub(SHOWN);
-    let h = 24.0 * (r.items.len().min(SHOWN) + usize::from(more > 0)) as f32 + 16.0;
+    let mut items: Vec<&RecordItem> = r.items.iter().collect();
+    items.sort_by_key(|i| !matches!(i.status, ItemStatus::Failed(_) | ItemStatus::RestoreFailed(_)));
+    let more = items.len().saturating_sub(SHOWN);
+    let h = 24.0 * (items.len().min(SHOWN) + usize::from(more > 0)) as f32 + 16.0;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
     let round = if last { 13 } else { 0 };
     let painter = ui.painter().clone();
     painter.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: round, se: round }, p.card.lerp_to_gamma(p.bg, 0.45));
     let x = rect.left() + 60.0;
-    for (i, it) in r.items.iter().take(SHOWN).enumerate() {
+    for (i, it) in items.into_iter().take(SHOWN).enumerate() {
         let y = rect.top() + 20.0 + 24.0 * i as f32;
         let state = if it.status == ItemStatus::Done { if it.size > 0 { fmt_size(lang, it.size) } else { String::new() } } else { item_status(lang, &it.status) };
         let line = [kind_label(lang, it.kind), &it.location, &state].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ");
@@ -542,7 +543,7 @@ mod tests {
             assert!(expiry(lang, &Record { expiry_notice: Some(Utc::now()), ..r.clone() }, 7).1);
             // Se avisó con 7 días y ahora se guardan 90: ya no ha caducado.
             assert_eq!(expiry(lang, &Record { expiry_notice: Some(Utc::now()), ..r.clone() }, 90), expiry(lang, &r, 90));
-            let half = raiz_core::quarantine::RecordItem { kind: raiz_core::model::LeftoverKind::File, location: String::new(), size: 0, status: ItemStatus::RestoreFailed(String::new()) };
+            let half = RecordItem { kind: raiz_core::model::LeftoverKind::File, location: String::new(), size: 0, status: ItemStatus::RestoreFailed(String::new()) };
             assert!(!expiry(lang, &Record { items: vec![half], ..r.clone() }, 7).0.contains(&fmt_day(lang, r.created, 7)));
             assert!(!expiry(lang, &Record { personal: true, expiry_notice: Some(Utc::now()), ..r.clone() }, 7).1);
             assert!(expiry(lang, &Record { damaged: true, personal: true, ..r.clone() }, 7).1);

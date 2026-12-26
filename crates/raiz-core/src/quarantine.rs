@@ -75,6 +75,16 @@ impl Record {
         self.expiry_notice.filter(|at| *at >= self.created + chrono::Duration::days(i64::from(days)) && *at <= now)
     }
 
+    /// Lo que no se pudo quitar, y por qué.
+    pub fn failed(&self) -> Vec<(&str, &str)> {
+        self.items.iter().filter_map(|i| if let ItemStatus::Failed(why) = &i.status { Some((i.location.as_str(), why.as_str())) } else { None }).collect()
+    }
+
+    /// Cuánto estaba en uso: Windows lo quita al reiniciar.
+    pub fn at_restart(&self) -> usize {
+        self.items.iter().filter(|i| i.status == ItemStatus::PendingReboot).count()
+    }
+
     /// ¿Se empezó a devolver y no se acabó?
     pub fn half_restored(&self) -> bool {
         !self.restored && self.items.iter().any(|i| matches!(i.status, ItemStatus::Restored | ItemStatus::RestoreFailed(_)))

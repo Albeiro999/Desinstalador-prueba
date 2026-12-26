@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use egui::{Align2, Color32, Context, CursorIcon, Frame, Id, Margin, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use raiz_core::cleanup::{CleanOutcome, JunkGroup, JunkKind};
 use raiz_core::model::{Confidence, LeftoverKind, ScanReport, ScanStage};
-use raiz_core::quarantine::ItemStatus;
 
 use crate::app::{Confirm, RaizApp, ToastKind};
 use crate::i18n::{self, Lang, fmt_size, junk_label, stage_label};
@@ -173,9 +172,9 @@ impl RaizApp {
                 crate::diary::orphans(&res);
                 match res {
                     Ok(rec) => {
-                        let ok = rec.items.iter().filter(|i| matches!(i.status, ItemStatus::Done | ItemStatus::PendingReboot)).count();
+                        let failed = rec.failed().len();
+                        let ok = rec.items.len() - failed;
                         let mut text = lang.count(ok, ("sobra quitada", "sobras quitadas"), ("leftover removed", "leftovers removed"));
-                        let failed = rec.items.len() - ok;
                         if failed > 0 {
                             text += &lang.fill("; {} no se pudieron quitar", "; {} could not be removed", &[&failed]);
                         }

@@ -184,6 +184,8 @@ pub struct RaizApp {
     saved: Settings,
     applied: Option<(ThemePref, TextSize, Motion)>,
     title_bar: Option<bool>,
+    /// ¿Es la ventana en la que se está?
+    front: bool,
     pub lang: Lang,
     pub page: Page,
     pub is_admin: bool,
@@ -239,6 +241,7 @@ impl RaizApp {
             saved: settings.clone(),
             applied: None,
             title_bar: None,
+            front: false,
             lang,
             settings,
             page: Page::Home,
@@ -1053,6 +1056,12 @@ impl eframe::App for RaizApp {
         }
         self.poll(ctx);
         self.sync_settings(ctx);
+        // Al volver a la ventana: puede venir de encender la protección del sistema.
+        let front = ctx.input(|i| i.focused);
+        if front && !self.front {
+            crate::worker::look_restore_points(self.engine.clone(), self.tx.clone());
+        }
+        self.front = front;
         let dark = ctx.global_style().visuals.dark_mode;
         if self.title_bar != Some(dark) {
             self.title_bar = Some(dark);

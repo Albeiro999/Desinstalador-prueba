@@ -22,6 +22,10 @@ pub fn no_restore_point(lang: Lang, why: &str) -> String {
     ended(lang.fill("Sin punto de restauración: {}", "No restore point: {}", &[&reason(lang, why).trim()]))
 }
 
+pub fn at_restart(lang: Lang) -> &'static str {
+    lang.pick("Algo estaba en uso: se quitará la próxima vez que reinicies Windows.", "Something was in use: it will be removed next time you restart Windows.")
+}
+
 /// Para qué sirve el punto de restauración, o por qué no puede haberlo.
 pub fn restore_point_hint(lang: Lang, why: Option<&str>) -> String {
     match why {

@@ -122,9 +122,10 @@ pub enum BatchStatus {
     Launcher(String),
     Scanning,
     Removing,
-    /// `freed`: lo que liberó el desinstalador. `bytes`: restos guardados. `personal`: cosas
-    /// del usuario que se dejaron en su sitio.
-    Done { count: usize, bytes: u64, freed: u64, personal: usize, stays: Stays, record: String },
+    /// `count`: restos quitados, `later` de ellos al reiniciar. `failed`: los que no se pudo, y por
+    /// qué. `freed`: lo que liberó el desinstalador. `bytes`: restos guardados. `personal`: cosas del
+    /// usuario que se dejaron en su sitio.
+    Done { count: usize, later: usize, failed: Vec<(String, String)>, bytes: u64, freed: u64, personal: usize, stays: Stays, record: String },
     StillInstalled,
     NoUninstaller,
     /// Su desinstalador pide permisos de administrador: hay que hacerlo aparte.
@@ -331,6 +332,14 @@ pub fn lookup_path(engine: Engine, tx: Tx, ask: u64, programs: Vec<Program>, com
 
 // ---------------------------------------------------------------- asistente
 
+/// Por si han encendido o apagado la protección del sistema con Raíz abierta.
+pub fn look_restore_points(engine: Engine, tx: Tx) {
+    thread::spawn(move || {
+        let _ = catch(|| engine.look_restore_points());
+        tx.ctx.request_repaint();
+    });
+}
+
 pub fn wiz_prepare(engine: Engine, tx: Tx, wid: u64, prog: Program, then_force: bool) {
     thread::spawn(move || {
         let _ = catch(|| engine.look_restore_points());
@@ -387,9 +396,16 @@ pub fn wiz_run(engine: Engine, tx: Tx, wid: u64, prog: Program, anchors: Anchors
     thread::spawn(move || {
         let send = |m| tx.send(Msg::Wiz(wid, m));
         if opts.restore_point {
-            send(WizMsg::RestorePoint);
-            if let Err(e) = attempt(|| engine.create_restore_point(&prog)) {
-                send(WizMsg::RestorePointFailed(e));
+            // Si no los hay, ya lo dice la primera pantalla. Pero pueden haberlos encendido con ella delante.
+            let told = engine.no_restore_points();
+            let _ = catch(|| engine.look_restore_points());
+            if let (Some(_), Some(why)) = (told, engine.no_restore_points()) {
+                crate::crash::log(&format!("{}: sin punto de restauración: {why}.", prog.name));
+            } else {
+                send(WizMsg::RestorePoint);
+                if let Err(e) = attempt(|| engine.create_restore_point(&prog)) {
+                    send(WizMsg::RestorePointFailed(e));
+                }
             }
         }
         send(WizMsg::Uninstalling);
@@ -501,7 +517,10 @@ fn batch_one(engine: &Engine, prog: &Program, ctl: &BatchControl, permanent: boo
     set(BatchStatus::Removing);
     let personal = report.items.iter().filter(|i| i.personal.is_some()).count();
     match engine.execute(prog, &report, &ExecuteOptions { permanent, forced: false }) {
-        Ok(rec) => set(BatchStatus::Done { count: rec.items.len(), bytes: rec.bytes, freed: report.uninstaller_bytes, personal, stays: report.stays(), record: rec.id }),
+        Ok(rec) => {
+            let failed: Vec<_> = rec.failed().into_iter().map(|(place, why)| (place.to_string(), why.to_string())).collect();
+            set(BatchStatus::Done { count: rec.items.len() - failed.len(), later: rec.at_restart(), failed, bytes: rec.bytes, freed: report.uninstaller_bytes, personal, stays: report.stays(), record: rec.id });
+        }
         Err(e) => set(BatchStatus::Error(format!("{e:#}"))),
     }
 }

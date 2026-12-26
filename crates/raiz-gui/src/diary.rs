@@ -2,7 +2,7 @@
 //! que hay para saber qué pasó, y con la hora de cada línea se ve también cuánto tardó.
 
 use raiz_core::cleanup::CleanOutcome;
-use raiz_core::quarantine::{ItemStatus, Record, RestoreReport};
+use raiz_core::quarantine::{Record, RestoreReport};
 
 use crate::crash::log;
 use crate::i18n::{Lang, fmt_size};
@@ -88,7 +88,7 @@ fn status_line(s: &BatchStatus) -> Option<String> {
         BatchStatus::Launcher(l) => format!("se le pide a {l}."),
         BatchStatus::Scanning => "buscando sus restos.".into(),
         BatchStatus::Removing => "quitando sus restos.".into(),
-        BatchStatus::Done { count, bytes, .. } => format!("ya no está; {count} restos quitados ({}).", size(*bytes)),
+        BatchStatus::Done { count, later, failed, bytes, .. } => format!("ya no está; {}", gone(*count, *later, *bytes, &failed.iter().map(|(p, e)| (p.as_str(), e.as_str())).collect::<Vec<_>>())),
         BatchStatus::StillInstalled => "sigue instalado.".into(),
         BatchStatus::NoUninstaller => "no tiene desinstalador.".into(),
         BatchStatus::NeedsAdmin => "su desinstalador pide permisos de administrador.".into(),
@@ -103,13 +103,16 @@ fn removed(res: &Result<Record, String>) -> String {
         Ok(rec) => rec,
         Err(e) => return format!("no se pudo quitar lo que dejó: {e}."),
     };
-    let later = rec.items.iter().filter(|i| i.status == ItemStatus::PendingReboot).count();
-    let failed: Vec<(&str, &str)> = rec.items.iter().filter_map(|i| if let ItemStatus::Failed(e) = &i.status { Some((i.location.as_str(), e.as_str())) } else { None }).collect();
-    let mut out = format!("{} restos quitados ({})", rec.items.len() - failed.len(), size(rec.bytes));
+    let failed = rec.failed();
+    gone(rec.items.len() - failed.len(), rec.at_restart(), rec.bytes, &failed)
+}
+
+fn gone(count: usize, later: usize, bytes: u64, failed: &[(&str, &str)]) -> String {
+    let mut out = format!("{count} restos quitados ({})", size(bytes));
     if later > 0 {
         out += &format!(", {later} al reiniciar");
     }
-    out + &failures(&failed)
+    out + &failures(failed)
 }
 
 fn restored(res: &Result<RestoreReport, String>) -> String {
@@ -148,7 +151,7 @@ fn size(bytes: u64) -> String {
 mod tests {
     use super::*;
     use raiz_core::model::{LeftoverKind, ScanReport};
-    use raiz_core::quarantine::RecordItem;
+    use raiz_core::quarantine::{ItemStatus, RecordItem};
 
     fn item(location: &str, status: ItemStatus) -> RecordItem {
         RecordItem { kind: LeftoverKind::File, location: location.into(), size: 1, status }
@@ -175,5 +178,7 @@ mod tests {
         assert_eq!(wizard_line(&WizMsg::Found { kind: LeftoverKind::File, location: r"C:\a".into() }), None);
         assert_eq!(status_line(&BatchStatus::Launcher("Steam".into())).unwrap(), "se le pide a Steam.");
         assert_eq!(status_line(&BatchStatus::Pending), None);
+        let done = BatchStatus::Done { count: 3, later: 1, failed: vec![(r"C:\a".into(), "acceso denegado".into())], bytes: 0, freed: 0, personal: 0, stays: raiz_core::model::Stays::Nothing, record: String::new() };
+        assert_eq!(status_line(&done).unwrap(), "ya no está; 3 restos quitados (0 B), 1 al reiniciar; 1 que no:\n    C:\\a: acceso denegado");
     }
 }
