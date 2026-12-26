@@ -17,6 +17,8 @@ use crate::{icons, kit, worker};
 
 const ROW: f32 = 58.0;
 const DETAILS: f32 = 332.0;
+/// Alto de la barra de los marcados.
+pub const BAR: f32 = 66.0;
 const BIG: u64 = 1 << 30;
 const NEW_DAYS: i64 = 30;
 
@@ -286,7 +288,7 @@ impl RaizApp {
         // Las zonas se reservan a mano y se añaden en el orden en que se ven, que es el del
         // tabulador: lista, ficha y barra de los marcados.
         let full = ui.available_rect_before_wrap();
-        let cut = full.bottom() - if st.checked.is_empty() { 0.0 } else { 66.0 };
+        let cut = full.bottom() - if st.checked.is_empty() { 0.0 } else { BAR };
         let body = full.with_max_y(cut);
         let chosen = st.selected.as_ref().and_then(|id| self.inv.get(id)).cloned();
         // La ficha, al lado si cabe; si no, por encima de la lista.
@@ -327,7 +329,7 @@ impl RaizApp {
 
     fn ticked_bar(&mut self, ui: &mut Ui, st: &mut ListState, act: &mut Option<Act>) {
         let (p, lang) = (Palette::of(ui), self.lang);
-        Panel::bottom("marcados").exact_size(66.0).resizable(false).show_separator_line(false).frame(Frame::new().fill(p.panel).inner_margin(Margin::symmetric(28, 0))).show(ui, |ui| {
+        Panel::bottom("marcados").exact_size(BAR).resizable(false).show_separator_line(false).frame(Frame::new().fill(p.panel).inner_margin(Margin::symmetric(28, 0))).show(ui, |ui| {
             ui.horizontal_centered(|ui| {
                 let bytes = worker::sum_bytes(st.checked.iter().filter_map(|id| self.inv.get(id)).filter_map(|q| self.inv.size(q)));
                 let n = lang.count(st.checked.len(), ("programa", "programas"), ("program", "programs"));

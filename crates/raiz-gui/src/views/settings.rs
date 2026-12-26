@@ -105,10 +105,7 @@ impl RaizApp {
                 self.settings.permanent_delete = false;
             }
         }
-        let points = match self.engine.no_restore_points() {
-            Some(why) => lang.fill("Ahora no se puede: {}.", "Not possible now: {}.", &[&i18n::reason(lang, &why)]),
-            None => lang.pick("Tarda un minuto. Sirve para volver atrás todo Windows si algo sale mal.", "Takes a minute. It lets you roll back all of Windows if something goes wrong.").to_string(),
-        };
+        let points = i18n::restore_point_hint(lang, self.engine.no_restore_points().as_deref());
         let s = &mut self.settings;
         switch_row(ui, lang.pick("Crear antes un punto de restauración", "Create a restore point first"), &points, &mut s.restore_point);
         switch_row(ui, lang.pick("Marcar también lo que «parece suyo»", "Also tick what “looks like it belongs to it”"), lang.pick("Quita más, pero revisa la lista antes de aceptar.", "Removes more, but check the list before you accept."), &mut s.select_medium);

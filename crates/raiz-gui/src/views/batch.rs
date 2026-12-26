@@ -17,6 +17,9 @@ use crate::theme::{self, Palette, Soil};
 use crate::worker::{self, BatchControl, BatchMsg, BatchStatus};
 use crate::{icons, kit};
 
+/// Alto de la barra de acciones.
+pub const BAR: f32 = 74.0;
+
 struct Item {
     prog: Program,
     /// El inventario olvida los iconos de lo que se va.
@@ -105,8 +108,7 @@ impl RaizApp {
         let item = |p: &Program| Item { icon: self.inv.icons.get(&p.id).cloned(), vigor: self.inv.vigor(p), bytes: self.inv.size(p).unwrap_or(0), prog: p.clone(), status: BatchStatus::Pending, pulled: None, drawn: None };
         let permanent = self.settings.permanent_delete;
         self.batch = Some(BatchState { id, items: progs.iter().map(item).collect(), ctl: ctl.clone(), finished: false, permanent, kept: Kept::Yes, point: None, plot: Plot::default(), seen: 0 });
-        let restore_point = self.settings.restore_point && self.engine.no_restore_points().is_none();
-        worker::batch_run(self.engine.clone(), self.tx.clone(), id, progs, restore_point, permanent, ctl);
+        worker::batch_run(self.engine.clone(), self.tx.clone(), id, progs, self.settings.restore_point, permanent, ctl);
     }
 
     pub fn on_batch_msg(&mut self, bid: u64, msg: BatchMsg) {
@@ -142,12 +144,12 @@ impl RaizApp {
         Panel::top("plantas").exact_size(strip).resizable(false).show_separator_line(false).frame(Frame::NONE).show(ui, |ui| self.batch_garden(ui, &mut b));
         // La barra se añade después de la lista: el tabulador va de arriba abajo.
         let rest = ui.available_rect_before_wrap();
-        let cut = rest.bottom() - 74.0;
+        let cut = rest.bottom() - BAR;
         ui.scope_builder(egui::UiBuilder::new().max_rect(rest.with_max_y(cut)), |ui| {
             CentralPanel::default().frame(Frame::new().fill(p.bg).inner_margin(Margin { left: 34, right: 20, top: 20, bottom: 0 })).show(ui, |ui| self.batch_list(ui, &mut b, &mut act));
         });
         ui.scope_builder(egui::UiBuilder::new().max_rect(rest.with_min_y(cut)), |ui| {
-            Panel::bottom("acciones-varios").exact_size(74.0).resizable(false).show_separator_line(false).frame(Frame::new().fill(p.panel).inner_margin(Margin::symmetric(34, 0))).show(ui, |ui| self.batch_bar(ui, &b, &mut act));
+            Panel::bottom("acciones-varios").exact_size(BAR).resizable(false).show_separator_line(false).frame(Frame::new().fill(p.panel).inner_margin(Margin::symmetric(34, 0))).show(ui, |ui| self.batch_bar(ui, &b, &mut act));
         });
         if b.finished && self.confirm.is_none() && ui.input(|i| i.key_pressed(Key::Escape)) {
             act = Some(Act::Back);
@@ -490,7 +492,7 @@ mod tests {
     #[test]
     fn las_plantas_dejan_sitio_a_la_lista() {
         // Ventana mínima con letra muy grande (443 puntos de alto): quedan al menos 220 para la lista.
-        assert!(443.0 - 74.0 - strip_height(443.0) >= 220.0);
+        assert!(443.0 - BAR - strip_height(443.0) >= 220.0);
         // A tamaño normal, como siempre.
         for total in [620.0, 800.0, 1000.0f32] {
             assert_eq!(strip_height(total), (total * 0.36).clamp(214.0, 340.0), "{total}");

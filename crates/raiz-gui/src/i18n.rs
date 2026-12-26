@@ -21,6 +21,14 @@ pub fn no_restore_point(lang: Lang, why: &str) -> String {
     ended(lang.fill("Sin punto de restauración: {}", "No restore point: {}", &[&reason(lang, why).trim()]))
 }
 
+/// Para qué sirve el punto de restauración, o por qué no hubo la última vez (quizá ya se pueda).
+pub fn restore_point_hint(lang: Lang, why: Option<&str>) -> String {
+    match why {
+        Some(why) => ended(lang.fill("La última vez no se pudo: {}", "Not possible last time: {}", &[&reason(lang, why).trim()])),
+        None => lang.pick("Tarda un minuto. Sirve para volver atrás todo Windows si algo sale mal.", "Takes a minute. It lets you roll back all of Windows if something goes wrong.").to_string(),
+    }
+}
+
 /// Con su punto, si no acaba ya en algo que lo valga.
 fn ended(text: String) -> String {
     if text.ends_with(['.', '!', '?', ')', '…']) { text } else { text + "." }

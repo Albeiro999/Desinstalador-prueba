@@ -313,12 +313,12 @@ const REASONS: &[(&str, &str)] = &[
 ];
 
 /// Lo más que se enseña de un motivo: detrás de los de Windows viene a veces un informe entero.
-const MAX_REASON: usize = 280;
+const MAX_REASON: usize = 500;
 
-/// En una línea y sin extenderse.
-fn brief(msg: &str) -> String {
+/// En una línea y con `max` letras como mucho.
+pub fn brief(msg: &str, max: usize) -> String {
     let mut out = if msg.contains(['\n', '\r']) { msg.split_whitespace().collect::<Vec<_>>().join(" ") } else { msg.to_string() };
-    if let Some((cut, _)) = out.char_indices().nth(MAX_REASON) {
+    if let Some((cut, _)) = out.char_indices().nth(max) {
         // Por una palabra entera, si hay alguna cerca.
         let end = out[..cut].rfind(' ').filter(|i| cut - i < 60).unwrap_or(cut);
         out.truncate(end);
@@ -328,10 +328,19 @@ fn brief(msg: &str) -> String {
     out
 }
 
+/// La causa de un fallo al quitar una app de la Store. Windows la da en la segunda línea: antes va
+/// el código general y después, cómo encontrarlo en el registro de sucesos.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn store_reason(msg: &str) -> &str {
+    let mut lines = msg.lines().map(str::trim).filter(|l| !l.is_empty() && !l.contains("ActivityI"));
+    let first = lines.next().unwrap_or(msg);
+    lines.next().unwrap_or(first)
+}
+
 /// Motivo de un fallo del motor en el idioma de la interfaz. Los de Windows ya vienen en el
 /// idioma del equipo y se dejan como están.
 pub fn reason(lang: Lang, msg: &str) -> String {
-    let msg = &*brief(msg);
+    let msg = &*brief(msg, MAX_REASON);
     if lang == Lang::En {
         for (es, en) in REASONS.iter().chain(quarantine::REASONS) {
             let Some(rest) = msg.strip_prefix(es) else { continue };
@@ -484,6 +493,18 @@ mod tests {
             // Lo corto se queda como está, espacios incluidos.
             assert_eq!(reason(lang, "Acceso denegado. (os error 5) "), "Acceso denegado. (os error 5) ");
         }
+    }
+
+    #[test]
+    fn la_causa_de_un_fallo_de_la_store() {
+        let general = "Deployment failed with HRESULT: 0x80073CFA, Removal failed. Please contact your software vendor. (Exception from HRESULT: 0x80073CFA)";
+        let cause = r"error 0x80070032: AppX Deployment Remove operation on package Contoso.App_1.0.0.0_x64__8wekyb3d8bbwe from: C:\Program Files\WindowsApps\Contoso.App_1.0.0.0_x64__8wekyb3d8bbwe failed. An administrator has to remove it.";
+        let more = "NOTE: For additional information, look for [ActivityId] 2f4f2b25 in the Event Log or use the command line Get-AppPackageLog -ActivityID 2f4f2b25";
+        assert_eq!(store_reason(&format!("{general}\r\n{cause}\r\n{more}")), cause);
+        assert_eq!(store_reason(&format!("{general}\r\n\r\n{more}\r\n")), general, "sin causa, el general");
+        assert_eq!(store_reason("Acceso denegado."), "Acceso denegado.");
+        assert_eq!(store_reason(""), "");
+        assert!(reason(Lang::Es, cause).ends_with("An administrator has to remove it."), "cabe entera");
     }
 
     /// Un fallo escrito solo en español saldría así en la interfaz inglesa.

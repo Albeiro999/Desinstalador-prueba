@@ -453,6 +453,11 @@ pub(super) fn open_process(access: u32, pid: u32) -> Option<Handle> {
     Handle::new(unsafe { OpenProcess(access, FALSE, pid) })
 }
 
+/// La misma ruta con los nombres largos, si los traía cortos y existe.
+fn long_form(path: String) -> String {
+    if winpath::has_short_name(&path) { WinFs.long_path(&path).unwrap_or(path) } else { path }
+}
+
 /// El archivo de un proceso, con los nombres largos. Windows da la ruta con la que se abrió, y la
 /// carpeta temporal de quien tiene más de ocho letras en el nombre es `C:\Users\FRANCI~1\…`: sin
 /// esto, la copia que abre ahí un desinstalador no parecería estar en la carpeta temporal.
@@ -460,11 +465,7 @@ fn process_exe(h: &Handle, buf: &mut [u16]) -> Option<String> {
     let mut len = buf.len() as u32;
     // SAFETY: `buf` tiene `len` elementos escribibles; `len` se actualiza con lo escrito.
     let ok = unsafe { QueryFullProcessImageNameW(h.0, 0, buf.as_mut_ptr(), &mut len) };
-    if ok == 0 {
-        return None;
-    }
-    let exe = from_wide(&buf[..len as usize]);
-    Some(if winpath::has_short_name(&exe) { WinFs.long_path(&exe).unwrap_or(exe) } else { exe })
+    if ok == 0 { None } else { Some(long_form(from_wide(&buf[..len as usize]))) }
 }
 
 fn process_memory(h: &Handle) -> u64 {
@@ -1056,14 +1057,15 @@ impl System for WinSystem {
         let dirs = known_dirs();
         let temp = [dirs.temp.clone(), format!(r"{}\Temp", dirs.windows), format!(r"{}\SystemTemp", dirs.windows)];
         let system = [dirs.system32.clone(), format!(r"{}\SysWOW64", dirs.windows)];
-        let mut own = ctx.own_dirs.to_vec();
+        // Con los nombres largos, como los archivos de los procesos con que se comparan.
+        let mut own: Vec<String> = ctx.own_dirs.iter().cloned().map(long_form).collect();
         // La carpeta del desinstalador también, salvo que sea una carpeta general
         // («C:\Program Files»): entonces todo lo instalado contaría como suyo.
         let general = [
             &dirs.program_files, &dirs.program_files_x86, &dirs.common_files, &dirs.common_files_x86,
             &dirs.program_data, &dirs.windows, &dirs.users, &dirs.user_profile, &dirs.app_data, &dirs.local_app_data,
         ];
-        own.extend(winpath::parent(exe).filter(|d| !winpath::is_root(d) && !general.iter().any(|g| winpath::eq(d, g))));
+        own.extend(winpath::parent(exe).map(long_form).filter(|d| !winpath::is_root(d) && !general.iter().any(|g| winpath::eq(d, g))));
         let mut buf = vec![0u16; 32_768];
         let _waiting = Waiting;
         Waiting::set(vec![main_pid]);
@@ -1191,7 +1193,7 @@ impl System for WinSystem {
             Some(s) => format!("Remove-AppxPackage -Package $env:RAIZ_ARG -User '{}'", s.sid),
             None => "Remove-AppxPackage -Package $env:RAIZ_ARG".to_string(),
         };
-        powershell_do(&script, full_name)
+        powershell_do(&script, full_name).map_err(|e| io::Error::other(crate::text::store_reason(&e.to_string()).to_string()))
     }
 
     fn short_path(&self, path: &str) -> Option<String> {
@@ -1456,8 +1458,7 @@ fn known_dirs() -> KnownDirs {
         format!(r"{program_data}\Microsoft\Windows\Start Menu\Programs")
     });
     // Windows guarda a veces esta ruta con nombres cortos (C:\Users\FRANCI~1\...).
-    let temp = user_temp(&local_app_data, &user_profile);
-    let temp = if winpath::has_short_name(&temp) { WinFs.long_path(&temp).unwrap_or(temp) } else { temp };
+    let temp = long_form(user_temp(&local_app_data, &user_profile));
 
     KnownDirs {
         quarantine: format!(r"{program_data}\Raiz\quarantine"),
@@ -1651,14 +1652,20 @@ mod tests {
     }
 
     /// Copia cmd.exe en `dir` como `name` y lo deja dando vueltas en segundo plano desde un
-    /// «desinstalador» (otro cmd). Devuelve lo que tardó `run_and_wait` y si la copia seguía viva.
-    fn run_with_child(dir: &str, name: &str, loops: u64) -> (io::Result<Option<i32>>, Duration, bool) {
-        let cmd = format!(r"{}\cmd.exe", known_dirs().system32);
+    /// «desinstalador» (otro cmd, el de Windows o uno en esa misma carpeta). Devuelve lo que tardó
+    /// `run_and_wait` y si la copia seguía viva.
+    fn run_with_child(dir: &str, name: &str, loops: u64, beside: bool) -> (io::Result<Option<i32>>, Duration, bool) {
+        let mut cmd = format!(r"{}\cmd.exe", known_dirs().system32);
         std::fs::create_dir_all(dir).unwrap();
-        let child = format!(r"{dir}\{name}");
-        std::fs::copy(&cmd, &child).unwrap();
-        // Se abre como lo haría el desinstalador: con la ruta corta, si la carpeta la tiene.
-        let child = WinSystem.short_path(dir).map_or(child, |d| format!(r"{d}\{name}"));
+        for copy in [name, "quita.exe"] {
+            std::fs::copy(&cmd, format!(r"{dir}\{copy}")).unwrap();
+        }
+        // Se abren como los abriría Windows: con la ruta corta, si la carpeta la tiene.
+        let shown = WinSystem.short_path(dir).unwrap_or(dir.to_string());
+        let child = format!(r"{shown}\{name}");
+        if beside {
+            cmd = format!(r"{shown}\quita.exe");
+        }
         let line = format!(r#""{cmd}" /c start "" /b "{child}" /c "for /l %i in (1,1,{loops}) do @rem""#);
         let cancel = AtomicBool::new(false);
         let t0 = Instant::now();
@@ -1683,7 +1690,7 @@ mod tests {
     fn does_not_wait_for_foreign_programs() {
         // Como Steam o el navegador: el desinstalador lo deja abierto y no es parte de él.
         let dir = format!(r"{}\RaizPruebaAjeno", known_dirs().system_drive.trim_end_matches('\\'));
-        let (r, took, alive) = run_with_child(&dir, "ajeno.exe", 500_000_000);
+        let (r, took, alive) = run_with_child(&dir, "ajeno.exe", 500_000_000, false);
         assert_eq!(r.unwrap(), Some(0));
         assert!(alive, "el programa ajeno debía seguir abierto");
         assert!(took < Duration::from_secs(15), "esperó al programa ajeno: {took:?}");
@@ -1693,10 +1700,19 @@ mod tests {
     fn waits_for_helpers_in_temp() {
         // Como NSIS o Inno: el desinstalador de verdad es una copia en la carpeta temporal.
         let dir = format!(r"{}\RaizPruebaAyudante", known_dirs().temp);
-        let (r, took, alive) = run_with_child(&dir, "ayudante.exe", 1_000_000);
+        let (r, took, alive) = run_with_child(&dir, "ayudante.exe", 1_000_000, false);
         assert_eq!(r.unwrap(), Some(0));
         assert!(!alive, "debía esperar a que terminara el ayudante ({took:?})");
         eprintln!("esperó al ayudante {took:?}");
+    }
+
+    #[test]
+    fn waits_for_helpers_beside_the_uninstaller() {
+        // Apuntado con su ruta corta (`C:\RAIZPR~1\quita.exe`), y abre otro de su misma carpeta.
+        let dir = format!(r"{}\RaizPruebaVecino", known_dirs().system_drive.trim_end_matches('\\'));
+        let (r, took, alive) = run_with_child(&dir, "vecino.exe", 1_000_000, true);
+        assert_eq!(r.unwrap(), Some(0));
+        assert!(!alive, "debía esperar al que abrió de su misma carpeta ({took:?})");
     }
 
     #[test]

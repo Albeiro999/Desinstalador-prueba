@@ -278,7 +278,9 @@ impl RaizApp {
 
     pub fn toast(&mut self, ctx: &Context, kind: ToastKind, text: impl Into<String>) {
         let now = ctx.input(|i| i.time);
-        self.toasts.push(Toast { text: text.into(), kind, until: now + if kind == ToastKind::Info { 5.0 } else { 9.0 } });
+        // Uno largo taparía los botones de debajo.
+        let text = raiz_core::text::brief(&text.into(), 240);
+        self.toasts.push(Toast { text, kind, until: now + if kind == ToastKind::Info { 5.0 } else { 9.0 } });
         if self.toasts.len() > 4 {
             self.toasts.remove(0);
         }
@@ -626,13 +628,26 @@ impl RaizApp {
         }
     }
 
+    /// Alto de la barra de botones de abajo, si la pantalla que se ve tiene una.
+    fn bar_below(&self) -> f32 {
+        use crate::views::{batch, programs, wizard};
+        match (&self.wizard, &self.batch) {
+            (Some(wz), _) => wizard::bar_height(wz).unwrap_or(0.0),
+            (None, Some(_)) => batch::BAR,
+            _ if self.page == Page::Programs && !self.list.checked.is_empty() => programs::BAR,
+            _ => 0.0,
+        }
+    }
+
     fn toasts_ui(&mut self, ctx: &Context) {
         let now = ctx.input(|i| i.time);
         self.toasts.retain(|t| t.until > now);
         let Some(next) = self.toasts.iter().map(|t| t.until - now).reduce(f64::min) else { return };
         let p = Palette::of_ctx(ctx);
         let mut dismiss = None;
-        egui::Area::new(egui::Id::unique("toasts")).order(egui::Order::Tooltip).anchor(Align2::RIGHT_BOTTOM, vec2(-20.0, -20.0)).show(ctx, |ui| {
+        // Por encima de la barra: no tapa sus botones.
+        let up = (self.bar_below() + 14.0).max(20.0);
+        egui::Area::new(egui::Id::unique("toasts")).order(egui::Order::Tooltip).anchor(Align2::RIGHT_BOTTOM, vec2(-20.0, -up)).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             for (i, toast) in self.toasts.iter().enumerate() {
                 let (icon, color) = match toast.kind {

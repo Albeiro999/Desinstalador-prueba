@@ -288,6 +288,28 @@ fn devolver_va_antes_que_borrar_y_el_dialogo_no_pierde_el_foco() {
     assert_eq!(ui.focused_name(), "Vaciar todo");
 }
 
+/// Un aviso flotante se pone por encima de la barra de abajo: no tapa sus botones.
+#[test]
+fn un_aviso_no_tapa_los_botones_de_abajo() {
+    let mut ticked = Ui::new(Page::Programs);
+    ticked.app.list.checked = ticked.app.inv.programs.iter().take(3).map(|p| p.id.clone()).collect();
+    let mut screens = vec![("programs", ticked)];
+    for (shot, ready) in [("wizard-prepare", "1. "), ("wizard", "Quitar "), ("wizard-done", "Listo"), ("batch", "Volver a la lista")] {
+        let mut ui = Ui::open(Page::Home, Some(shot));
+        ui.wait_for(ready);
+        screens.push((shot, ui));
+    }
+    for (screen, mut ui) in screens {
+        let ctx = ui.ctx.clone();
+        ui.app.toast(&ctx, crate::app::ToastKind::Error, "El disco está lleno y no cabe nada más. ".repeat(9));
+        ui.settle();
+        let notice = ui.find("Cerrar el aviso: ")[0].bounds().expect("se ve");
+        let buttons: Vec<f64> = ui.nodes.iter().filter(|(_, n)| !n.is_hidden() && n.role() == Role::Button).filter_map(|(_, n)| n.bounds()).map(|b| b.y0).filter(|y| *y > 725.0).collect();
+        assert!(!buttons.is_empty(), "{screen}: no hay barra");
+        assert!(buttons.iter().all(|y| notice.y1 < *y), "{screen}: el aviso llega a {} y hay botones en {buttons:?}", notice.y1);
+    }
+}
+
 /// Hay quien tarda en soltar el botón, y equipos en los que entre dos imágenes pasa un segundo.
 #[test]
 fn un_clic_lento_tambien_es_un_clic() {
