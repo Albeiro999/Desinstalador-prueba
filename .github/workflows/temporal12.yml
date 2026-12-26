@@ -1,0 +1,23 @@
+name: Nombres de las apps de la Store (temporal)
+on:
+  push:
+    paths: ['.github/scripts/nombres_store.ps1', '.github/workflows/temporal12.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  nombres:
+    runs-on: windows-11-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - shell: powershell
+        run: '[Console]::OutputEncoding = [Text.Encoding]::UTF8; $s = Get-Content .github\scripts\nombres_store.ps1 -Raw -Encoding UTF8; & ([scriptblock]::Create($s)); exit 0'
+      - shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          gh run download 51976858210 -R $env:GITHUB_REPOSITORY -n raiz-windows-x64 -D nueva
+          foreach ($x in (nueva\raiz-cli.exe list --json --all --fast 2>$null | ConvertFrom-Json)) { if ($x.program.id -like 'store:*') { "{0,-50} {1,-28} pieza={2} {3}" -f $x.program.name, $x.program.publisher, $x.program.is_runtime, $x.program.id } }
+          exit 0
