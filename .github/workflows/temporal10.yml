@@ -1,0 +1,23 @@
+name: Iconos de la Store (temporal)
+on:
+  push:
+    paths: ['.github/scripts/iconos_store.ps1', '.github/workflows/temporal10.yml']
+permissions:
+  contents: read
+jobs:
+  iconos:
+    runs-on: ${{ matrix.so }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        so: [windows-latest, windows-11-arm]
+    steps:
+      - uses: actions/checkout@v5
+      - shell: powershell
+        run: ./.github/scripts/iconos_store.ps1
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: iconos-${{ matrix.so }}
+          path: iconos/
