@@ -64,7 +64,7 @@ The programs that open with Windows, with a switch for each one. If one is bette
 
 And also:
 
-- **Right-click → “Uninstall with Raíz”** on any program or shortcut. You can also drag it onto the window, or point at a program that is open.
+- **Right-click → “Uninstall with Raíz”** on any program or shortcut. You can also drag it onto the window (even the icon of a Steam game), or point at a program that is open.
 - **Programs that are hard to uninstall.** If their uninstaller no longer works, Raíz removes them without it.
 - **Steam, Epic or Ubisoft games.** It asks their launcher and waits until it is done.
 - **Microsoft Store apps.**

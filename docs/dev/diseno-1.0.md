@@ -210,8 +210,9 @@ Raíz borra con permisos de administrador en carpetas donde escribe cualquier pr
 - **Una sola Raíz** cambia cosas a la vez (candado en su carpeta).
 - **Desinstaladores de un solo usuario** (HKCU): se ejecutan con los permisos del usuario. Si piden los de administrador, se les dan cuando su archivo está en `Program Files`; si no, se pregunta enseñando qué archivo es.
 - **Programas de Windows** (`schtasks`, `powershell`, `explorer`) siempre por su ruta completa, y ningún texto de fuera dentro de una orden.
-- **Botón derecho** («Desinstalar con Raíz», `menu.rs`): lo ponen el instalador o Ajustes en `Software\Classes\{exefile,lnkfile}\shell\Raiz`, para todo el equipo si Raíz está en `Program Files` y si no solo para quien la usa. Lo quitan Ajustes y el desinstalador.
-- **Lo que llega de fuera** (menú del Explorador, arrastrar, línea de órdenes): una sola ruta local que exista y acabe en `.exe` o `.lnk`. Solo elige el programa; nunca quita nada por sí misma.
+- **Botón derecho** («Desinstalar con Raíz», `menu.rs`): lo ponen el instalador o Ajustes en `Software\Classes\{exefile,lnkfile}\shell\Raiz`, para todo el equipo si Raíz está en `Program Files` y si no solo para quien la usa. Lo quitan Ajustes y el desinstalador. En los `.url` no se pone: `AppliesTo` no puede mirar a dónde llevan, y saldría en todas las webs guardadas.
+- **Lo que llega de fuera** (menú del Explorador, arrastrar, línea de órdenes): una sola ruta local que exista y acabe en `.exe`, `.lnk` o `.url` (los iconos de los juegos). Solo elige el programa; nunca quita nada por sí misma.
+- **Soltar en la ventana** (`dropfiles.rs`) usa `WM_DROPFILES`: Windows no deja arrastrar por OLE desde el Explorador, que no tiene permisos de administrador, hasta un programa que sí los tiene.
 
 ## CLI
 

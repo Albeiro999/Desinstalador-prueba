@@ -21,7 +21,7 @@ If the uninstaller is missing or broken, **Remove without its uninstaller** does
 | Place | What it finds |
 |---|---|
 | Program Files, AppData, ProgramData, Documents and `.something` folders | Folders of the program or its maker |
-| Start menu and desktop | Shortcuts that open it |
+| Start menu and desktop | Shortcuts that open it, and the icons of games |
 | Registry | Its settings, its entry in the list of programs, `App Paths` and what Windows Installer stored about it |
 | File types and right-click menu | Associated extensions, menu items and COM components |
 | Startup | Startup entries, services and scheduled tasks |

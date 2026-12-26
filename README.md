@@ -64,7 +64,7 @@ Los programas que se abren con Windows, con un interruptor para cada uno. Si alg
 
 Y además:
 
-- **Clic derecho → «Desinstalar con Raíz»** sobre cualquier programa o acceso directo. También puedes arrastrarlo a la ventana o señalar un programa que esté abierto.
+- **Clic derecho → «Desinstalar con Raíz»** sobre cualquier programa o acceso directo. También puedes arrastrarlo a la ventana (vale hasta el icono de un juego de Steam) o señalar un programa que esté abierto.
 - **Programas que se desinstalan mal.** Si su desinstalador ya no funciona, Raíz los quita sin él.
 - **Juegos de Steam, Epic o Ubisoft.** Se lo pide a su lanzador y espera a que termine.
 - **Apps de la Microsoft Store.**

@@ -19,7 +19,7 @@ Si el desinstalador ya no existe o no funciona, **Quitar sin su desinstalador** 
 | Sitio | Qué encuentra |
 |---|---|
 | Archivos de programa, AppData, ProgramData, Documentos y carpetas `.algo` | Carpetas del programa o de su fabricante |
-| Menú Inicio y escritorio | Accesos directos que lo abren |
+| Menú Inicio y escritorio | Accesos directos que lo abren, y los iconos de los juegos |
 | Registro | Sus ajustes, su entrada en la lista de programas, `App Paths` y los datos que guardó Windows Installer |
 | Tipos de archivo y botón derecho | Extensiones asociadas, opciones del menú y componentes COM |
 | Arranque | Entradas de inicio, servicios y tareas programadas |
