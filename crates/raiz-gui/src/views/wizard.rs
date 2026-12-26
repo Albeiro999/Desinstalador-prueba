@@ -210,9 +210,7 @@ impl RaizApp {
             }
             WizMsg::RestorePoint => wz.go(Step::RestorePoint, now),
             // Sin punto de restauración se sigue: lo que quita Raíz se puede devolver igual.
-            WizMsg::RestorePointFailed(e) => {
-                toast = Some((ToastKind::Info, lang.fill("Windows no dejó crear el punto de restauración ({}). Se sigue sin él.", "Windows did not allow the restore point ({}). Carrying on without it.", &[&i18n::reason(lang, &e)])));
-            }
+            WizMsg::RestorePointFailed(e) => toast = Some((ToastKind::Note, i18n::no_restore_point(lang, &e))),
             WizMsg::Uninstalling => wz.go(Step::Uninstall, now),
             WizMsg::NeedsAdmin { exe } => self.confirm = Some(Confirm::NeedsAdmin { exe }),
             WizMsg::Note(n) => wz.note = Some(n),
@@ -287,7 +285,7 @@ impl RaizApp {
                     toast = Some((ToastKind::Error, i18n::fail(lang, &e)));
                 }
             },
-            WizMsg::WindowNotFound => toast = Some((ToastKind::Info, lang.pick("No encuentro ninguna ventana suya. Mira en la barra de tareas.", "I can't find any window of it. Look at the taskbar.").into())),
+            WizMsg::WindowNotFound => toast = Some((ToastKind::Note, lang.pick("No encuentro ninguna ventana suya. Mira en la barra de tareas.", "I can't find any window of it. Look at the taskbar.").into())),
         }
         if let Some((k, m)) = toast {
             self.toast(ctx, k, m);
@@ -318,7 +316,7 @@ impl RaizApp {
         wz.note = None;
         wz.cancel = Arc::new(AtomicBool::new(false));
         // El punto de restauración se crea una sola vez.
-        let restore_point = std::mem::take(&mut wz.restore_point) && !admin;
+        let restore_point = std::mem::take(&mut wz.restore_point) && !admin && self.engine.no_restore_points().is_none();
         let opts = RunOpts { silent: wz.silent && wz.can_silent, restore_point, admin };
         worker::wiz_run(self.engine.clone(), self.tx.clone(), wz.id, wz.prog.clone(), anchors, opts, wz.cancel.clone());
     }
@@ -623,7 +621,11 @@ impl RaizApp {
             if wz.can_silent && wz.launcher.is_none() && !wz.prog.is_store() {
                 kit::check_row(ui, &mut wz.silent, lang.pick("Sin preguntas", "No questions"), lang.pick("Su desinstalador trabaja solo, sin enseñar ventanas.", "Its uninstaller works on its own, without showing windows."));
             }
-            kit::check_row(ui, &mut wz.restore_point, lang.pick("Crear antes un punto de restauración de Windows", "Create a Windows restore point first"), lang.pick("Tarda un minuto. Sirve para volver atrás todo el sistema si algo sale mal.", "It takes a minute. It lets you roll the whole system back if something goes wrong."));
+            if let Some(why) = self.engine.no_restore_points() {
+                kit::dim(ui, i18n::no_restore_point(lang, &why));
+            } else {
+                kit::check_row(ui, &mut wz.restore_point, lang.pick("Crear antes un punto de restauración de Windows", "Create a Windows restore point first"), lang.pick("Tarda un minuto. Sirve para volver atrás todo el sistema si algo sale mal.", "It takes a minute. It lets you roll the whole system back if something goes wrong."));
+            }
             ui.add_space(16.0);
             kit::follow_focus(ui);
         });

@@ -77,6 +77,8 @@ pub struct Engine {
     cache: Arc<Mutex<Cache>>,
     /// Para que de varios hilos solo uno calcule `exes`.
     exes_gate: Arc<Mutex<()>>,
+    /// Por qué este equipo no da puntos de restauración, si ya se ha visto que no.
+    no_points: Arc<Mutex<Option<String>>>,
 }
 
 /// ¿Es la propia Raíz, instalada con su instalador? No puede quitarse a sí misma: su programa está
@@ -100,7 +102,7 @@ fn only_setup(dirs: &[String]) -> bool {
 
 impl Engine {
     pub fn new(p: Platform) -> Self {
-        Self { p, cache: Arc::default(), exes_gate: Arc::default() }
+        Self { p, cache: Arc::default(), exes_gate: Arc::default(), no_points: Arc::default() }
     }
 
     /// Olvida lo calculado (después de desinstalar o restaurar).
@@ -397,8 +399,19 @@ impl Engine {
         Ok(self.p.sys.kill_process(pid)?)
     }
 
+    /// Si este equipo no los da, se recuerda: no hay que volver a pedirlo ni a decirlo.
     pub fn create_restore_point(&self, prog: &Program) -> Result<()> {
-        Ok(self.p.sys.create_restore_point(&format!("Raíz: antes de desinstalar {}", prog.name))?)
+        self.p.sys.create_restore_point(&format!("Raíz: antes de desinstalar {}", prog.name)).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::Unsupported {
+                *self.no_points.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.to_string());
+            }
+            e.into()
+        })
+    }
+
+    /// Por qué no se puede crear un punto de restauración en este equipo, si ya se sabe.
+    pub fn no_restore_points(&self) -> Option<String> {
+        self.no_points.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Comando del desinstalador oficial. `silent` intenta que no haga preguntas.
@@ -736,6 +749,19 @@ mod tests {
         // Pide permisos desde una carpeta donde escribe cualquiera: decide la persona.
         assert_eq!(run(true, Hive::CurrentUser, USER, false), (UninstallOutcome::NeedsAdmin { exe: USER.into() }, vec![false]));
         assert_eq!(run(true, Hive::CurrentUser, USER, true), (done, vec![true]));
+    }
+
+    /// Un equipo que no los da no va a darlos al siguiente programa: se dice una vez y ya.
+    #[test]
+    fn sin_puntos_de_restauracion_se_recuerda() {
+        let (e, sys) = engine(false);
+        let prog = program(Hive::LocalMachine, FILES);
+        e.create_restore_point(&prog).unwrap();
+        assert_eq!(e.no_restore_points(), None);
+        sys.no_points.store(true, Ordering::Relaxed);
+        let copy = e.clone();
+        assert_eq!(e.create_restore_point(&prog).unwrap_err().to_string(), "la protección del sistema está apagada en Windows");
+        assert_eq!(copy.no_restore_points().as_deref(), Some("la protección del sistema está apagada en Windows"), "lo saben todas las copias");
     }
 
     /// Las apps de la Store se miden, se ven abiertas y cuentan lo que liberan. Los juegos de Xbox

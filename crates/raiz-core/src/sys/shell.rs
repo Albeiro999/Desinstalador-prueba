@@ -15,7 +15,7 @@ use windows::Win32::System::TaskScheduler::{ITaskService, TaskScheduler};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::{IShellItemImageFactory, IShellLinkW, SHCreateItemFromParsingName, SIIGBF_ICONONLY, SLR_NO_UI, SLR_NOSEARCH, SLR_NOUPDATE, ShellLink};
 use windows::core::{BSTR, HSTRING, Interface, PCWSTR};
-use windows_sys::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS, HWND, LPARAM};
+use windows_sys::Win32::Foundation::{ERROR_MOD_NOT_FOUND, ERROR_MORE_DATA, ERROR_SERVICE_DISABLED, ERROR_SUCCESS, HWND, LPARAM};
 use windows_sys::Win32::Globalization::{MB_ERR_INVALID_CHARS, MultiByteToWideChar};
 use windows_sys::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH, WINHTTP_DISABLE_COOKIES, WINHTTP_FLAG_SECURE, WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2,
@@ -729,6 +729,17 @@ fn restore_result(ok: BOOL, status: u32, last: u32) -> io::Result<()> {
     Err(io::Error::from_raw_os_error(code as i32))
 }
 
+/// ¿Es que en este equipo no los hay? Entonces da igual por dónde se pida, y se dice por qué.
+pub(super) fn no_restore_points(e: &io::Error) -> Option<io::Error> {
+    match e.raw_os_error().map(|c| c as u32) {
+        Some(ERROR_SERVICE_DISABLED) => Some(io::Error::new(io::ErrorKind::Unsupported, "la protección del sistema está apagada en Windows")),
+        // Windows Server ni siquiera trae la biblioteca.
+        Some(ERROR_MOD_NOT_FOUND) => Some(io::Error::new(io::ErrorKind::Unsupported, "este Windows no tiene puntos de restauración")),
+        None if e.kind() == io::ErrorKind::Unsupported => Some(io::Error::new(io::ErrorKind::Unsupported, "este Windows no tiene puntos de restauración")),
+        _ => None,
+    }
+}
+
 pub(super) fn create_restore_point(description: &str) -> io::Result<()> {
     let set = restore_fn()?;
     let mut info = RESTOREPOINTINFOW { dwEventType: BEGIN_SYSTEM_CHANGE, dwRestorePtType: APPLICATION_UNINSTALL, llSequenceNumber: 0, szDescription: restore_description(description) };
@@ -1239,6 +1250,11 @@ mod tests {
         assert_eq!(restore_result(1, 1058, 0).unwrap_err().raw_os_error(), Some(1058), "el estado manda aunque diga que sí");
         assert_eq!(restore_result(0, 1058, 5).unwrap_err().raw_os_error(), Some(1058));
         assert_eq!(restore_result(0, 0, 5).unwrap_err().raw_os_error(), Some(5));
+        // Apagados o sin ellos, no hay nada que reintentar.
+        let why = |e: io::Error| no_restore_points(&e).map(|e| (e.kind(), e.to_string()));
+        assert_eq!(why(restore_result(0, 1058, 0).unwrap_err()), Some((io::ErrorKind::Unsupported, "la protección del sistema está apagada en Windows".into())));
+        assert!(why(io::Error::from_raw_os_error(126)).is_some() && why(io::ErrorKind::Unsupported.into()).is_some());
+        assert_eq!(why(io::Error::from_raw_os_error(5)), None, "por el otro camino puede ir bien");
     }
 
     #[test]

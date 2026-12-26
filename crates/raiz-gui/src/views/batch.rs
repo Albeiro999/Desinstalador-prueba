@@ -105,7 +105,8 @@ impl RaizApp {
         let item = |p: &Program| Item { icon: self.inv.icons.get(&p.id).cloned(), vigor: self.inv.vigor(p), bytes: self.inv.size(p).unwrap_or(0), prog: p.clone(), status: BatchStatus::Pending, pulled: None, drawn: None };
         let permanent = self.settings.permanent_delete;
         self.batch = Some(BatchState { id, items: progs.iter().map(item).collect(), ctl: ctl.clone(), finished: false, permanent, kept: Kept::Yes, point: None, plot: Plot::default(), seen: 0 });
-        worker::batch_run(self.engine.clone(), self.tx.clone(), id, progs, self.settings.restore_point, permanent, ctl);
+        let restore_point = self.settings.restore_point && self.engine.no_restore_points().is_none();
+        worker::batch_run(self.engine.clone(), self.tx.clone(), id, progs, restore_point, permanent, ctl);
     }
 
     pub fn on_batch_msg(&mut self, bid: u64, msg: BatchMsg) {
@@ -225,7 +226,7 @@ impl RaizApp {
         kit::dim(ui, sub);
         ui.add_space(12.0);
         if let Some(Err(e)) = &b.point {
-            kit::notice(ui, icons::WARNING, p.warn, &lang.fill("No se pudo crear el punto de restauración: {}", "The restore point could not be created: {}", &[&i18n::reason(lang, e)]));
+            kit::notice(ui, icons::INFO, p.dim, &i18n::no_restore_point(lang, e));
             ui.add_space(8.0);
         }
         let mut area = ScrollArea::vertical().auto_shrink([false, false]);

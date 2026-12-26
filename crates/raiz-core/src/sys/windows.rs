@@ -20,7 +20,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC,
     DeleteObject, GetDIBits, GetObjectW, HBITMAP,
 };
-use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
+use windows_sys::Win32::Globalization::{CP_OEMCP, GetUserDefaultLocaleName, MultiByteToWideChar};
 use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FindClose, FindFirstFileW, GetShortPathNameW, GetVolumeInformationW,
@@ -453,11 +453,18 @@ pub(super) fn open_process(access: u32, pid: u32) -> Option<Handle> {
     Handle::new(unsafe { OpenProcess(access, FALSE, pid) })
 }
 
+/// El archivo de un proceso, con los nombres largos. Windows da la ruta con la que se abrió, y la
+/// carpeta temporal de quien tiene más de ocho letras en el nombre es `C:\Users\FRANCI~1\…`: sin
+/// esto, la copia que abre ahí un desinstalador no parecería estar en la carpeta temporal.
 fn process_exe(h: &Handle, buf: &mut [u16]) -> Option<String> {
     let mut len = buf.len() as u32;
     // SAFETY: `buf` tiene `len` elementos escribibles; `len` se actualiza con lo escrito.
     let ok = unsafe { QueryFullProcessImageNameW(h.0, 0, buf.as_mut_ptr(), &mut len) };
-    if ok == 0 { None } else { Some(from_wide(&buf[..len as usize])) }
+    if ok == 0 {
+        return None;
+    }
+    let exe = from_wide(&buf[..len as usize]);
+    Some(if winpath::has_short_name(&exe) { WinFs.long_path(&exe).unwrap_or(exe) } else { exe })
 }
 
 fn process_memory(h: &Handle) -> u64 {
@@ -614,15 +621,25 @@ fn run_hidden(program: &str, args: &[&str]) -> io::Result<std::process::Output> 
     Command::new(program).args(args).creation_flags(CREATE_NO_WINDOW).output()
 }
 
-fn check_output(out: std::process::Output, what: &str) -> io::Result<()> {
+/// Lo que escribe una herramienta de consola: con las letras de MS-DOS de cada idioma.
+fn console_text(bytes: &[u8]) -> String {
+    let Ok(len) = i32::try_from(bytes.len()) else { return String::new() };
+    let mut out = vec![0u16; bytes.len() * 2];
+    // SAFETY: entrada y salida con el tamaño indicado; con cero bytes no lee ni escribe nada.
+    let n = unsafe { MultiByteToWideChar(CP_OEMCP, 0, bytes.as_ptr(), len, out.as_mut_ptr(), out.len() as i32) };
+    String::from_utf16_lossy(&out[..usize::try_from(n).unwrap_or(0)])
+}
+
+/// Si no fue bien, el motivo es lo que haya dicho Windows, en su idioma.
+fn check_output(out: std::process::Output, read: impl Fn(&[u8]) -> String) -> io::Result<()> {
     if out.status.success() {
         return Ok(());
     }
-    let mut msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    if msg.is_empty() {
-        msg = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    }
-    Err(io::Error::other(format!("{what} falló ({}): {msg}", out.status)))
+    let said = [&out.stderr, &out.stdout].map(|b| read(b).trim().to_string()).into_iter().find(|t| !t.is_empty());
+    Err(io::Error::other(said.unwrap_or_else(|| match out.status.code() {
+        Some(code) => format!("Windows no dijo por qué: código {code}"),
+        None => "Windows no dijo por qué".into(),
+    })))
 }
 
 /// Ejecuta un guion fijo. Lo que venga de fuera va en `arg`, que el guion lee de
@@ -633,6 +650,14 @@ fn powershell(script: &str, arg: &str) -> io::Result<std::process::Output> {
         .env("RAIZ_ARG", arg)
         .creation_flags(CREATE_NO_WINDOW)
         .output()
+}
+
+/// Igual, para lo que hace algo. Si falla, el motivo es la frase de Windows, sin la línea, la
+/// columna ni los códigos con que la rodea PowerShell.
+fn powershell_do(script: &str, arg: &str) -> io::Result<()> {
+    // Sin la barra de progreso, que con la salida recogida acaba escrita como un error.
+    let script = format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; $ErrorActionPreference='Stop'; try {{ {script} }} catch {{ $_.Exception.Message; exit 1 }}");
+    check_output(powershell(&script, arg)?, |b| String::from_utf8_lossy(b).into_owned())
 }
 
 // -- Servicios
@@ -1113,21 +1138,19 @@ impl System for WinSystem {
     }
 
     fn delete_task(&self, name: &str) -> io::Result<()> {
-        check_output(run_hidden(&system_exe("schtasks.exe"), &["/Delete", "/TN", name, "/F"])?, "schtasks /Delete")
+        check_output(run_hidden(&system_exe("schtasks.exe"), &["/Delete", "/TN", name, "/F"])?, console_text)
     }
 
     fn create_task_from_xml(&self, name: &str, xml_path: &str) -> io::Result<()> {
-        check_output(
-            run_hidden(&system_exe("schtasks.exe"), &["/Create", "/TN", name, "/XML", xml_path, "/F"])?,
-            "schtasks /Create",
-        )
+        check_output(run_hidden(&system_exe("schtasks.exe"), &["/Create", "/TN", name, "/XML", xml_path, "/F"])?, console_text)
     }
 
     fn create_restore_point(&self, description: &str) -> io::Result<()> {
-        shell::create_restore_point(description).or_else(|_| {
-            let script = "$ErrorActionPreference='Stop'; Checkpoint-Computer -Description $env:RAIZ_ARG -RestorePointType APPLICATION_UNINSTALL";
-            check_output(powershell(script, description)?, "Checkpoint-Computer")
-        })
+        let Err(e) = shell::create_restore_point(description) else { return Ok(()) };
+        match shell::no_restore_points(&e) {
+            Some(why) => Err(why),
+            None => powershell_do("Checkpoint-Computer -Description $env:RAIZ_ARG -RestorePointType APPLICATION_UNINSTALL", description),
+        }
     }
 
     fn store_apps(&self) -> Vec<StoreApp> {
@@ -1165,10 +1188,10 @@ impl System for WinSystem {
     fn remove_store_app(&self, full_name: &str) -> io::Result<()> {
         let script = match session::foreign() {
             // El SID solo lleva letras, cifras y guiones: lo da Windows.
-            Some(s) => format!("$ErrorActionPreference='Stop'; Remove-AppxPackage -Package $env:RAIZ_ARG -User '{}'", s.sid),
-            None => "$ErrorActionPreference='Stop'; Remove-AppxPackage -Package $env:RAIZ_ARG".to_string(),
+            Some(s) => format!("Remove-AppxPackage -Package $env:RAIZ_ARG -User '{}'", s.sid),
+            None => "Remove-AppxPackage -Package $env:RAIZ_ARG".to_string(),
         };
-        check_output(powershell(&script, full_name)?, "Remove-AppxPackage")
+        powershell_do(&script, full_name)
     }
 
     fn short_path(&self, path: &str) -> Option<String> {
@@ -1634,6 +1657,8 @@ mod tests {
         std::fs::create_dir_all(dir).unwrap();
         let child = format!(r"{dir}\{name}");
         std::fs::copy(&cmd, &child).unwrap();
+        // Se abre como lo haría el desinstalador: con la ruta corta, si la carpeta la tiene.
+        let child = WinSystem.short_path(dir).map_or(child, |d| format!(r"{d}\{name}"));
         let line = format!(r#""{cmd}" /c start "" /b "{child}" /c "for /l %i in (1,1,{loops}) do @rem""#);
         let cancel = AtomicBool::new(false);
         let t0 = Instant::now();
@@ -1672,6 +1697,53 @@ mod tests {
         assert_eq!(r.unwrap(), Some(0));
         assert!(!alive, "debía esperar a que terminara el ayudante ({took:?})");
         eprintln!("esperó al ayudante {took:?}");
+    }
+
+    #[test]
+    fn el_archivo_de_un_proceso_con_su_nombre_largo() {
+        // Desde una carpeta de más de ocho letras, abierto con su nombre corto (`RAIZPR~1`).
+        let dir = format!(r"{}\RaizPruebaNombreLargo", known_dirs().temp);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = format!(r"{dir}\espera.exe");
+        std::fs::copy(system_exe("cmd.exe"), &exe).unwrap();
+        let short = WinSystem.short_path(&dir).filter(|s| winpath::has_short_name(s));
+        let Some(short) = short else { return eprintln!("esta unidad no da nombres cortos") };
+        let (process, _thread) = create_suspended(&format!(r"{short}\espera.exe"), "espera").unwrap();
+        let seen = process_exe(&process, &mut vec![0u16; 32_768]);
+        // SAFETY: handle propio, recién creado.
+        unsafe { TerminateProcess(process.0, 0) };
+        wait_object(&process, 5_000);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(seen.as_deref().is_some_and(|s| winpath::eq(s, &exe)), "{seen:?} no es {exe}");
+    }
+
+    #[test]
+    fn lo_que_dicen_las_herramientas_de_windows() {
+        let run = |line: &str| Command::new(system_exe("cmd.exe")).raw_arg(format!("/c {line}")).creation_flags(CREATE_NO_WINDOW).output().unwrap();
+        assert!(check_output(run("exit 0"), console_text).is_ok());
+        assert_eq!(check_output(run("exit 7"), console_text).unwrap_err().to_string(), "Windows no dijo por qué: código 7");
+        assert_eq!(check_output(run("echo por aqui& exit 1"), console_text).unwrap_err().to_string(), "por aqui");
+        assert_eq!(check_output(run("echo por aqui& echo por alli 1>&2& exit 1"), console_text).unwrap_err().to_string(), "por alli", "los errores van primero");
+        assert_eq!(console_text(b""), "");
+        // Con las letras de MS-DOS, la «á» no es la de siempre: tiene que volver a serlo.
+        // SAFETY: GetOEMCP no tiene precondiciones.
+        if matches!(unsafe { windows_sys::Win32::Globalization::GetOEMCP() }, 437 | 850) {
+            assert_eq!(console_text(b"est\xa0 mal"), "está mal");
+        }
+    }
+
+    #[test]
+    fn un_fallo_de_powershell_se_cuenta_en_una_frase() {
+        // Sin PowerShell (Wine) no hay nada que probar.
+        if !powershell("exit 0", "").is_ok_and(|o| o.status.success()) {
+            return;
+        }
+        let e = powershell_do("Get-Item -LiteralPath $env:RAIZ_ARG", r"C:\no está «aquí»").unwrap_err().to_string();
+        assert!(e.contains("no está «aquí»") && !e.contains('+') && !e.contains("CategoryInfo") && e.lines().count() == 1, "{e:?}");
+        assert!(powershell_do("$null = $env:RAIZ_ARG.Length", "algo").is_ok());
+        let e = powershell_do("Write-Progress -Activity 'Quitando' -PercentComplete 40; throw 'no se deja'", "").unwrap_err().to_string();
+        assert_eq!(e, "no se deja", "sin la barra de progreso delante");
     }
 
     #[test]

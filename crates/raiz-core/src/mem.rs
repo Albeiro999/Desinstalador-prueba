@@ -480,6 +480,8 @@ pub struct NullSystem {
     pub sid: Mutex<Option<String>>,
     /// Los desinstaladores piden permisos de administrador.
     pub asks_admin: AtomicBool,
+    /// Windows tiene apagada la protección del sistema.
+    pub no_points: AtomicBool,
     /// Nombre del equipo y número de serie de sus discos (`D:`).
     pub pc: Option<String>,
     pub serials: Vec<(String, u32)>,
@@ -547,6 +549,9 @@ impl System for NullSystem {
     }
     fn create_restore_point(&self, description: &str) -> io::Result<()> {
         self.log(format!("restore-point {description}"));
+        if self.no_points.load(Ordering::Relaxed) {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "la protección del sistema está apagada en Windows"));
+        }
         Ok(())
     }
     fn store_apps(&self) -> Vec<StoreApp> {

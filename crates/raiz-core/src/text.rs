@@ -277,6 +277,10 @@ const REASONS: &[(&str, &str)] = &[
     ("Windows no pudo vaciar la papelera ", "Windows could not empty the Recycle Bin "),
     ("Raíz se ejecuta con otra cuenta de Windows: la papelera que vería no es la de quien mira la pantalla", "Raíz runs with another Windows account: the Recycle Bin it would see is not the one of whoever is looking at the screen"),
     ("ya no está: quizá lo quitó el propio programa", "it is gone: the program itself may have removed it"),
+    ("la protección del sistema está apagada en Windows", "System Protection is turned off in Windows"),
+    ("este Windows no tiene puntos de restauración", "this Windows has no restore points"),
+    ("Windows no dijo por qué", "Windows did not say why"),
+    ("código ", "code "),
     ("lo decide quien administra este equipo", "whoever manages this PC decides it"),
     ("los servicios solo se enseñan", "services are only shown"),
     ("clave de arranque desconocida", "unknown startup key"),
@@ -308,9 +312,26 @@ const REASONS: &[(&str, &str)] = &[
     ("la respuesta tarda demasiado", "the answer takes too long"),
 ];
 
+/// Lo más que se enseña de un motivo: detrás de los de Windows viene a veces un informe entero.
+const MAX_REASON: usize = 280;
+
+/// En una línea y sin extenderse.
+fn brief(msg: &str) -> String {
+    let mut out = if msg.contains(['\n', '\r']) { msg.split_whitespace().collect::<Vec<_>>().join(" ") } else { msg.to_string() };
+    if let Some((cut, _)) = out.char_indices().nth(MAX_REASON) {
+        // Por una palabra entera, si hay alguna cerca.
+        let end = out[..cut].rfind(' ').filter(|i| cut - i < 60).unwrap_or(cut);
+        out.truncate(end);
+        out.truncate(out.trim_end_matches([' ', ',', ';', ':', '.']).len());
+        out.push('…');
+    }
+    out
+}
+
 /// Motivo de un fallo del motor en el idioma de la interfaz. Los de Windows ya vienen en el
 /// idioma del equipo y se dejan como están.
 pub fn reason(lang: Lang, msg: &str) -> String {
+    let msg = &*brief(msg);
     if lang == Lang::En {
         for (es, en) in REASONS.iter().chain(quarantine::REASONS) {
             let Some(rest) = msg.strip_prefix(es) else { continue };
@@ -445,8 +466,23 @@ mod tests {
         assert_eq!(of("contiene un programa instalado: Git").1, "Couldn't: it contains an installed program: Git");
         assert_eq!(of("Acceso denegado. (os error 5)").1, "Couldn't: Acceso denegado. (os error 5)");
         assert_eq!(reason(Lang::En, "Windows no contestó a tiempo: tarea no válida"), "Windows did not answer in time: not a valid task");
+        assert_eq!(reason(Lang::En, "Windows no dijo por qué: código 7"), "Windows did not say why: code 7");
         for (es, en) in REASONS.iter().chain(quarantine::REASONS) {
             assert_eq!(es.ends_with(' '), en.ends_with(' '), "{es}");
+        }
+    }
+
+    #[test]
+    fn un_motivo_larguisimo_no_llena_la_pantalla() {
+        let ps = "Checkpoint-Computer : No se puede ejecutar.\r\nEn línea: 1 Carácter: 32\r\n+ ... nce='Stop'; Checkpoint-Computer\r\n+   ~~~~\r\n";
+        for lang in [Lang::Es, Lang::En] {
+            assert_eq!(reason(lang, ps), "Checkpoint-Computer : No se puede ejecutar. En línea: 1 Carácter: 32 + ... nce='Stop'; Checkpoint-Computer + ~~~~");
+            let long = reason(lang, &"Acción denegada por el sistema. ".repeat(40));
+            assert!(long.ends_with("sistema…") || long.ends_with("el…") || long.ends_with("por…"), "{long}");
+            assert!(long.chars().count() <= MAX_REASON + 1 && !long.contains('\n'));
+            assert_eq!(reason(lang, &"ñ".repeat(900)).chars().count(), MAX_REASON + 1, "sin espacios por los que cortar");
+            // Lo corto se queda como está, espacios incluidos.
+            assert_eq!(reason(lang, "Acceso denegado. (os error 5) "), "Acceso denegado. (os error 5) ");
         }
     }
 

@@ -58,6 +58,9 @@ pub enum Why {
 
 /// Sin rastro del programa durante este tiempo: terminado.
 pub const SETTLE: Duration = Duration::from_secs(5);
+/// Sin procesos suyos durante este tiempo, aunque el programa siga ahí: terminado. Algunos se
+/// relevan, y entre que se cierra uno y se abre el siguiente no hay ninguno.
+pub const QUIET: Duration = Duration::from_secs(2);
 /// Sin entrada de desinstalación durante este tiempo, aunque quede la carpeta: terminado.
 pub const ENTRY_GRACE: Duration = Duration::from_secs(120);
 /// Lo más que se espera a que el usuario confirme en el lanzador.
@@ -70,11 +73,12 @@ pub struct UninstallWait {
     start: Instant,
     entry_since: Option<Instant>,
     all_since: Option<Instant>,
+    idle_since: Option<Instant>,
 }
 
 impl UninstallWait {
     pub fn new(kind: WaitKind, now: Instant) -> Self {
-        Self { kind, start: now, entry_since: None, all_since: None }
+        Self { kind, start: now, entry_since: None, all_since: None, idle_since: None }
     }
 
     /// Devuelve `Some` cuando hay que dejar de esperar. `running` es `None` si no hay
@@ -94,12 +98,15 @@ impl UninstallWait {
                 self.all_since.get_or_insert(now);
             }
         }
-        if self.kind == WaitKind::Process
-            && let Some(r) = running
-            && !r.main && r.helpers == 0 {
-            return Some(Why::Finished);
-        }
         let held = |since: Option<Instant>, d: Duration| since.is_some_and(|s| now.saturating_duration_since(s) >= d);
+        if self.kind == WaitKind::Process && running.is_some_and(|r| !r.main && r.helpers == 0) {
+            self.idle_since.get_or_insert(now);
+            if gone != Gone::No || held(self.idle_since, QUIET) {
+                return Some(Why::Finished);
+            }
+        } else {
+            self.idle_since = None;
+        }
         if held(self.all_since, SETTLE) {
             return Some(Why::Gone);
         }
@@ -223,7 +230,23 @@ mod tests {
         let mut w = UninstallWait::new(WaitKind::Process, t0);
         assert_eq!(w.tick(at(t0, 1), Gone::No, MAIN), None);
         assert_eq!(w.tick(at(t0, 2), Gone::No, HELPER), None);
-        assert_eq!(w.tick(at(t0, 3), Gone::No, NONE), Some(Why::Finished));
+        assert_eq!(w.tick(at(t0, 3), Gone::Entry, NONE), Some(Why::Finished));
+        // Si se canceló, el programa sigue ahí: se tarda un poco más en darlo por terminado.
+        let mut w = UninstallWait::new(WaitKind::Process, t0);
+        assert_eq!(w.tick(at(t0, 3), Gone::No, NONE), None);
+        assert_eq!(w.tick(at(t0, 4), Gone::No, NONE), None);
+        assert_eq!(w.tick(at(t0, 5), Gone::No, NONE), Some(Why::Finished));
+    }
+
+    #[test]
+    fn helpers_that_take_over_from_each_other() {
+        let t0 = Instant::now();
+        let mut w = UninstallWait::new(WaitKind::Process, t0);
+        assert_eq!(w.tick(at(t0, 1), Gone::No, NONE), None);
+        assert_eq!(w.tick(at(t0, 2), Gone::No, HELPER), None, "el siguiente ya está abierto");
+        assert_eq!(w.tick(at(t0, 60), Gone::No, HELPER), None);
+        assert_eq!(w.tick(at(t0, 61), Gone::No, NONE), None, "la cuenta empieza de nuevo");
+        assert_eq!(w.tick(at(t0, 62), Gone::Entry, NONE), Some(Why::Finished));
     }
 
     #[test]

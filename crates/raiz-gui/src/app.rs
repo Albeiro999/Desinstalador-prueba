@@ -144,7 +144,10 @@ pub struct Hunter {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ToastKind {
+    /// Algo que se hizo.
     Info,
+    /// Algo que conviene saber.
+    Note,
     Error,
 }
 
@@ -275,7 +278,7 @@ impl RaizApp {
 
     pub fn toast(&mut self, ctx: &Context, kind: ToastKind, text: impl Into<String>) {
         let now = ctx.input(|i| i.time);
-        self.toasts.push(Toast { text: text.into(), kind, until: now + if kind == ToastKind::Error { 9.0 } else { 5.0 } });
+        self.toasts.push(Toast { text: text.into(), kind, until: now + if kind == ToastKind::Info { 5.0 } else { 9.0 } });
         if self.toasts.len() > 4 {
             self.toasts.remove(0);
         }
@@ -341,7 +344,7 @@ impl RaizApp {
                 crate::crash::log(&format!("Programa pedido: {name}."));
                 self.focus_program(&id);
                 if self.wizard.is_some() || self.batch.is_some() {
-                    self.toast(ctx, ToastKind::Info, self.lang.fill("Cuando acabes aquí, verás {} en la lista.", "When you finish here, you will see {} in the list.", &[&name]));
+                    self.toast(ctx, ToastKind::Note, self.lang.fill("Cuando acabes aquí, verás {} en la lista.", "When you finish here, you will see {} in the list.", &[&name]));
                 }
             }
             Msg::Show(path) => {
@@ -461,7 +464,7 @@ impl RaizApp {
     pub fn restore_notes(&mut self, ctx: &Context, rep: &raiz_core::quarantine::RestoreReport) {
         let lang = self.lang;
         if rep.needs_reboot {
-            self.toast(ctx, ToastKind::Info, lang.pick("Reinicia Windows para terminar de devolverlo.", "Restart Windows to finish putting it back."));
+            self.toast(ctx, ToastKind::Note, lang.pick("Reinicia Windows para terminar de devolverlo.", "Restart Windows to finish putting it back."));
         }
         if let Some((place, why)) = rep.failed.first() {
             let more = rep.failed.len() - 1;
@@ -632,7 +635,11 @@ impl RaizApp {
         egui::Area::new(egui::Id::unique("toasts")).order(egui::Order::Tooltip).anchor(Align2::RIGHT_BOTTOM, vec2(-20.0, -20.0)).show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             for (i, toast) in self.toasts.iter().enumerate() {
-                let (icon, color) = if toast.kind == ToastKind::Error { (icons::WARNING_CIRCLE, p.danger) } else { (icons::CHECK_CIRCLE, p.accent) };
+                let (icon, color) = match toast.kind {
+                    ToastKind::Info => (icons::CHECK_CIRCLE, p.accent),
+                    ToastKind::Note => (icons::INFO, p.info),
+                    ToastKind::Error => (icons::WARNING_CIRCLE, p.danger),
+                };
                 let frame = Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border)).corner_radius(12).inner_margin(Margin::symmetric(14, 11)).shadow(kit::shadow(&p));
                 let r = frame.show(ui, |ui| {
                     ui.set_max_width(400.0);

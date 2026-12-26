@@ -13,8 +13,17 @@ pub fn capital(s: &str) -> String {
 
 /// Un fallo del motor dicho como una frase entera.
 pub fn fail(lang: Lang, why: &str) -> String {
-    let text = capital(reason(lang, why).trim());
-    if text.ends_with(['.', '!', '?', ')']) { text } else { text + "." }
+    ended(capital(reason(lang, why).trim()))
+}
+
+/// Por qué se desinstala sin el punto de restauración que se pidió.
+pub fn no_restore_point(lang: Lang, why: &str) -> String {
+    ended(lang.fill("Sin punto de restauración: {}", "No restore point: {}", &[&reason(lang, why).trim()]))
+}
+
+/// Con su punto, si no acaba ya en algo que lo valga.
+fn ended(text: String) -> String {
+    if text.ends_with(['.', '!', '?', ')', '…']) { text } else { text + "." }
 }
 
 use crate::icons;

@@ -105,8 +105,12 @@ impl RaizApp {
                 self.settings.permanent_delete = false;
             }
         }
+        let points = match self.engine.no_restore_points() {
+            Some(why) => lang.fill("Ahora no se puede: {}.", "Not possible now: {}.", &[&i18n::reason(lang, &why)]),
+            None => lang.pick("Tarda un minuto. Sirve para volver atrás todo Windows si algo sale mal.", "Takes a minute. It lets you roll back all of Windows if something goes wrong.").to_string(),
+        };
         let s = &mut self.settings;
-        switch_row(ui, lang.pick("Crear antes un punto de restauración", "Create a restore point first"), lang.pick("Tarda un minuto. Sirve para volver atrás todo Windows si algo sale mal.", "Takes a minute. It lets you roll back all of Windows if something goes wrong."), &mut s.restore_point);
+        switch_row(ui, lang.pick("Crear antes un punto de restauración", "Create a restore point first"), &points, &mut s.restore_point);
         switch_row(ui, lang.pick("Marcar también lo que «parece suyo»", "Also tick what “looks like it belongs to it”"), lang.pick("Quita más, pero revisa la lista antes de aceptar.", "Removes more, but check the list before you accept."), &mut s.select_medium);
         switch_row(ui, lang.pick("Enseñar los componentes", "Show components"), lang.pick("Piezas que usan otros programas, como Visual C++ o .NET. Mejor no quitarlas.", "Parts that other programs use, like Visual C++ or .NET. Better not to remove them."), &mut s.show_components);
     }
@@ -126,7 +130,7 @@ impl RaizApp {
         let exe = std::env::current_exe().unwrap_or_default().to_string_lossy().into_owned();
         if on && winpath::is_within(&exe, &p.dirs.temp) {
             // Abierta desde dentro del ZIP: el menú apuntaría a una copia que Windows borra.
-            self.toast(ctx, ToastKind::Info, lang.pick("Raíz está en una carpeta temporal. Sácala del ZIP a una carpeta tuya y prueba otra vez.", "Raíz is in a temporary folder. Take it out of the ZIP into a folder of yours and try again."));
+            self.toast(ctx, ToastKind::Note, lang.pick("Raíz está en una carpeta temporal. Sácala del ZIP a una carpeta tuya y prueba otra vez.", "Raíz is in a temporary folder. Take it out of the ZIP into a folder of yours and try again."));
             return;
         }
         if let Err(e) = menu::set(&p, &exe, menu_text(lang), on) {
