@@ -1,0 +1,53 @@
+name: Lo mismo en Windows 11 de escritorio (temporal)
+on:
+  push:
+    paths: ['.github/ejecucion.txt', '.github/workflows/temporal6.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  GH_TOKEN: ${{ github.token }}
+jobs:
+  e2e:
+    runs-on: windows-11-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - shell: pwsh
+        run: |
+          $id = (Get-Content .github/ejecucion.txt).Trim()
+          $sha = gh run view $id -R $env:GITHUB_REPOSITORY --json headSha -q .headSha
+          git fetch -q --depth 1 origin $sha
+          git checkout -q $sha
+          gh run download $id -R $env:GITHUB_REPOSITORY -n raiz-windows-x64 -D target\release
+      - shell: pwsh
+        run: ./.github/scripts/e2e.ps1 -Cli target\release\raiz-cli.exe
+  instalador:
+    runs-on: windows-11-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - shell: pwsh
+        run: |
+          $id = (Get-Content .github/ejecucion.txt).Trim()
+          $sha = gh run view $id -R $env:GITHUB_REPOSITORY --json headSha -q .headSha
+          git fetch -q --depth 1 origin $sha
+          git checkout -q $sha
+          gh run download $id -R $env:GITHUB_REPOSITORY -n raiz-instalador -D dist
+          gh run download $id -R $env:GITHUB_REPOSITORY -n raiz-windows-x64 -D target\release
+      - name: Tamaños que no cuadran con los que apunta cada programa
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $j = target\release\raiz-cli.exe list --json --all | ConvertFrom-Json
+          "programas: $($j.Count)"
+          foreach ($x in $j) {
+            $a = [double]$x.program.estimated_size; $b = [double]$x.stats.size_bytes
+            if (($a -gt 5MB -or $b -gt 5MB) -and ($b -lt $a / 5 -or $b -gt $a * 5)) {
+              "{0,-46} apuntado {1,9:N1} MB  medido {2,9:N1} MB  {3} | {4}" -f $x.program.name.Substring(0, [Math]::Min(46, $x.program.name.Length)), ($a / 1MB), ($b / 1MB), $x.program.id, $x.program.install_location
+            }
+          }
+      - shell: pwsh
+        run: ./.github/scripts/installer-test.ps1 -Setup dist\Raiz-instalador.exe
+      - shell: pwsh
+        run: ./.github/scripts/smoke-test.ps1

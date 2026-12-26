@@ -7,6 +7,8 @@ import win32api, win32con, win32gui, win32process
 from PIL import ImageGrab
 
 EXE, OUT = sys.argv[1], sys.argv[2]
+TEMA = os.environ.get("TEMA") or "light"
+PUNTO = os.environ.get("PUNTO") or "no"  # si: se crea; apagado: protección apagada; no: este Windows no los tiene
 os.makedirs(OUT, exist_ok=True)
 MAL = []
 T0 = time.time()
@@ -174,8 +176,27 @@ def en_lista(patron):
 def contesta(palabra, para):
     """Contesta que sí a las ventanas del desinstalador del programa, como haría quien está delante."""
     vistas = set()
+    otras = {}
     while not para.is_set():
         def una(v, _):
+            titulo = win32gui.GetWindowText(v)
+            # Las que pinta el propio programa: se les da al botón marcado, con Intro.
+            if win32gui.IsWindowVisible(v) and win32gui.GetClassName(v) != "#32770" and palabra.lower() in titulo.lower() and v != h:
+                otras[v] = otras.get(v, 0) + 1
+                if otras[v] == 1:
+                    di("otra ventana:", repr(titulo), win32gui.GetClassName(v), win32gui.GetWindowRect(v))
+                    return
+                if otras[v] == 2:
+                    foto(f"otra-{palabra}-{len(otras)}")
+                if otras[v] < 6 and win32gui.IsWindowEnabled(v):
+                    try:
+                        win32gui.SetForegroundWindow(v)
+                    except Exception:
+                        pass
+                    time.sleep(0.3)
+                    if win32gui.GetForegroundWindow() == v:
+                        tecla(win32con.VK_RETURN)
+                return
             if win32gui.IsWindowVisible(v) and win32gui.GetClassName(v) == "#32770" and palabra.lower() in win32gui.GetWindowText(v).lower():
                 for boton in (6, 1):  # Sí, Aceptar
                     b = win32gui.GetDlgItem(v, boton) if boton else 0
@@ -213,17 +234,40 @@ def ficha(n):
     time.sleep(0.6)
     foto("0-ficha-" + "".join(c for c in n if c.isalnum()))
     toca("Desinstalar: " + n, tipo="ButtonControl", seg=20)
-    if not espera("Sin preguntas", seg=90):
+    if not espera("Crear antes un punto", "Sin punto de restauración", seg=90):
         raise Falta("la primera pantalla")
 
 
-def restos(n, foto_n):
+FRASE = {"apagado": "Sin punto de restauración: la protección del sistema está apagada en Windows.", "no": "Sin punto de restauración: este Windows no tiene puntos de restauración."}
+
+
+def punto(seg=60):
+    """El punto de restauración: o se crea de verdad, o se dice en una frase por qué no."""
+    if PUNTO != "si":
+        x = espera("Sin punto de restauración", seg=seg)
+        foto("sin-punto")
+        comprueba(f"dice en una frase que no hay punto de restauración: {x and x[0]!r}", bool(x) and x[0] == FRASE[PUNTO])
+
+
+def punto_creado(n):
+    if PUNTO == "si":
+        out = subprocess.run(["powershell.exe", "-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-ComputerRestorePoint | ForEach-Object Description"], capture_output=True).stdout.decode("utf-8", "replace").split("\r\n")
+        comprueba(f"Windows tiene el punto de restauración: {out}", any(d.startswith("Raíz: antes de desinstalar " + n) for d in out))
+
+
+def tiene_app(n):
+    out = subprocess.run(["powershell.exe", "-NoProfile", "-Command", f"(Get-AppxPackage *{n}*).Name"], capture_output=True).stdout.decode("utf-8", "replace").strip()
+    return out or None
+
+
+def restos(n, foto_n, sigue=en_lista):
     x = espera("Quitar 1", "Quitar 2", "Quitar 3", "Quitar 4", "Quitar 5", "Quitar 6", "Quitar 7", "Quitar 8", "Quitar 9", "Terminar sin quitar nada", "Volver a intentarlo", seg=200, tipo="ButtonControl")
     foto(foto_n + "-restos")
     di("restos:", x and x[0], "|", [t for t, *_ in nodos() if t][6:60])
     if not x:
         raise Falta("los restos")
-    comprueba(f"{n} ya no está en la lista de Windows", not en_lista(n))
+    comprueba(f"{n} ya no está en la lista de Windows", not sigue(n))
+    comprueba("a la primera", x[0] != "Volver a intentarlo")
     toca(x[0], exacto=True, tipo="ButtonControl")
     if not espera("Listo", seg=90, exacto=True, tipo="ButtonControl"):
         raise Falta("el final")
@@ -243,7 +287,9 @@ def uno():
     toca("Desinstalar", exacto=True, tipo="ButtonControl")
     time.sleep(2)
     foto("u3-desinstalando")
+    punto()
     restos("Notepad++", "u4")
+    punto_creado("Notepad++")
     comprueba("su carpeta tampoco está", not os.path.exists(PF + r"\Notepad++\notepad++.exe"))
     toca("Listo", exacto=True, tipo="ButtonControl")
     di("=== Devolver")
@@ -255,6 +301,16 @@ def uno():
     foto("u6-devuelto")
     di("final:", [t for t, *_ in nodos() if t][:40])
     comprueba("los datos de Notepad++ han vuelto", os.path.exists(LOCAL + r"\Notepad++\cache\datos.bin"))
+    if PUNTO != "si":
+        # La segunda vez ya se sabe: la primera pantalla lo dice (se mira en la foto).
+        toca("Programas")
+        ficha("PuTTY")
+        foto("u7-segundo")
+        toca("Cerrar", tipo="ButtonControl")
+        time.sleep(1)
+        toca("Ajustes")
+        time.sleep(2)
+        foto("u8-ajustes")
 
 
 def ventana():
@@ -275,6 +331,25 @@ def ventana():
     foto("v3-lista")
 
 
+def tienda():
+    di("=== Una app de la Store")
+    n = "Microsoft Clipchamp"
+    di("instalada:", tiene_app("Clipchamp"))
+    datos = [d for d in os.listdir(LOCAL + r"\Packages") if "Clipchamp" in d]
+    di("sus datos:", datos)
+    ficha(n)
+    foto("s1-asistente")
+    toca("Desinstalar", exacto=True, tipo="ButtonControl")
+    time.sleep(3)
+    foto("s2-desinstalando")
+    restos(n, "s3", lambda _: tiene_app("Clipchamp"))
+    comprueba("su carpeta de datos tampoco está", not any("Clipchamp" in d for d in os.listdir(LOCAL + r"\Packages")))
+    punto_creado(n)
+    toca("Listo", exacto=True, tipo="ButtonControl")
+    time.sleep(3)
+    foto("s4-lista")
+
+
 def tanda():
     di("=== 7-Zip y PuTTY, de una vez")
     for n in ("7-Zip", "PuTTY"):
@@ -288,6 +363,7 @@ def tanda():
     toca("Desinstalar", exacto=True, tipo="ButtonControl")
     time.sleep(4)
     foto("t3-tanda")
+    punto()
     para = threading.Event()
     for n in ("7-Zip", "PuTTY", "Windows Installer"):
         threading.Thread(target=contesta, args=(n, para), daemon=True).start()
@@ -299,6 +375,7 @@ def tanda():
     if not x:
         raise Falta("el final de la tanda")
     comprueba("7-Zip y PuTTY ya no están", not en_lista("7-Zip") and not en_lista("PuTTY"))
+    punto_creado("7-Zip")
     toca("Volver a la lista", exacto=True)
     time.sleep(2)
     foto("t5-lista")
@@ -309,12 +386,12 @@ for n in ("Notepad++", "WinSCP", "PuTTY", "7-Zip"):
     di("instalado:", en_lista(n))
     os.makedirs(LOCAL + "\\" + n + r"\cache", exist_ok=True)
     open(LOCAL + "\\" + n + r"\cache\datos.bin", "w").write("x" * 3_000_000)
-p, h = abrir("light", "es")
+p, h = abrir(TEMA, "es")
 time.sleep(8)
 toca("Programas")
 time.sleep(2)
 try:
-    {"uno": uno, "ventana": ventana, "tanda": tanda}[FLUJO]()
+    {"uno": uno, "ventana": ventana, "tanda": tanda, "tienda": tienda}[FLUJO]()
 except Falta as e:
     comprueba(f"no se pudo seguir: {e}", False)
     foto("parado")

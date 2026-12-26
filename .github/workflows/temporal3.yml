@@ -7,23 +7,43 @@ permissions:
   actions: read
 jobs:
   usar:
-    runs-on: windows-latest
-    timeout-minutes: 14
+    runs-on: ${{ matrix.so }}
+    name: ${{ matrix.flujo }} en ${{ matrix.so }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        flujo: [uno, ventana, tanda]
+        include:
+          - { flujo: uno, so: windows-latest, punto: 'no', tema: light }
+          - { flujo: ventana, so: windows-latest, punto: 'no', tema: light }
+          - { flujo: tanda, so: windows-latest, punto: 'no', tema: light }
+          - { flujo: uno, so: windows-11-arm, punto: si, tema: dark }
+          - { flujo: ventana, so: windows-11-arm, punto: si, tema: light }
+          - { flujo: tanda, so: windows-11-arm, punto: apagado, tema: dark }
+          - { flujo: tienda, so: windows-11-arm, punto: si, tema: light }
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          architecture: x64
       - shell: pwsh
+        if: matrix.flujo != 'tienda'
         run: |
-          foreach ($p in "notepadplusplus.install --version 8.7.1", "winscp.install --version 6.3.5", "putty.install --version 0.81.0", "7zip.install --version 24.8.0") {
+          foreach ($p in "notepadplusplus.install --version 8.7.1", "winscp.install --version 6.3.5", "putty.install --version 0.81.0") {
             foreach ($i in 1..3) { Invoke-Expression "choco install $p -y --no-progress --force" | Select-Object -Last 3; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep 10 }
           }
           exit 0
+      - if: matrix.punto == 'apagado'
+        shell: powershell
+        run: |
+          Enable-ComputerRestore -Drive "C:\"
+          Disable-ComputerRestore -Drive "C:\"
       - shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          PUNTO: ${{ matrix.punto }}
+          TEMA: ${{ matrix.tema }}
         run: |
           gh run download (Get-Content .github/ejecucion.txt).Trim() -R $env:GITHUB_REPOSITORY -n raiz-windows-x64 -D nueva
           python -m pip install -q uiautomation pywin32 pillow
@@ -35,5 +55,5 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: ventana-usar-${{ matrix.flujo }}
+          name: ventana-usar-${{ matrix.flujo }}-${{ matrix.so }}
           path: capturas/
