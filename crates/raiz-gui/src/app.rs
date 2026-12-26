@@ -596,7 +596,6 @@ impl RaizApp {
 
     // ------------------------------------------------------------ ventana
 
-    /// Busca de qué programa es el archivo que se pidió enseñar.
     /// Enseña de qué programa es un archivo. Si aún no se sabe qué hay instalado, espera.
     fn look_for(&mut self, path: String) {
         self.pending = Some(path);
@@ -607,6 +606,7 @@ impl RaizApp {
         self.toast(ctx, ToastKind::Error, self.lang.pick("Eso no es de ningún programa de la lista.", "That does not belong to any program in the list."));
     }
 
+    /// Busca de qué programa es el archivo que espera, si ya se conoce la lista.
     fn look_pending(&mut self) {
         if let Some(path) = self.pending.take_if(|_| self.inv.loaded) {
             self.ask = self.next_id();
