@@ -64,10 +64,10 @@ The programs that open with Windows, with a switch for each one. If one is bette
 
 And also:
 
-- **Right-click → “Uninstall with Raíz”** on any program or shortcut. You can also drag it onto the window (even the icon of a Steam game), or point at a program that is open.
+- **Right-click → “Uninstall with Raíz”** on any program or shortcut. You can also drag it onto the window (even the icon of a Steam game or a Store app), or point at a program that is open.
 - **Programs that are hard to uninstall.** If their uninstaller no longer works, Raíz removes them without it.
 - **Steam, Epic or Ubisoft games.** It asks their launcher and waits until it is done.
-- **Microsoft Store apps**, including the ones that come with Windows. When you remove them, Windows keeps a copy on the disk (the one of Photos can be over 600 MB). If nobody else uses the app on that computer, Raíz deletes it too.
+- **Microsoft Store apps**, including the ones that come with Windows. When you remove them, Windows keeps a copy on the disk (the Photos one can be over 600 MB). If nobody else uses the app on that computer, Raíz deletes it too.
 - **History** of everything you removed and the space you got back.
 - In English and Spanish, with light and dark themes, larger text, and keyboard or screen reader support.
 
@@ -96,7 +96,7 @@ Rather not install anything? Download **[Raiz-portable.zip](https://github.com/A
 
 **When is the space freed?** What the program's own uninstaller deletes, right away. The leftovers Raíz keeps just in case, after 7 days: it tells you when you open it and deletes them the next time, with a day's grace. Or sooner, if you empty them in **History**.
 
-**Can I get back a program I removed?** Its settings and files, yes, from **History**. The program itself has to be installed again.
+**Can I get back a program I removed?** What Raíz removed (its settings, its folders…), yes, from **History**. The program itself has to be installed again, and what its own uninstaller deletes does not come back.
 
 **Why does it ask for administrator rights?** Because many programs are installed for the whole PC, and Windows won't let those be removed without them.
 

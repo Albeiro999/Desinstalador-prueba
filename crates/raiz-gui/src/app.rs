@@ -380,6 +380,7 @@ impl RaizApp {
                 self.hunter = None;
                 match program {
                     Some(id) => self.focus_program(&id),
+                    None if picked && !self.inv.complete => self.toast(ctx, ToastKind::Note, self.lang.pick("Aún faltan las apps de la Store por mirar. Prueba otra vez en un momento.", "Still looking at the Store apps. Try again in a moment.")),
                     None if picked => self.toast(ctx, ToastKind::Error, self.lang.pick("Esa ventana no es de ningún programa de la lista.", "That window does not belong to any program in the list.")),
                     None => {}
                 }
@@ -395,6 +396,14 @@ impl RaizApp {
             Msg::Show(path) => {
                 self.pending = path.or(self.pending.take());
                 self.look_pending();
+            }
+            Msg::NotYet(path) => {
+                self.pending.get_or_insert(path);
+                if self.inv.complete {
+                    self.look_pending();
+                } else {
+                    self.toast(ctx, ToastKind::Note, self.lang.pick("Mirando si es de una app de la Store…", "Checking whether it belongs to a Store app…"));
+                }
             }
             Msg::Dropped(None) => self.toast(ctx, ToastKind::Error, self.lang.pick("Ese archivo no es de ningún programa de la lista.", "That file does not belong to any program in the list.")),
             Msg::Wiz(wid, m) => self.on_wiz_msg(ctx, wid, m),
@@ -434,6 +443,7 @@ impl RaizApp {
                 self.inv.programs.retain(|p| !p.is_store());
                 self.inv.programs.extend(list);
                 self.inv.complete = true;
+                self.look_pending();
                 // Lo que se esté limpiando no se interrumpe con otra búsqueda.
                 if self.cleanup.busy() {
                     self.load_startup();
@@ -499,7 +509,7 @@ impl RaizApp {
                 self.restore_notes(ctx, &rep);
                 self.reload_inventory();
             }
-            QOp::Deleted { name, result: Ok(b), .. } => self.toast(ctx, ToastKind::Info, lang.fill("Vaciado lo de {}: {} liberados.", "Emptied {}: {} freed.", &[&name, &fmt_size(lang, b)])),
+            QOp::Deleted { name, result: Ok(b), .. } => self.toast(ctx, ToastKind::Info, lang.fill("Vaciado lo de {}: {} liberados.", "Emptied what was kept from {}: {} freed.", &[&name, &fmt_size(lang, b)])),
             QOp::AllDeleted(Ok(b)) => self.toast(ctx, ToastKind::Info, lang.fill("Todo vacío: {} liberados.", "All emptied: {} freed.", &[&fmt_size(lang, b)])),
             QOp::Restored { result: Err(e), .. } | QOp::Deleted { result: Err(e), .. } | QOp::AllDeleted(Err(e)) => self.toast(ctx, ToastKind::Error, i18n::fail(lang, &e)),
         }
@@ -586,7 +596,7 @@ impl RaizApp {
     /// Busca de qué programa es el archivo que se pidió enseñar.
     fn look_pending(&mut self) {
         if let Some(path) = self.pending.take_if(|_| self.inv.loaded) {
-            worker::lookup_path(self.engine.clone(), self.tx.clone(), self.inv.programs.clone(), path);
+            worker::lookup_path(self.engine.clone(), self.tx.clone(), self.inv.programs.clone(), self.inv.complete, path);
         }
     }
 
@@ -825,7 +835,7 @@ impl RaizApp {
                 true,
             ),
             Confirm::EmptyOne { name, .. } => (
-                lang.fill("¿Vaciar lo de {}?", "Empty {}?", &[name]),
+                lang.fill("¿Vaciar lo de {}?", "Empty what is kept from {}?", &[name]),
                 lang.pick("Ya no se podrá devolver a su sitio.", "It can no longer be put back.").to_string(),
                 lang.pick("Vaciar", "Empty"),
                 cancel,

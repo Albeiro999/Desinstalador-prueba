@@ -17,6 +17,8 @@ pub struct ShellLink {
     pub volume_serial: Option<u32>,
     /// De Windows Installer: se repara solo y su destino no es una ruta normal.
     pub advertised: bool,
+    /// Abre una app de la Store, que no tiene ruta: su familia (`Nombre_firma`).
+    pub app: Option<String>,
     /// El destino solo está escrito con la página de códigos de Windows y tiene letras que no
     /// son ASCII: hasta traducirlo ([`read`]), `target` puede estar mal.
     pub raw_target: Option<Vec<u8>>,
@@ -89,6 +91,19 @@ fn string_data(b: &[u8], off: usize, unicode: bool) -> Option<(String, usize)> {
 }
 
 /// Destino y disco. Prefiere el texto Unicode; el otro depende del idioma de Windows.
+/// La familia de la app de la Store que se nombre en `b`, donde va como `Nombre_firma!App` en
+/// UTF-16. La firma son siempre 13 letras minúsculas o cifras, y el nombre no pasa de 50.
+fn store_family(b: &[u8]) -> Option<String> {
+    let at = |i: usize| b.get(i..i + 2).filter(|u| u[1] == 0).map(|u| u[0]);
+    (0..b.len()).filter(|&i| at(i) == Some(b'!')).find_map(|end| {
+        let back: Vec<u8> = (1..=64).map_while(|n| at(end.checked_sub(2 * n)?).filter(|c| c.is_ascii_alphanumeric() || b"._-".contains(c))).collect();
+        let family = String::from_utf8(back.into_iter().rev().collect()).ok()?;
+        let (name, sign) = family.rsplit_once('_')?;
+        let ours = !name.is_empty() && sign.len() == 13 && sign.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit());
+        ours.then_some(family)
+    })
+}
+
 fn parse_link_info(b: &[u8], base: usize, link: &mut ShellLink) -> Option<()> {
     let size = u32_at(b, base)? as usize;
     let info = b.get(base..base.checked_add(size)?)?;
@@ -166,6 +181,7 @@ pub fn parse(bytes: &[u8]) -> Option<ShellLink> {
 
     if flags & HAS_ID_LIST != 0 {
         let n = u16_at(bytes, off)? as usize;
+        link.app = bytes.get(off + 2..off + 2 + n).and_then(store_family);
         off = off.checked_add(2 + n)?;
     }
     if flags & HAS_LINK_INFO != 0 {
@@ -228,6 +244,10 @@ pub fn parse(bytes: &[u8]) -> Option<ShellLink> {
                 None => break,
             }
         }
+    }
+    // Hay quien los hace a mano: `explorer.exe shell:AppsFolder\Nombre_firma!App`.
+    if link.app.is_none() {
+        link.app = link.arguments.as_deref().and_then(|a| store_family(&a.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>()));
     }
     Some(link)
 }
@@ -342,9 +362,45 @@ pub fn build(target: &str, working_dir: Option<&str>, arguments: Option<&str>, i
     out
 }
 
+/// Uno como los que hace Windows para una app de la Store: sin ruta, solo con su identificador
+/// (`Nombre_firma!App`), que cae en una posición impar.
+#[cfg(test)]
+pub fn build_app(id: &str) -> Vec<u8> {
+    let mut list = vec![0x14, 0, 0x1F, 0x80, 0x9B];
+    for text in [id.split('!').next().unwrap_or(id), id] {
+        list.extend([0x1F, 0, 0, 0]);
+        list.extend((text.encode_utf16().count() as u32 + 1).to_le_bytes());
+        list.extend(utf16_z_bytes(text));
+    }
+    let mut out = HEADER_SIZE.to_le_bytes().to_vec();
+    out.extend(CLSID);
+    out.extend((HAS_ID_LIST | IS_UNICODE).to_le_bytes());
+    out.resize(HEADER_SIZE as usize, 0);
+    out.extend((list.len() as u16).to_le_bytes());
+    out.extend(list);
+    out.extend([0; 4]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn iconos_de_apps_de_la_store() {
+        let app = |id: &str| parse(&build_app(id)).unwrap().app;
+        assert_eq!(app("5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App").as_deref(), Some("5319275A.WhatsAppDesktop_cv1g1gvanyjgm"));
+        assert_eq!(app("windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel").as_deref(), Some("windows.immersivecontrolpanel_cw5n1h2txyewy"));
+        for other in ["Fotos de vacaciones!", "_cv1g1gvanyjgm!App", "Foto_CV1G1GVANYJGM!App", "Foto_cv1g1gvanyjg!App", "Foto_cv1g1gvanyjgm", "!"] {
+            assert_eq!(app(other), None, "{other}");
+        }
+        let by_hand = |args: &str| parse(&build(r"C:\Windows\explorer.exe", None, Some(args), None)).unwrap().app;
+        assert_eq!(by_hand(r"shell:AppsFolder\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify").as_deref(), Some("SpotifyAB.SpotifyMusic_zpdnekdrzrea0"));
+        assert_eq!(by_hand(r"C:\Users\Ana"), None);
+        // Cortado por cualquier sitio, no falla.
+        let b = build_app("Acme.Foo_cv1g1gvanyjgm!App");
+        (0..b.len()).for_each(|n| drop(parse(&b[..n])));
+    }
 
     #[test]
     fn iconos_que_abren_una_direccion() {

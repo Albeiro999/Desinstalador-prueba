@@ -54,7 +54,7 @@ use windows_sys::Win32::UI::Shell::{
     FOLDERID_Videos, FOLDERID_Windows, SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify, SHGetKnownFolderPath,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DestroyIcon, GA_ROOT, GetAncestor, GetCursorPos, GetIconInfo, GetWindowThreadProcessId, HICON, HWND_BROADCAST,
+    DestroyIcon, FindWindowExW, GA_ROOT, GetAncestor, GetCursorPos, GetIconInfo, GetWindowThreadProcessId, HICON, HWND_BROADCAST,
     ICONINFO, PrivateExtractIconsW, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE, WindowFromPoint,
 };
 use windows_sys::core::GUID;
@@ -869,6 +869,11 @@ fn pid_under_cursor() -> Option<u32> {
         let target = if root.is_null() { hwnd } else { root };
         let mut pid = 0u32;
         GetWindowThreadProcessId(target, &mut pid);
+        // El marco de muchas apps de la Store es de Windows: la app es la ventana que lleva dentro.
+        let app = FindWindowExW(target, std::ptr::null_mut(), to_wide("Windows.UI.Core.CoreWindow").as_ptr(), std::ptr::null());
+        if !app.is_null() {
+            GetWindowThreadProcessId(app, &mut pid);
+        }
         if pid == 0 { None } else { Some(pid) }
     }
 }
@@ -1849,6 +1854,18 @@ mod tests {
         println!("{} la tienen {users:?}", app.full_name);
         assert!(users.iter().all(|s| s.starts_with("S-1-")), "{users:?}");
         assert_eq!(WinSystem.store_app_users("Raiz.NoExiste_1.0.0.0_x64__8wekyb3d8bbwe").unwrap(), Vec::<String>::new());
+    }
+
+    /// El icono de una app, hecho por Windows: no lleva ninguna ruta, pero dice cuál es.
+    #[test]
+    fn icono_de_una_app_de_la_store() {
+        let p = platform().unwrap();
+        let path = format!(r"{}\raiz-icono-{}.lnk", p.dirs.temp, std::process::id());
+        // La de Configuración está en todos los Windows.
+        powershell_do(r"$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:RAIZ_ARG); $s.TargetPath = 'shell:AppsFolder\windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel'; $s.Save()", &path).unwrap();
+        let link = crate::lnk::read(&p, &path);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(link.map(|l| (l.app, l.target)), Some((Some("windows.immersivecontrolpanel_cw5n1h2txyewy".into()), None)));
     }
 
     #[test]

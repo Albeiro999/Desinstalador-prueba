@@ -48,7 +48,7 @@ The same name isn't always enough. `Google\Chrome` doesn't belong to “Chrome R
 - **What another installed program uses.** It stays, and Raíz tells you which program needs it.
 - **Shared folders**, such as audio plug-in folders, or a maker's folder with more programs inside.
 - **Your folders.** Your user folder, Documents, Downloads, OneDrive and AppData are never removed. Inside them it only offers the program's own folder and, if that is in Documents, unticked.
-- **What is yours.** Saved games, bookmarks, passwords, mail, messages, wallets and documents get their own section, unticked. If you choose to remove them, they are kept until you delete them yourself.
+- **What is yours.** Saved games, bookmarks, passwords, mail, messages, wallets and documents get their own section, unticked. If you choose to remove them, they are kept until you delete them yourself, unless you have turned on “Delete permanently” in **Settings**.
 - **What it can't read.** A denied permission, a missing drive or an odd path mean “unknown”, and the unknown is never offered.
 
 The rules are checked while searching and again right before removing.
@@ -103,7 +103,7 @@ Its uninstaller takes it all away. If something is still kept just in case, it a
 
 ## What it doesn't do
 
-It doesn't remove drivers or Windows components, doesn't “clean the registry” in general, and doesn't promise to speed up your PC. Those things break more than they fix.
+On its own it doesn't remove drivers or Windows components, it doesn't “clean the registry” in general, and it doesn't promise to speed up your PC. Those things break more than they fix. If a driver comes with its own uninstaller, like NVIDIA's, it is in the list and it's up to you.
 
 It also has no say in what each program's own uninstaller does. Some, like Notepad++'s, delete the settings too when told not to ask, and that doesn't go through Raíz: it can't be put back. If you want to keep them, leave “No questions” unticked and answer yourself.
 

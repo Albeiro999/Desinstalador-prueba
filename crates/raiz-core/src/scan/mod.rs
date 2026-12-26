@@ -792,6 +792,12 @@ impl<'a> Ctx<'a> {
     fn consider_shortcut(&mut self, e: &FsEntry, msi: Option<&str>) {
         let Some(link) = lnk::read(self.p, &e.path) else { return };
         let target = Target::Path { path: e.path.clone(), is_dir: false };
+        if let (Some(app), Some(mine)) = (&link.app, &self.prog.store) {
+            if app.eq_ignore_ascii_case(&mine.family_name) {
+                self.add(LeftoverKind::Shortcut, target, Confidence::High, Evidence::ShortcutTarget { target: self.prog.name.clone() });
+            }
+            return;
+        }
         // Si abre otro programa que está ahí, la carpeta de trabajo o el icono no bastan.
         let opens: Vec<String> = [&link.target, &link.env_target].into_iter().flatten().map(|t| self.p.expand_path(t)).collect();
         let other = opens.iter().any(|t| !self.in_anchor(t) && !is_system_path(self.p, t) && !is_interpreter(t) && cmdline::is_file(self.p, t));
@@ -1396,6 +1402,7 @@ impl<'a> Ctx<'a> {
         } else {
             (0, 0)
         };
+        let shared = (left_bytes > 0 || self.excluded.iter().any(|x| x.reason == ExcludeReason::OtherAccount)) && others_have() == Some(true);
         ScanReport {
             program_id: self.prog.id.clone(),
             program_name: self.prog.name.clone(),
@@ -1405,7 +1412,7 @@ impl<'a> Ctx<'a> {
             duration_ms: started.elapsed().as_millis() as u64,
             uninstaller_bytes,
             left_bytes,
-            shared: left_bytes > 0 && others_have() == Some(true),
+            shared,
         }
     }
 

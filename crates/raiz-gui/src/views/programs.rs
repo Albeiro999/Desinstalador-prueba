@@ -426,6 +426,10 @@ impl RaizApp {
                     let hits = |f: Filter| self.inv.programs.iter().filter(|q| f.matches(&self.inv, q, self.settings.show_components) && named(q, &query)).count();
                     // Puede estar, pero no en este filtro.
                     let Some((to, n)) = [Filter::All, Filter::Components].into_iter().map(|f| (f, hits(f))).find(|(_, n)| *n > 0) else {
+                        // Las apps de la Store tardan más en llegar: puede ser una de ellas.
+                        if !self.inv.complete {
+                            return kit::waiting(ui, lang.pick("Mirando las apps de la Store…", "Looking at the Store apps…"));
+                        }
                         return kit::empty(ui, "lupa", lang.pick("Nada con ese nombre", "Nothing with that name"), lang.pick("Prueba con otra palabra, o arrastra aquí el acceso directo del programa.", "Try another word, or drag the program's shortcut here."));
                     };
                     let text = lang.count(n, ("programa coincide", "programas coinciden"), ("program matches", "programs match"));

@@ -290,7 +290,7 @@ impl RaizApp {
                     toast = Some((ToastKind::Error, i18n::fail(lang, &e)));
                 }
             },
-            WizMsg::WindowNotFound => toast = Some((ToastKind::Note, lang.pick("No encuentro ninguna ventana suya. Mira en la barra de tareas.", "I can't find any window of it. Look at the taskbar.").into())),
+            WizMsg::WindowNotFound => toast = Some((ToastKind::Note, lang.pick("No encuentro ninguna ventana suya. Mira en la barra de tareas.", "I can't find any of its windows. Look at the taskbar.").into())),
         }
         if let Some((k, m)) = toast {
             self.toast(ctx, k, m);
@@ -744,7 +744,7 @@ impl RaizApp {
         let things = lang.count(n, ("cosa", "cosas"), ("thing", "things"));
         let name = kit::truncate_chars(&wz.prog.name, 60);
         let (title, sub) = match mode {
-            _ if n == 0 && mode == Mode::Look => (lang.fill("{} no tiene raíces", "{} has no roots", &[&name]), lang.pick("Raíz no encuentra nada suyo en el equipo.", "Raíz finds nothing of it on the computer.").to_string()),
+            _ if n == 0 && mode == Mode::Look => (lang.fill("{} no tiene raíces", "{} has no roots", &[&name]), lang.pick("Raíz no encuentra nada suyo en el equipo.", "Raíz finds nothing that belongs to it on the computer.").to_string()),
             Mode::Look => (lang.fill("Las raíces de {}", "The roots of {}", &[&name]), lang.fill("{} por el equipo que ocupan {}. Pasa el ratón por la lista o por el dibujo.", "{} around the computer taking up {}. Hover the list or the drawing.", &[&things, &fmt_size(lang, bytes)])),
             _ if n == 0 => (lang.pick("Sin restos", "No leftovers").to_string(), String::new()),
             _ if forced => (lang.fill("{} de {}", "{} from {}", &[&things, &name]), lang.pick("Lo marcado es suyo con seguridad. Quítalo y el programa desaparece.", "What is ticked surely belongs to it. Remove it and the program is gone.").to_string()),
@@ -810,15 +810,17 @@ impl RaizApp {
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             kit::title(ui, &lang.fill("{} ya no está", "{} is gone", &[&name]), 29.0);
             let left = wz.report.as_ref().map_or(0, |r| r.items.iter().filter(|i| !i.selected).count());
-            let stays = wz.report.as_ref().filter(|r| r.left_bytes > 0).map(|r| (r.shared, fmt_size(lang, r.left_bytes)));
-            if let Some((shared, size)) = &stays {
-                kit::dim(ui, if *shared {
-                    lang.fill("Ya no está en tu cuenta. Otra cuenta la usa: sus archivos ({}) siguen en el disco.", "It is gone from your account. Another one uses it: its files ({}) stay on the disk.", &[size])
-                } else {
-                    lang.fill("Windows todavía guarda sus archivos ({}) en el disco.", "Windows still keeps its files ({}) on the disk.", &[size])
-                });
+            let size = fmt_size(lang, wz.report.as_ref().map_or(0, |r| r.left_bytes));
+            let stays = match wz.report.as_ref().map_or(Stays::Nothing, |r| r.stays()) {
+                Stays::Nothing => String::new(),
+                Stays::OtherAccount => lang.fill("Ya no está en tu cuenta. Otra cuenta la usa: sus archivos ({}) siguen en el disco.", "It is gone from your account. Another one uses it: its files ({}) stay on the disk.", &[&size]),
+                Stays::Files => lang.fill("Windows todavía guarda sus archivos ({}) en el disco.", "Windows still keeps its files ({}) on the disk.", &[&size]),
+                Stays::Common => lang.pick("Se queda lo que puede usar otra cuenta de este equipo.", "What another account on this computer may use stays.").to_string(),
+            };
+            if !stays.is_empty() {
+                kit::dim(ui, stays.as_str());
             }
-            let sub = if stays.is_some() && left == 0 {
+            let sub = if !stays.is_empty() && left == 0 {
                 String::new()
             } else if rec.items.is_empty() && left == 0 {
                 lang.pick("Su desinstalador no ha dejado nada. Limpio de raíz.", "Its uninstaller left nothing behind. Clean down to the root.").to_string()

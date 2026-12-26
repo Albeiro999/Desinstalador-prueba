@@ -676,9 +676,13 @@ impl Engine {
         let mut target = winpath::clean(path);
         let ext = winpath::extension(&target).unwrap_or_default();
         if ext == "lnk"
-            && let Some(link) = crate::lnk::read(&self.p, &target)
-            && let Some(t) = link.target.or(link.working_dir) {
-            target = self.p.expand_path(&t);
+            && let Some(link) = crate::lnk::read(&self.p, &target) {
+            if let Some(app) = link.app {
+                return programs.iter().position(|p| p.store.as_ref().is_some_and(|s| s.family_name.eq_ignore_ascii_case(&app)));
+            }
+            if let Some(t) = link.target.or(link.working_dir) {
+                target = self.p.expand_path(&t);
+            }
         } else if ext == "url"
             && let Some(link) = crate::lnk::read_url(&self.p, &target) {
             // El icono de un juego: dice cuál es, o usa el dibujo de su programa.
@@ -693,7 +697,8 @@ impl Engine {
         let mut best: Option<(usize, usize)> = None;
         for (i, prog) in programs.iter().enumerate() {
             let hosts = self.hosts(prog, programs).into_iter().filter(|h| h.owns(&t)).map(|h| h.dir);
-            for dir in self.program_dirs(prog, programs).into_iter().chain(hosts) {
+            let store = [prog.install_location.clone().filter(|_| prog.is_store()), crate::store::home(&self.p, prog)].into_iter().flatten();
+            for dir in self.program_dirs(prog, programs).into_iter().chain(hosts).chain(store) {
                 let d = winpath::norm(&dir);
                 if winpath::within_norm(&t, &d) && best.is_none_or(|(_, len)| d.len() > len) {
                     best = Some((i, d.len()));
@@ -816,6 +821,31 @@ mod tests {
         assert_eq!(freed(), 9000);
     }
 
+    /// Una app de la Store se reconoce por su ejecutable y por su icono del escritorio, que no lleva
+    /// ninguna ruta. Windows lo deja roto al quitarla: también es un resto.
+    #[test]
+    fn el_icono_de_una_app_de_la_store() {
+        let (dirs, fs, t) = (KnownDirs::standard("Ana"), MemFs::new(), std::time::SystemTime::now());
+        let icon = |name: &str| format!(r"C:\Users\Ana\Desktop\{name}.lnk");
+        for name in ["Chat", "Otra", "NoEsta"] {
+            fs.add_file_bytes(&icon(name), crate::lnk::build_app(&format!("Acme.{name}_cv1g1gvanyjgm!App")), t);
+        }
+        fs.add_file(r"C:\Program Files\WindowsApps\Chat\chat.exe", 1, t);
+        let e = Engine::new(Platform { reg: Arc::new(MemRegistry::new()), fs: Arc::new(fs), sys: Arc::new(NullSystem::default()), env: Arc::new(dirs.env_map()), dirs, demo: false });
+        let app = |name: &str| Program {
+            id: format!("store:{name}"),
+            name: name.into(),
+            source: ProgramSource::Store,
+            install_location: Some(format!(r"C:\Program Files\WindowsApps\{name}")),
+            store: Some(StoreInfo { full_name: format!("Acme.{name}_1_x64__cv1g1gvanyjgm"), family_name: format!("Acme.{name}_CV1G1GVANYJGM") }),
+            ..Default::default()
+        };
+        let all = [app("Chat"), app("Otra")];
+        assert_eq!([&icon("Chat"), &icon("Otra"), &icon("NoEsta"), r"C:\Program Files\WindowsApps\Chat\chat.exe", r"C:\Program Files\WindowsApps\x.exe"].map(|f| e.program_for_path(&all, f)), [Some(0), Some(1), None, Some(0), None]);
+        let r = e.scan(&all[0], &e.prepare(&all[0]), ScanMode::Forced, &|_| {});
+        assert_eq!(r.items.iter().map(|i| (i.location(), i.selected)).collect::<Vec<_>>(), [(icon("Chat"), true)]);
+    }
+
     /// Windows no borra los archivos de una app mientras la tenga alguien, y cuenta también las
     /// cuentas que ya no existen. Lo que es de todo el equipo se queda si la usa otra cuenta.
     #[test]
@@ -851,15 +881,18 @@ mod tests {
                 let kept = r.excluded.iter().any(|x| x.location.eq_ignore_ascii_case(place) && x.reason == ExcludeReason::OtherAccount);
                 assert_eq!((found.iter().any(|f| f.eq_ignore_ascii_case(place)), kept), (last || !common, common && !last), "{place}: {found:?} {:?}", r.excluded);
             }
-            (last, r.shared)
+            // Con mi versión ya borrada del disco, lo que es de todos se sigue quedando, y se dice.
+            let gone = ScanReport { left_bytes: 0, ..r.clone() }.stays();
+            assert_eq!(gone, if last { Stays::Nothing } else { Stays::Common });
+            (last, r.stays())
         };
-        assert_eq!(run(Some(vec![ana]), Some(ana)), (true, false));
-        assert_eq!(run(Some(vec![old, ana]), Some("s-1-5-21-7-1001")), (true, false), "la otra cuenta ya no existe");
-        assert_eq!(run(Some(vec![]), None), (true, false), "no la tiene nadie");
-        assert_eq!(run(Some(vec![bob, ana]), Some(ana)), (false, true), "la usa Bob: se la queda, y se dice");
-        assert_eq!(run(Some(vec!["S-1-5-18", ana]), Some(ana)), (false, true), "ni idea de quién es: no se toca");
-        assert_eq!(run(None, Some(ana)), (false, false), "Windows no lo quiere decir");
-        assert_eq!(run(Some(vec![ana]), None), (false, false), "no se sabe quién mira");
+        assert_eq!(run(Some(vec![ana]), Some(ana)), (true, Stays::Files));
+        assert_eq!(run(Some(vec![old, ana]), Some("s-1-5-21-7-1001")), (true, Stays::Files), "la otra cuenta ya no existe");
+        assert_eq!(run(Some(vec![]), None), (true, Stays::Files), "no la tiene nadie");
+        assert_eq!(run(Some(vec![bob, ana]), Some(ana)), (false, Stays::OtherAccount), "la usa Bob: se la queda, y se dice");
+        assert_eq!(run(Some(vec!["S-1-5-18", ana]), Some(ana)), (false, Stays::OtherAccount), "ni idea de quién es: no se toca");
+        assert_eq!(run(None, Some(ana)), (false, Stays::Files), "Windows no lo quiere decir");
+        assert_eq!(run(Some(vec![ana]), None), (false, Stays::Files), "no se sabe quién mira");
     }
 
     #[test]

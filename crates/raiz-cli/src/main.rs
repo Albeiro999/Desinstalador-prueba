@@ -698,13 +698,12 @@ fn print_outcome(cx: &Ctx, report: &ScanReport, record: Option<&Record>) {
     if report.uninstaller_bytes > 0 {
         say!(cx, "{}", cx.t(format!("Liberado por el desinstalador: {}.", cx.size(report.uninstaller_bytes)), format!("Freed by the uninstaller: {}.", cx.size(report.uninstaller_bytes))));
     }
-    if report.left_bytes > 0 {
-        let size = cx.size(report.left_bytes);
-        say!(cx, "{}", if report.shared {
-            cx.t(format!("Otra cuenta de este equipo la usa: sus archivos ({size}) siguen en el disco."), format!("Another account on this computer uses it: its files ({size}) stay on the disk."))
-        } else {
-            cx.t(format!("Windows todavía guarda sus archivos ({size}) en el disco."), format!("Windows still keeps its files ({size}) on the disk."))
-        });
+    let size = cx.size(report.left_bytes);
+    match report.stays() {
+        Stays::Nothing => {}
+        Stays::OtherAccount => say!(cx, "{}", cx.t(format!("Otra cuenta de este equipo la usa: sus archivos ({size}) siguen en el disco."), format!("Another account on this computer uses it: its files ({size}) stay on the disk."))),
+        Stays::Files => say!(cx, "{}", cx.t(format!("Windows todavía guarda sus archivos ({size}) en el disco."), format!("Windows still keeps its files ({size}) on the disk."))),
+        Stays::Common => say!(cx, "{}", cx.t("Se queda lo que puede usar otra cuenta de este equipo.", "What another account on this computer may use stays.")),
     }
     // Sin id no hay nada guardado; con él, aunque solo sean claves del registro (0 bytes), se puede devolver.
     if let Some(r) = record.filter(|r| !r.id.is_empty() && r.items.iter().any(|i| matches!(i.status, ItemStatus::Done | ItemStatus::PendingReboot))) {

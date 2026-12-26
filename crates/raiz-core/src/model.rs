@@ -360,12 +360,32 @@ pub struct ScanReport {
     /// Bytes de una app de la Store que siguen en el disco: Windows aún los guarda.
     #[serde(default)]
     pub left_bytes: u64,
-    /// Es porque la usa otra cuenta del equipo.
+    /// La usa otra cuenta del equipo. Solo se mira si se ha quedado algo.
     #[serde(default)]
     pub shared: bool,
 }
 
+/// Qué se queda de una app de la Store que ya se ha quitado.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stays {
+    Nothing,
+    /// Sus archivos: Windows todavía los guarda.
+    Files,
+    /// Sus archivos: la usa otra cuenta.
+    OtherAccount,
+    /// Solo cosas de todo el equipo, que puede usar otra cuenta.
+    Common,
+}
+
 impl ScanReport {
+    pub fn stays(&self) -> Stays {
+        match (self.left_bytes, self.shared) {
+            (1.., true) => Stays::OtherAccount,
+            (1.., false) => Stays::Files,
+            _ if self.excluded.iter().any(|x| x.reason == ExcludeReason::OtherAccount) => Stays::Common,
+            _ => Stays::Nothing,
+        }
+    }
     pub fn selected_bytes(&self) -> u64 {
         self.items.iter().filter(|i| i.selected).map(|i| i.size).sum()
     }

@@ -64,7 +64,7 @@ Los programas que se abren con Windows, con un interruptor para cada uno. Si alg
 
 Y además:
 
-- **Clic derecho → «Desinstalar con Raíz»** sobre cualquier programa o acceso directo. También puedes arrastrarlo a la ventana (vale hasta el icono de un juego de Steam) o señalar un programa que esté abierto.
+- **Clic derecho → «Desinstalar con Raíz»** sobre cualquier programa o acceso directo. También puedes arrastrarlo a la ventana (vale hasta el icono de un juego de Steam o de una app de la Store) o señalar un programa que esté abierto.
 - **Programas que se desinstalan mal.** Si su desinstalador ya no funciona, Raíz los quita sin él.
 - **Juegos de Steam, Epic o Ubisoft.** Se lo pide a su lanzador y espera a que termine.
 - **Apps de la Microsoft Store**, también las que trae Windows. Al quitarlas, Windows se guarda una copia en el disco (la de Fotos puede pasar de 600 MB). Si nadie más usa la app en ese equipo, Raíz la borra también.
@@ -96,7 +96,7 @@ Y además:
 
 **¿Cuándo se libera el espacio?** Lo que borra el desinstalador del programa, al momento. Los restos que guarda Raíz por si acaso, pasados 7 días: te avisa al abrirla y los borra la siguiente vez que la abras, con un día de margen. O antes, si los vacías en **Historial**.
 
-**¿Puedo recuperar un programa que quité?** Sus ajustes y sus archivos, sí, desde **Historial**. El programa en sí hay que instalarlo otra vez.
+**¿Puedo recuperar un programa que quité?** Lo que quitó Raíz (sus ajustes, sus carpetas…), sí, desde **Historial**. El programa en sí hay que instalarlo otra vez, y lo que borre su propio desinstalador no vuelve.
 
 **¿Por qué pide permisos de administrador?** Porque muchos programas se instalan para todo el equipo, y Windows no deja quitar esas cosas sin ese permiso.
 

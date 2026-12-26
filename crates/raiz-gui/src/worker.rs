@@ -56,6 +56,8 @@ pub enum Msg {
     Hunted { program: Option<String>, picked: bool },
     /// A qué programa pertenece un archivo que se soltó o se pidió desde el Explorador.
     Dropped(Option<String>),
+    /// No es de ningún programa, pero aún faltaban las apps de la Store: hay que volver a mirar.
+    NotYet(String),
     /// Otra Raíz que se abrió pide enseñar un programa (o solo la ventana).
     Show(Option<String>),
     Wiz(u64, WizMsg),
@@ -122,9 +124,8 @@ pub enum BatchStatus {
     Scanning,
     Removing,
     /// `freed`: lo que liberó el desinstalador. `bytes`: restos guardados. `personal`: cosas
-    /// del usuario que se dejaron en su sitio. `stays`: Windows aún guarda sus archivos, y si es
-    /// porque la usa otra cuenta.
-    Done { count: usize, bytes: u64, freed: u64, personal: usize, stays: Option<bool>, record: String },
+    /// del usuario que se dejaron en su sitio.
+    Done { count: usize, bytes: u64, freed: u64, personal: usize, stays: Stays, record: String },
     StillInstalled,
     NoUninstaller,
     /// Su desinstalador pide permisos de administrador: hay que hacerlo aparte.
@@ -316,10 +317,11 @@ pub fn hunt(engine: Engine, tx: Tx, programs: Vec<Program>, cancel: Arc<AtomicBo
     );
 }
 
-pub fn lookup_path(engine: Engine, tx: Tx, programs: Vec<Program>, path: String) {
+/// De qué programa es un archivo. `complete`: ¿están ya en `programs` las apps de la Store?
+pub fn lookup_path(engine: Engine, tx: Tx, programs: Vec<Program>, complete: bool, path: String) {
     thread::spawn(move || {
         let id = catch(|| engine.program_for_path(&programs, &path).and_then(|i| programs.get(i)).map(|p| p.id.clone())).unwrap_or_default();
-        tx.send(Msg::Dropped(id));
+        tx.send(if id.is_none() && !complete { Msg::NotYet(path) } else { Msg::Dropped(id) });
     });
 }
 
@@ -479,7 +481,7 @@ fn batch_one(engine: &Engine, prog: &Program, ctl: &BatchControl, permanent: boo
     set(BatchStatus::Removing);
     let personal = report.items.iter().filter(|i| i.personal.is_some()).count();
     match engine.execute(prog, &report, &ExecuteOptions { permanent, forced: false }) {
-        Ok(rec) => set(BatchStatus::Done { count: rec.items.len(), bytes: rec.bytes, freed: report.uninstaller_bytes, personal, stays: (report.left_bytes > 0).then_some(report.shared), record: rec.id }),
+        Ok(rec) => set(BatchStatus::Done { count: rec.items.len(), bytes: rec.bytes, freed: report.uninstaller_bytes, personal, stays: report.stays(), record: rec.id }),
         Err(e) => set(BatchStatus::Error(format!("{e:#}"))),
     }
 }
@@ -677,6 +679,27 @@ mod tests {
             assert_eq!((stats[&p.id].last_used.is_some(), stats[&p.id].autostart), (full.last_used.is_some(), full.autostart), "{}", p.name);
         }
         assert_eq!((stats.len(), sizes.len()), (all.len(), all.len()));
+    }
+
+    /// Mientras faltan las apps de la Store no se puede decir que un archivo no es de nadie.
+    #[test]
+    fn de_quien_es_un_archivo_cuando_faltan_las_apps_de_la_store() {
+        let engine = Engine::demo();
+        let (progs, store) = (engine.programs(), engine.store_programs());
+        let (tx, rx) = channel();
+        let tx = Tx::new(tx, egui::Context::default());
+        let ask = |list: &[Program], complete: bool, path: &str| {
+            lookup_path(engine.clone(), tx.clone(), list.to_vec(), complete, path.into());
+            rx.recv_timeout(Duration::from_secs(60)).unwrap()
+        };
+        let app = store.iter().find(|p| p.name.contains("Clipchamp")).unwrap();
+        let exe = format!(r"{}\Clipchamp.exe", app.install_location.as_deref().unwrap());
+        assert!(matches!(ask(&progs, false, &exe), Msg::NotYet(p) if p == exe));
+        assert!(matches!(ask(&progs, true, &exe), Msg::Dropped(None)));
+        assert!(matches!(ask(&store, true, &exe), Msg::Dropped(Some(id)) if id == app.id));
+        let vlc = progs.iter().find(|p| p.name.contains("VLC")).unwrap();
+        let exe = format!(r"{}\vlc.exe", vlc.install_location.as_deref().unwrap());
+        assert!(matches!(ask(&progs, false, &exe), Msg::Dropped(Some(id)) if id == vlc.id));
     }
 
     /// Varios programas de la demo: saltar uno no para los demás, y parar sí.

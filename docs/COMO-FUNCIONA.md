@@ -46,7 +46,7 @@ Un nombre igual no siempre basta. `Google\Chrome` no es de «Chrome Remote Deskt
 - **Lo que usa otro programa instalado.** Se queda en su sitio y Raíz te dice cuál es.
 - **Las carpetas compartidas**, como las de complementos de audio, o la de un fabricante con más programas dentro.
 - **Tus carpetas.** La de usuario, Documentos, Descargas, OneDrive o AppData nunca se quitan. Dentro solo propone la del propio programa y, si está en Documentos, sin marcar.
-- **Lo tuyo.** Partidas guardadas, marcadores, contraseñas, correo, mensajes, carteras y documentos salen en su propia sección, sin marcar. Si decides quitarlos se guardan hasta que los borres tú.
+- **Lo tuyo.** Partidas guardadas, marcadores, contraseñas, correo, mensajes, carteras y documentos salen en su propia sección, sin marcar. Si decides quitarlos se guardan hasta que los borres tú, salvo que en **Ajustes** hayas activado «Borrar para siempre».
 - **Lo que no puede leer.** Un permiso denegado, un disco que no está o una ruta rara significan «no se sabe», y entonces no se propone.
 
 Las reglas se comprueban al buscar y otra vez justo antes de quitar.
@@ -101,7 +101,7 @@ Su desinstalador se lo lleva todo. Si aún hay algo guardado por si acaso, te pr
 
 ## Lo que no hace
 
-No desinstala controladores ni componentes de Windows, no «limpia el registro» en general y no promete acelerar el equipo. Esas cosas rompen más de lo que arreglan.
+No quita por su cuenta controladores ni componentes de Windows, no «limpia el registro» en general y no promete acelerar el equipo. Esas cosas rompen más de lo que arreglan. Si un controlador trae su propio desinstalador, como los de NVIDIA, sale en la lista y lo decides tú.
 
 Tampoco manda en lo que hace el desinstalador de cada programa. Algunos, como el de Notepad++, borran también los ajustes si se les pide que no pregunten, y eso no pasa por Raíz: no se puede devolver. Si quieres conservarlos, no marques «Sin preguntas» y contesta tú.
 
