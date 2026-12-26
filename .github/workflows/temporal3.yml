@@ -54,7 +54,7 @@ jobs:
           PUNTO: ${{ matrix.punto }}
           TEMA: ${{ matrix.tema }}
         run: |
-          gh run download 52003923494 -R $env:GITHUB_REPOSITORY -n raiz-windows-x64 -D nueva
+          gh run download 52011413256 -R $env:GITHUB_REPOSITORY -n raiz-windows-x64 -D nueva
           python -m pip install -q uiautomation pywin32 pillow
           $env:PYTHONUTF8 = 1
           python -u .github/scripts/ventana_usar.py (Resolve-Path nueva\raiz.exe) capturas ${{ matrix.flujo }}

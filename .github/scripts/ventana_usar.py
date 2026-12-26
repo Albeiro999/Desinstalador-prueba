@@ -99,6 +99,22 @@ def busca(*que, tipo=None, exacto=False):
     return None
 
 
+def a_la_vista(*que, **k):
+    """Mueve la lista de una tanda con la rueda hasta que se ve entero lo que se busca."""
+    for _ in range(40):
+        x, barra, arriba = busca(*que, **k), busca("Volver a la lista", exacto=True), busca("Abajo decides", "Los que faltan")
+        if not x or not barra or x[0] == barra[0]:
+            return
+        baja = x[1].bottom > barra[1].top - 34
+        sube = arriba and x[1].top < arriba[1].bottom + 14
+        if not baja and not sube:
+            return
+        mueve((x[1].left + x[1].right) // 2, barra[1].top - 110)
+        time.sleep(0.1)
+        win32api.mouse_event(win32con.MOUSEEVENTF_WHEEL, 0, 0, -120 if baja else 120, 0)
+        time.sleep(0.5)
+
+
 def espera(*que, seg=60, tipo=None, exacto=False):
     fin = time.time() + seg
     while time.time() < fin:
@@ -113,6 +129,7 @@ def espera(*que, seg=60, tipo=None, exacto=False):
 
 def pulsa(*que, seg=30, tipo=None, exacto=False):
     x = espera(*que, seg=seg, tipo=tipo, exacto=exacto)
+    a_la_vista(*que, tipo=tipo, exacto=exacto)
     # Una persona espera a que la pantalla se quede quieta antes de pulsar.
     for _ in range(12):
         time.sleep(0.45)
@@ -285,8 +302,15 @@ def punto_creado(n):
         # Los desinstaladores .msi piden el suyo por su cuenta.
         comprueba("la protección del sistema sigue apagada, como la tenía el usuario", ahora == ANTES or len(ahora[1]) > len(ANTES[1]))
     if PUNTO == "si":
-        out = subprocess.run(["powershell.exe", "-NoProfile", "-Command", "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-ComputerRestorePoint | ForEach-Object Description"], capture_output=True).stdout.decode("utf-8", "replace").split("\r\n")
-        comprueba(f"Windows tiene el punto de restauración: {out}", any(d.startswith("Raíz: antes de desinstalar " + n) for d in out))
+        hay = proteccion()[1]
+        esta = any(d.startswith("Raíz: antes de desinstalar " + n) for d in hay)
+        diario = open(os.environ["LOCALAPPDATA"] + r"\Raiz\raiz.log", encoding="utf-8").read()
+        dice = [x for x in diario.splitlines() if "sin punto de restauración" in x and n in x]
+        comprueba(f"el punto de restauración está, o Raíz dice que no: {hay} {dice}", esta != bool(dice))
+        # Lo que cuenta Windows de cada uno.
+        di(ps(r"""[Console]::OutputEncoding=[Text.Encoding]::UTF8
+foreach ($f in @{LogName='Application'; ProviderName='System Restore'}, @{LogName='Application'; ProviderName='VSS'}, @{LogName='System'; ProviderName='volsnap'}) { Get-WinEvent -FilterHashtable $f -MaxEvents 8 -ErrorAction SilentlyContinue | ForEach-Object { '{0:HH:mm:ss} {1} {2} {3}' -f $_.TimeCreated, $_.ProviderName, $_.Id, ($_.Message -replace '\s+', ' ') } }
+vssadmin list shadowstorage | Select-Object -Skip 3""")[:3500])
 
 
 def tiene_app(n):
@@ -345,7 +369,7 @@ def uno():
     # Una ventana que se abra encima justo entonces se lleva el clic.
     for _ in range(4):
         toca("Sin preguntas")
-        if espera("Su propio desinstalador trabaja sin hacer preguntas", seg=4):
+        if espera("1. Su propio desinstalador trabaja sin hacer preguntas", seg=4):
             break
     time.sleep(0.5)
     foto("u2-sin-preguntas")
@@ -413,10 +437,41 @@ def de_todas(paquete):
     return ps(f"(Get-AppxPackage -AllUsers -Name {paquete}).PackageUserInformation -join '; '")
 
 
-def una_app(nombre, paquete, foto_n, *final):
+def con_notas(paquete):
+    """Lo que guardaría Notas rápidas, en la carpeta de datos de otra app."""
+    d = LOCAL + "\\Packages\\" + next(d for d in os.listdir(LOCAL + r"\Packages") if d.startswith(paquete + "_")) + r"\LocalState"
+    os.makedirs(d, exist_ok=True)
+    open(d + r"\plum.sqlite", "w").write("notas" * 2000)
+
+
+def avisa(foto_n):
+    """Windows borraría esas notas con la app: se dice, y se puede abrir la carpeta para copiarlas."""
+    x = espera("Dentro hay cosas tuyas: documentos o notas.", seg=30)
+    foto(foto_n)
+    comprueba(f"avisa de que se irían tus notas: {x and x[0]!r}", bool(x))
+    antes = ventanas("CabinetWClass")
+    toca("Abrir carpeta", tipo="ButtonControl")
+    fin = time.time() + 40
+    while time.time() < fin and not (nuevas := [v for v in ventanas("CabinetWClass") if v not in antes]):
+        time.sleep(0.7)
+    time.sleep(2.5)
+    foto(foto_n + "-carpeta")
+    comprueba(f"«Abrir carpeta» abre el Explorador: {[win32gui.GetWindowText(v) for v in nuevas]}", bool(nuevas))
+    for v in nuevas:
+        win32gui.PostMessage(v, win32con.WM_CLOSE, 0, 0)
+    time.sleep(1.5)
+
+
+def una_app(nombre, paquete, foto_n, *final, notas=False):
     di("===", nombre, "| la tienen:", de_todas(paquete), "| carpetas:", carpetas(paquete))
+    if notas:
+        con_notas(paquete)
     ficha(nombre)
     foto(foto_n + "1-asistente")
+    if notas:
+        avisa(foto_n + "1-aviso")
+    else:
+        comprueba("sin nada del usuario, no avisa", not busca("Dentro hay cosas tuyas"))
     toca("Desinstalar", exacto=True, tipo="ButtonControl")
     x = espera("Quitar 1", "Quitar 2", "Quitar 3", "Quitar 4", "Quitar 5", "Quitar 6", "Quitar 7", "Quitar 8", "Quitar 9", "Terminar sin quitar nada", "Volver a intentarlo", "Listo", seg=260, tipo="ButtonControl")
     if not x:
@@ -498,6 +553,10 @@ def tienda():
     punto_creado("Microsoft Clipchamp")
     # La misma, desde la línea de órdenes.
     di("=== Con la línea de órdenes")
+    con_notas("Microsoft.WindowsFeedbackHub")
+    r = subprocess.run([CLI, "uninstall", "Feedback Hub", "--lang", "es"], input=b"n\r\n", capture_output=True)
+    di("código", r.returncode, r.stdout.decode("utf-8", "replace")[-500:], r.stderr.decode("utf-8", "replace")[-300:])
+    comprueba("raiz-cli avisa de las notas y, si le dices que no, no la quita", "Dentro hay cosas tuyas" in (r.stdout + r.stderr).decode("utf-8", "replace") and r.returncode != 0 and tiene_app("WindowsFeedbackHub"))
     r = subprocess.run([CLI, "uninstall", "Feedback Hub", "--yes", "--json", "--lang", "es"], capture_output=True)
     texto = r.stdout.decode("utf-8", "replace")
     di("código", r.returncode, texto[-700:], r.stderr.decode("utf-8", "replace")[-700:])
@@ -512,7 +571,7 @@ Set-Content C:\Users\Public\orden.ps1 "Add-AppxPackage -Register '$($p.InstallLo
 Start-Process powershell.exe -Credential (New-Object Management.Automation.PSCredential("$env:COMPUTERNAME\otra", $c)) -WorkingDirectory C:\Users\Public -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File C:\Users\Public\orden.ps1' -Wait"""))
     pulsa("Volver a mirar", tipo="ButtonControl")
     time.sleep(4)
-    una_app("Solitaire", "Microsoft.MicrosoftSolitaireCollection", "o", "Ya no está en tu cuenta. Otra")
+    una_app("Solitaire", "Microsoft.MicrosoftSolitaireCollection", "o", "Ya no está en tu cuenta. Otra", notas=True)
     comprueba("la otra cuenta la sigue teniendo", "[otra]: Installed" in de_todas("Microsoft.MicrosoftSolitaireCollection"))
     comprueba("sus archivos siguen", bool(carpetas("Microsoft.MicrosoftSolitaireCollection")))
 
@@ -537,20 +596,33 @@ def tanda():
     x = espera("Volver a la lista", seg=400, exacto=True)
     para.set()
     # Lo que no es seguro que sea suyo se dice, y se quita ahí mismo.
-    dejado = LOCAL + r"\PuTTY\cache\datos.bin"
-    quedan = [t for t, *_ in nodos() if t.startswith(("Se ha quedado", "Se han quedado", "Limpio de raíz", "Abajo decides"))]
-    di("lo que se ha quedado:", quedan, "| la carpeta de PuTTY:", os.path.exists(dejado))
+    time.sleep(3)
+    cuantas = lambda: next((t for t, *_ in nodos() if t.startswith(("Se ha quedado", "Se han quedado"))), None)
+    antes = cuantas()
+    di("lo que se ha quedado:", antes)
     foto("t4-quedan")
-    comprueba("no dice «Limpio de raíz» si se queda algo", os.path.exists(dejado) == any(t.startswith("Abajo decides") for t in quedan))
-    if pulsa("Marcarla", "Marcarlas", tipo="ButtonControl", seg=5):
+    comprueba("la carpeta de datos de PuTTY se ha ido sola", not os.path.exists(LOCAL + r"\PuTTY"))
+    comprueba("la que solo se parece se queda", os.path.exists(DUDOSA) and bool(antes))
+    toca("Dudosas,")
+    time.sleep(1)
+    foto("t5-dudosas")
+    di("dudosas:", [t for t, tipo, *_ in nodos() if tipo == "CheckBoxControl"])
+    suya = next((t for t, *_ in nodos() if "PuTTY copia de prueba" in t), None)
+    di("la mía:", suya)
+    if suya:
+        toca(suya, exacto=True, tipo="CheckBoxControl")
         time.sleep(0.6)
-        foto("t5-marcado")
-        toca("Quitar 1", "Quitar 2", "Quitar 3", "Quitar 4", tipo="ButtonControl", seg=10)
-        espera("Limpio de raíz.", seg=60)
+        foto("t5-marcada")
+        toca("Quitar 1", tipo="ButtonControl", seg=10)
+        fin = time.time() + 40
+        while time.time() < fin and cuantas() == antes:
+            time.sleep(0.7)
         time.sleep(1)
-        foto("t6-quitado")
-        di("ahora:", [t for t, *_ in nodos() if t][6:40])
-        comprueba("la carpeta que dejó PuTTY ya no está", not os.path.exists(dejado))
+        foto("t6-quitada")
+        di("ahora:", cuantas(), [t for t, *_ in nodos() if t][6:40])
+        comprueba(f"al marcarla y quitarla se va, y las demás siguen: {antes!r} → {cuantas()!r}", not os.path.exists(DUDOSA) and cuantas() != antes)
+    else:
+        comprueba("la carpeta que solo se parece sale en la lista", False)
     time.sleep(1)
     foto("t4-hecha")
     di("final:", [t for t, *_ in nodos() if t][:50])
@@ -753,6 +825,8 @@ def aparta():
 
 
 FLUJO = sys.argv[3]
+# Se llama casi como PuTTY: se enseña como dudosa, sin marcar.
+DUDOSA = os.environ["APPDATA"] + r"\PuTTY copia de prueba"
 ANTES = proteccion()
 di("protección del sistema al empezar:", ANTES)
 if PUNTO != "no":
@@ -765,6 +839,9 @@ for n in ("Notepad++", "WinSCP", "PuTTY", "7-Zip"):
     open(LOCAL + "\\" + n + r"\cache\datos.bin", "w").write("x" * 3_000_000)
 if FLUJO == "arrastrar":
     un_juego()
+if FLUJO == "tanda":
+    os.makedirs(DUDOSA, exist_ok=True)
+    open(DUDOSA + r"\algo.bin", "w").write("x" * 1_000_000)
 con = ["--target", icono_store("Clipchamp.Clipchamp_yxz26nhyzhsrt!App", ICONO)] if FLUJO == "tienda" else []
 p, h = abrir(TEMA, "es", *con)
 time.sleep(8)
