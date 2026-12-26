@@ -121,6 +121,9 @@ struct UninstallArgs {
     /// No pregunta (y cierra lo que esté abierto y bloquee) · Don't ask (and close what is open and blocking)
     #[arg(long, short = 'y')]
     yes: bool,
+    /// Si su desinstalador no lo quita, lo quita Raíz · If its uninstaller doesn't remove it, Raíz does
+    #[arg(long)]
+    force: bool,
     /// Solo muestra lo que se haría · Only show what would be done
     #[arg(long)]
     dry_run: bool,
@@ -621,6 +624,10 @@ fn cmd_uninstall(cx: &Ctx, a: &UninstallArgs) -> Result<()> {
     let mut report = cx.engine.scan(&prog, &anchors, mode, &progress_fn(cx.lang, a.json));
     if report.still_installed {
         say!(cx, "{}", cx.t("Aviso: el programa sigue instalado (el desinstalador falló o se canceló).", "Warning: the program is still installed (the uninstaller failed or was cancelled)."));
+        // `--yes` dice que sí a desinstalarlo, no a arrancarlo si alguien canceló en su ventana.
+        if a.yes && !a.force {
+            bail!("{}", cx.t("No se ha quitado nada más. Para quitarlo sin su desinstalador, añade --force.", "Nothing else was removed. To remove it without its uninstaller, add --force."));
+        }
     }
     if a.medium {
         for it in report.items.iter_mut().filter(|i| i.confidence >= Confidence::Medium) {
@@ -641,9 +648,11 @@ fn cmd_uninstall(cx: &Ctx, a: &UninstallArgs) -> Result<()> {
             return Err(cx.cancelled());
         }
     }
-    // Si el desinstalador falló y no hay nada que quitar, no se apunta nada en el historial.
+    // Si el programa sigue ahí, no lo ha quitado su desinstalador.
+    let forced = mode == ScanMode::Forced || report.still_installed;
+    // Si falló y no hay nada que quitar, no se apunta nada en el historial.
     let record = if n > 0 || !report.still_installed {
-        let record = cx.engine.execute(&prog, &report, &ExecuteOptions { permanent: a.permanent, forced: mode == ScanMode::Forced })?;
+        let record = cx.engine.execute(&prog, &report, &ExecuteOptions { permanent: a.permanent, forced })?;
         print_outcome(cx, &report, Some(&record));
         Some(record)
     } else {
@@ -1007,6 +1016,7 @@ mod tests {
     use std::rc::Rc;
 
     use raiz_core::cleanup::{JunkItem, JunkKind};
+    use raiz_core::platform::RegValue;
 
     use super::*;
 
@@ -1103,6 +1113,25 @@ mod tests {
         ok(&e, Lang::En, &["quarantine", "restore", &id]);
         let h = ok(&e, Lang::En, &["history"]);
         assert!(h.contains("Leftovers put back") && h.contains("Freed in total: 250 MB.") && !h.contains("right now"), "{h}");
+    }
+
+    /// Su desinstalador falla, o alguien cancela en su ventana.
+    #[test]
+    fn lo_que_sigue_instalado_no_se_arranca_sin_pedirlo() {
+        let e = demo();
+        let dir = r"C:\Program Files\Mozilla Firefox";
+        let broken = RegValue::sz("UninstallString", &format!(r#""{dir}\firefox.exe" /nada"#));
+        e.p.reg.set_value(Hive::LocalMachine, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Mozilla Firefox 128.0 (x64 es-ES)", &broken).unwrap();
+        let (r, out) = exec(&e, Lang::Es, "", &["uninstall", "firefox", "--yes"]);
+        assert!(out.contains("sigue instalado") && format!("{:#}", r.unwrap_err()).contains("--force"), "{out}");
+        assert!(e.p.fs.exists(dir) && e.history().is_empty());
+        // Pidiéndolo, sí, y el historial no dice que lo quitó su desinstalador.
+        let (r, out) = exec(&e, Lang::Es, "", &["uninstall", "firefox", "--yes", "--force"]);
+        r.unwrap();
+        assert!(!e.p.fs.exists(dir), "{out}");
+        assert!(ok(&e, Lang::Es, &["history"]).contains("Quitado sin su desinstalador"));
+        ok(&e, Lang::Es, &["quarantine", "restore", &e.history()[0].record.clone().unwrap()]);
+        assert!(e.p.fs.exists(dir) && !e.history()[0].stays() && ok(&e, Lang::Es, &["history"]).contains("Devuelto a su sitio"));
     }
 
     #[test]

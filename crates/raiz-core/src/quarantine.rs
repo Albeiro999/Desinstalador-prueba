@@ -73,6 +73,17 @@ impl Record {
     pub fn warned(&self, days: u32) -> Option<DateTime<Utc>> {
         self.expiry_notice.filter(|at| *at >= self.created + chrono::Duration::days(i64::from(days)))
     }
+
+    /// ¿Se empezó a devolver y no se acabó?
+    pub fn half_restored(&self) -> bool {
+        !self.restored && self.items.iter().any(|i| matches!(i.status, ItemStatus::Restored | ItemStatus::RestoreFailed(_)))
+    }
+
+    /// Desde cuándo se vacía al abrir Raíz, si ya se avisó y aún se puede devolver.
+    pub fn leaves(&self, days: u32) -> Option<DateTime<Utc>> {
+        let stays = self.restored || self.permanent || self.personal || self.damaged || self.other_account || self.half_restored();
+        self.warned(days).filter(|_| !stays).map(|at| at + chrono::Duration::hours(NOTICE_HOURS))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1191,8 +1202,7 @@ pub fn delete(p: &Platform, id: &str) -> Result<u64> {
 /// devolver y no se acabó, y lo dañado: eso solo se vacía a mano, una por una.
 fn older_than(p: &Platform, days: u32, now: DateTime<Utc>) -> Vec<Record> {
     let limit = chrono::Duration::days(i64::from(days));
-    let half = |r: &Record| !r.restored && r.items.iter().any(|i| matches!(i.status, ItemStatus::Restored | ItemStatus::RestoreFailed(_)));
-    list(p).into_iter().filter(|r| now - r.created >= limit && !r.personal && !r.damaged && !half(r)).collect()
+    list(p).into_iter().filter(|r| now - r.created >= limit && !r.personal && !r.damaged && !r.half_restored()).collect()
 }
 
 /// Vacía ahora lo que lleve más de `days` días. Devuelve los bytes liberados.

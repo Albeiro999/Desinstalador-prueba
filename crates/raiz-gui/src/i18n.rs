@@ -2,6 +2,7 @@
 //!
 //! El resto se escribe donde se usa, con sus dos idiomas juntos: `lang.pick("Quitar", "Remove")`.
 
+use chrono::{DateTime, Utc};
 use raiz_core::model::*;
 pub use raiz_core::text::*;
 
@@ -27,6 +28,31 @@ pub fn restore_point_hint(lang: Lang, why: Option<&str>) -> String {
         Some(why) => ended(lang.fill("La última vez no se pudo: {}", "Not possible last time: {}", &[&reason(lang, why).trim()])),
         None => lang.pick("Tarda un minuto. Sirve para volver atrás todo Windows si algo sale mal.", "Takes a minute. It lets you roll back all of Windows if something goes wrong.").to_string(),
     }
+}
+
+/// «A y B», «A, B y 3 más».
+fn some_names(lang: Lang, names: &[&str], max: usize) -> String {
+    let short: Vec<String> = names.iter().take(max).map(|n| crate::kit::truncate_chars(n, 40)).collect();
+    let more = names.len().saturating_sub(max);
+    match short.split_last() {
+        Some((last, rest)) if more == 0 && !rest.is_empty() => lang.fill("{} y {}", "{} and {}", &[&rest.join(", "), last]),
+        _ if more == 0 => short.concat(),
+        _ => lang.fill("{} y {} más", "{} and {} more", &[&short.join(", "), &more]),
+    }
+}
+
+/// «mañana», o «hoy» si es hoy. Lo guardado que caduca espera un día desde que se avisa.
+pub fn leaving_day(lang: Lang, from: DateTime<Utc>) -> &'static str {
+    if fmt_day(lang, from, 0) == fmt_day(lang, Utc::now(), 0) { lang.pick("hoy", "today") } else { lang.pick("mañana", "tomorrow") }
+}
+
+/// El aviso de que lo guardado de esos programas se va a borrar.
+pub fn leaving(lang: Lang, names: &[&str], from: DateTime<Utc>) -> String {
+    lang.fill(
+        "Desde {}, Raíz borrará al abrirse lo que guardó de {}. Si echas algo en falta, devuélvelo antes en Historial.",
+        "From {} on, Raíz will delete what it kept from {} when it opens. If you miss anything, put it back in History first.",
+        &[&leaving_day(lang, from), &some_names(lang, names, 2)],
+    )
 }
 
 /// Con su punto, si no acaba ya en algo que lo valga.
@@ -113,5 +139,21 @@ impl Category {
             Category::Types => lang.pick("«Abrir con…» y opciones del botón derecho.", "“Open with…” and right-click options."),
             Category::Traces => lang.pick("Notas que guarda Windows sobre programas que se usaron.", "Notes Windows keeps about programs that were used."),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn varios_nombres_en_una_frase() {
+        let say = |names: &[&str]| [some_names(Lang::Es, names, 2), some_names(Lang::En, names, 2)];
+        assert_eq!(say(&["A"]), ["A", "A"]);
+        assert_eq!(say(&["A", "B"]), ["A y B", "A and B"]);
+        assert_eq!(say(&["A", "B", "C", "D"]), ["A, B y 2 más", "A, B and 2 more"]);
+        let day = chrono::Duration::hours(24);
+        assert!(leaving(Lang::Es, &["A"], Utc::now() + day).starts_with("Desde mañana, "));
+        assert!(leaving(Lang::En, &["A"], Utc::now()).starts_with("From today on, "));
     }
 }

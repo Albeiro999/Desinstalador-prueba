@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use egui::accesskit::Live;
 use egui::epaint::Mesh;
 use egui::{Align, Align2, CentralPanel, Color32, Context, CursorIcon, Frame, Key, Layout, Margin, Modifiers, Panel, Pos2, RichText, Role, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, WidgetInfo, pos2, vec2};
@@ -201,6 +201,8 @@ pub struct RaizApp {
     pub confirm: Option<Confirm>,
     pub hunter: Option<Hunter>,
     toasts: Vec<Toast>,
+    /// Lo guardado que está a punto de borrarse y ya se ha dicho desde que se abrió Raíz.
+    told: HashSet<String>,
     pub update: Option<Release>,
     pub checking_update: bool,
     /// ¿Está «Desinstalar con Raíz» en el botón derecho?
@@ -253,6 +255,7 @@ impl RaizApp {
             confirm: None,
             hunter: None,
             toasts: Vec::new(),
+            told: HashSet::new(),
             update: None,
             checking_update: false,
             menu: raiz_core::menu::is_on(&engine.p),
@@ -307,6 +310,32 @@ impl RaizApp {
         (kept().count(), worker::sum_bytes(kept().map(|r| r.bytes)))
     }
 
+    /// Lo guardado que se va a borrar solo, y desde cuándo.
+    pub fn leaving(&self) -> Option<(Vec<&Record>, DateTime<Utc>)> {
+        let days = self.settings.quarantine_days;
+        let from = self.records.iter().filter_map(|r| r.leaves(days)).min()?;
+        Some((self.records.iter().filter(|r| r.leaves(days).is_some()).collect(), from))
+    }
+
+    /// Lo dice una vez cada vez que se abre Raíz: aún se está a tiempo de devolverlo.
+    fn tell_leaving(&mut self, ctx: &Context) {
+        let Some((list, from)) = self.leaving() else { return };
+        let new: Vec<&Record> = list.into_iter().filter(|r| !self.told.contains(&r.id)).collect();
+        if new.is_empty() {
+            return;
+        }
+        let mut names: Vec<&str> = Vec::new();
+        for r in &new {
+            if !names.contains(&r.program_name.as_str()) {
+                names.push(&r.program_name);
+            }
+        }
+        let text = i18n::leaving(self.lang, &names, from);
+        let ids: Vec<String> = new.iter().map(|r| r.id.clone()).collect();
+        self.told.extend(ids);
+        self.toast(ctx, ToastKind::Note, text);
+    }
+
     /// ¿Hay algo a medias que no conviene cortar?
     fn busy(&self) -> bool {
         self.wizard.as_ref().is_some_and(Wizard::busy) || self.batch.as_ref().is_some_and(|b| !b.finished) || self.cleanup.busy()
@@ -331,7 +360,10 @@ impl RaizApp {
             Msg::Inventory(load, m) if load == self.inv.load => self.on_inventory(ctx, m),
             Msg::Inventory(..) => {}
             Msg::Disk(d) => self.disk = Some(d),
-            Msg::Records(r) => self.records = r,
+            Msg::Records(r) => {
+                self.records = r;
+                self.tell_leaving(ctx);
+            }
             Msg::History(h) => self.history.set_events(h),
             Msg::Hunted { program, picked } => {
                 self.hunter = None;
@@ -715,7 +747,8 @@ impl RaizApp {
         worker::hunt(self.engine.clone(), self.tx.clone(), self.inv.programs.clone(), cancel);
     }
 
-    /// Soltar un acceso directo o un programa encima de la ventana lo busca en la lista.
+    /// Soltar un acceso directo o un programa encima de la ventana lo busca en la lista. En Windows
+    /// llega por otro camino (`dropfiles`).
     fn drop_ui(&mut self, ctx: &Context) {
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             let p = Palette::of_ctx(ctx);
@@ -726,8 +759,9 @@ impl RaizApp {
             painter.text(r.center() - vec2(0.0, 34.0), Align2::CENTER_CENTER, icons::CURSOR_CLICK, theme::icon(40.0), p.accent);
             painter.text(r.center() + vec2(0.0, 14.0), Align2::CENTER_CENTER, self.lang.pick("Suéltalo aquí y Raíz busca su programa", "Drop it here and Raíz finds its program"), theme::display(23.0), p.text);
         }
-        for f in ctx.input(|i| i.raw.dropped_files.clone()) {
-            worker::lookup_path(self.engine.clone(), self.tx.clone(), self.inv.programs.clone(), f.path().to_string_lossy().into_owned());
+        if let Some(f) = ctx.input(|i| i.raw.dropped_files.first().cloned()) {
+            self.pending = Some(f.path().to_string_lossy().into_owned());
+            self.look_pending();
         }
     }
 
@@ -763,9 +797,9 @@ impl RaizApp {
                 (
                     lang.fill("¿Desinstalar {}?", "Uninstall {}?", &[&lang.count(n, ("programa", "programas"), ("program", "programs"))]),
                     if self.settings.permanent_delete {
-                        lang.fill("{}.\n\nVan uno detrás de otro, sin preguntas. Tienes activado borrar para siempre: ni los programas ni lo que quede de ellos se podrán devolver.", "{}.\n\nThey go one after another, without questions. Permanent delete is on: neither the programs nor what they leave behind can be put back.", &[&who])
+                        lang.fill("{}.\n\nVan uno detrás de otro, sin preguntar cuando se puede. Si alguno abre su ventana, contesta ahí. Tienes activado borrar para siempre: ni los programas ni lo que quede de ellos se podrán devolver.", "{}.\n\nThey go one after another, without asking when possible. If one opens its window, answer there. Permanent delete is on: neither the programs nor what they leave behind can be put back.", &[&who])
                     } else {
-                        lang.fill("{}.\n\nVan uno detrás de otro, sin preguntas: algún desinstalador puede borrar también los ajustes de su programa. Para volver a usarlos habrá que instalarlos.\n\nLo que quede de ellos se guarda {} por si acaso, y Raíz no toca lo que sea tuyo.", "{}.\n\nThey go one after another, without questions: some uninstallers may also delete their program's settings. To use them again you will have to install them.\n\nWhat they leave behind is kept for {} just in case, and Raíz does not touch what is yours.", &[&who, &days])
+                        lang.fill("{}.\n\nVan uno detrás de otro, sin preguntar cuando se puede: así, alguno borra también sus ajustes. Si otro abre su ventana, contesta ahí. Para volver a usarlos habrá que instalarlos.\n\nLo que quede de ellos se guarda {} por si acaso, y Raíz no toca lo que sea tuyo.", "{}.\n\nThey go one after another, without asking when possible: that way, some also delete their settings. If another opens its window, answer there. To use them again you will have to install them.\n\nWhat they leave behind is kept for {} just in case, and Raíz does not touch what is yours.", &[&who, &days])
                     },
                     lang.pick("Desinstalar", "Uninstall"),
                     cancel,

@@ -158,7 +158,7 @@ fn expiry(lang: Lang, r: &Record, days: u32) -> (String, bool) {
         return (lang.pick("Tiene cosas tuyas: se queda hasta que la vacíes tú.", "It has things of yours: it stays until you empty it.").into(), false);
     }
     // Lo que se empezó a devolver y no se acabó no se vacía solo (`quarantine::older_than`).
-    if !r.restored && r.items.iter().any(|i| matches!(i.status, ItemStatus::Restored | ItemStatus::RestoreFailed(_))) {
+    if r.half_restored() {
         return (lang.pick("No se pudo devolver del todo: no se vacía sola.", "Not everything could be put back: never emptied on its own.").into(), true);
     }
     if r.other_account {

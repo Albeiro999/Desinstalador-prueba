@@ -64,6 +64,25 @@ fn deliver(path: Option<String>) {
     }
 }
 
+/// Lo que se suelta encima de la ventana.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn dropped(path: Option<String>) {
+    match path.filter(|p| valid(p)) {
+        Some(p) => deliver(Some(p)),
+        None => {
+            if let Some(tx) = &INBOX.lock().unwrap_or_else(|e| e.into_inner()).tx {
+                tx.send(Msg::Dropped(None));
+            }
+        }
+    }
+}
+
+/// Lo que espera a que la interfaz esté lista.
+#[cfg(all(test, windows))]
+pub fn waiting() -> Option<String> {
+    INBOX.lock().unwrap_or_else(|e| e.into_inner()).waiting.take()
+}
+
 #[cfg(not(windows))]
 pub fn start(_target: Option<&str>) -> bool {
     true

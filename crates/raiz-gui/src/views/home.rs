@@ -14,7 +14,7 @@ use raiz_core::model::Program;
 
 use crate::app::{IDLE_DAYS, Inventory, Page, RaizApp, plant_seed};
 use crate::garden::{Ground, Plant, Plot, Roots, Vigor, disc, sky};
-use crate::i18n::{Lang, fmt_ago, fmt_size};
+use crate::i18n::{self, Lang, fmt_ago, fmt_size};
 use crate::theme::{self, Palette, Soil};
 use crate::views::programs::Filter;
 use crate::{icons, kit, worker};
@@ -339,13 +339,18 @@ impl RaizApp {
         kit::bar(&painter, bar, used, p.border, if used > 0.9 { p.danger } else { p.accent });
         let (count, bytes) = self.kept();
         if count > 0 {
-            let text = lang.fill("{} guardados por si acaso", "{} kept just in case", &[&fmt_size(lang, bytes)]);
-            let g = kit::galley(&painter, text.clone(), theme::body(13.5), p.dim);
+            // Lo que está a punto de borrarse corre más prisa.
+            let leaving = self.leaving().map(|(list, from)| (worker::sum_bytes(list.iter().map(|r| r.bytes)), from)).filter(|(b, _)| *b > 0);
+            let (text, calm) = match leaving {
+                Some((b, from)) => (lang.fill("{} se borran desde {}", "{} deleted from {} on", &[&fmt_size(lang, b), &i18n::leaving_day(lang, from)]), p.warn),
+                None => (lang.fill("{} guardados por si acaso", "{} kept just in case", &[&fmt_size(lang, bytes)]), p.dim),
+            };
+            let g = kit::galley(&painter, text.clone(), theme::body(13.5), calm);
             let at = if below { pos2(bar.right() + 18.0, y + 1.5) } else { pos2(x0, y + 42.0) };
             let rect = Rect::from_min_size(at, g.size());
             let resp = ui.interact(rect.expand(4.0), egui::Id::unique("guardado"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, &text));
-            let c = if resp.hovered() || resp.has_focus() { p.text } else { p.dim };
+            let c = if resp.hovered() || resp.has_focus() { p.text } else { calm };
             painter.galley_with_override_text_color(rect.min, g, c);
             painter.hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, c.gamma_multiply(0.5)));
             if resp.has_focus() {

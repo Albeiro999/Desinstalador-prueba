@@ -310,6 +310,34 @@ fn un_aviso_no_tapa_los_botones_de_abajo() {
     }
 }
 
+/// Antes de borrar lo guardado que ya caducó, se dice al abrir Raíz, no solo en el historial.
+#[test]
+fn lo_que_se_va_a_borrar_se_dice_al_abrir() {
+    let mut ui = Ui::new(Page::Home);
+    let now = chrono::Utc::now();
+    let kept = |id: &str, name: &str, notice, personal| raiz_core::quarantine::Record { id: id.into(), program_name: name.into(), created: now - chrono::Duration::days(8), bytes: 3 << 20, expiry_notice: notice, personal, ..Default::default() };
+    let some = vec![kept("a", "Foo", Some(now), false), kept("b", "Bar", Some(now), false), kept("c", "Bar", Some(now), false), kept("d", "Mío", None, true), kept("e", "Nuevo", None, false)];
+    let notice = "Cerrar el aviso: Desde ";
+    for _ in 0..2 {
+        // Se vuelve a leer lo guardado a menudo: se dice una sola vez.
+        ui.app.tx.send(crate::worker::Msg::Records(some.clone()));
+        ui.settle();
+        let said: Vec<&str> = ui.find(notice).into_iter().map(Ui::name).collect();
+        assert!(said.len() == 1 && said[0].contains(" lo que guardó de Foo y Bar. "), "{said:?}");
+        assert!(!ui.find("9,0 MB se borran desde ").is_empty(), "{}", ui.dump());
+    }
+    // Si luego caduca algo más, también.
+    ui.click(notice);
+    assert!(ui.find(notice).is_empty());
+    ui.app.tx.send(crate::worker::Msg::Records(vec![kept("a", "Foo", Some(now), false), kept("e", "Nuevo", Some(now), false)]));
+    ui.settle();
+    assert!(Ui::name(ui.find(notice)[0]).contains(" lo que guardó de Nuevo. "));
+    // Sin nada a punto de irse, Inicio dice lo de siempre.
+    ui.app.tx.send(crate::worker::Msg::Records(vec![kept("e", "Nuevo", None, false)]));
+    ui.settle();
+    assert!(!ui.find("3,0 MB guardados por si acaso").is_empty(), "{}", ui.dump());
+}
+
 /// Hay quien tarda en soltar el botón, y equipos en los que entre dos imágenes pasa un segundo.
 #[test]
 fn un_clic_lento_tambien_es_un_clic() {

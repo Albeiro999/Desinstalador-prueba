@@ -5,6 +5,8 @@
 mod a11y;
 mod app;
 mod crash;
+#[cfg(windows)]
+mod dropfiles;
 mod garden;
 mod i18n;
 mod icons;
