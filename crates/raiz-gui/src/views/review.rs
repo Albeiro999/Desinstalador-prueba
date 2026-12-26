@@ -253,12 +253,12 @@ fn group(ui: &mut Ui, lang: Lang, report: &mut ScanReport, st: &mut ReviewState,
     if bulk.is_empty() {
         bulk = g.items.clone();
     }
-    let on = bulk.iter().filter(|k| report.items[**k].selected).count();
     let side = group_side(lang, report, &g.items, edit);
     let left = if edit { 40.0 } else { 8.0 };
     let personal = g.key == "Personal";
-    let state = Tick::of(on, bulk.len());
-    let check = edit.then(|| (state, lang.fill("Marcar todo: {}", "Tick all: {}", &[&g.title])));
+    let state = tick_of(report, &g.items, &bulk);
+    let label = if bulk.len() == g.items.len() { lang.fill("Marcar todo: {}", "Tick all: {}", &[&g.title]) } else { lang.fill("Marcar todo menos lo tuyo: {}", "Tick all but what is yours: {}", &[&g.title]) };
+    let check = edit.then_some((state, label));
     let (rect, open, ticked) = head(ui, st, &g.key, &g.title, &g.hint, &side, left, check, |ui, r, p| match g.icon {
         Some(i) => {
             let c = if personal { p.info } else { p.dim };
@@ -267,8 +267,10 @@ fn group(ui: &mut Ui, lang: Lang, report: &mut ScanReport, st: &mut ReviewState,
         None => kit::seed(ui.painter(), r, &g.title, None, p.dark),
     });
     if ticked {
-        for k in bulk {
-            report.items[k].selected = state != Tick::On;
+        // Al desmarcar no queda nada marcado, tampoco lo del usuario.
+        let on = state != Tick::On;
+        for k in if on { &bulk } else { &g.items } {
+            report.items[*k].selected = on;
         }
         out.changed = true;
     }
@@ -283,6 +285,12 @@ fn group(ui: &mut Ui, lang: Lang, report: &mut ScanReport, st: &mut ReviewState,
             row(ui, lang, &mut report.items[*k], st, edit, out);
         }
     });
+}
+
+/// La casilla de la cabecera. `bulk`: lo que marca de una vez, que puede no ser todo.
+fn tick_of(report: &ScanReport, items: &[usize], bulk: &[usize]) -> Tick {
+    let on = |list: &[usize]| list.iter().filter(|k| report.items[**k].selected).count();
+    if on(bulk) == bulk.len() { Tick::On } else { Tick::of(on(items), items.len()) }
 }
 
 /// Lo que dice la cabecera a la derecha: cuántas cosas y cuánto ocupan. Con solo una parte marcada,
@@ -501,6 +509,22 @@ mod tests {
         // Lo personal va primero aunque sea dudoso, y las dudas al final.
         assert_eq!(keys(By::Category), [("Personal".to_string(), vec![2]), ("Files".into(), vec![0, 3]), ("dudas".into(), vec![1])]);
         assert_eq!(keys(By::Owner), [("de:".to_string(), vec![3]), ("de:B".into(), vec![2]), ("de:A".into(), vec![0]), ("dudas".into(), vec![1])]);
+    }
+
+    /// La casilla de un programa no marca de una vez lo del usuario, y nunca dice que no hay nada
+    /// marcado si lo hay.
+    #[test]
+    fn la_casilla_de_un_programa_con_cosas_del_usuario() {
+        let dir = |s: &str| Target::Path { path: s.into(), is_dir: true };
+        let mut r = ScanReport { items: vec![item(1, dir(r"C:\a"), Confidence::High, None, None), item(2, dir(r"C:\b"), Confidence::High, Some(Personal::SavedGames), None)], ..Default::default() };
+        let state = |r: &ScanReport| tick_of(r, &[0, 1], &[0]);
+        assert_eq!(state(&r), Tick::Off);
+        r.items[1].selected = true;
+        assert_eq!(state(&r), Tick::Some, "solo lo del usuario");
+        r.items[0].selected = true;
+        assert_eq!(state(&r), Tick::On);
+        r.items[1].selected = false;
+        assert_eq!(state(&r), Tick::On, "todo lo que marca la casilla");
     }
 
     #[test]

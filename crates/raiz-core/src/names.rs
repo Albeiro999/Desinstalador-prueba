@@ -32,7 +32,8 @@ pub(crate) fn is_preview(name: &str) -> bool {
 
 /// Números de versión sueltos de un nombre (`Python 3.12` → `3.12`); 32 y 64 son la arquitectura.
 fn versions(name: &str) -> Vec<String> {
-    name.split_whitespace()
+    apart(name)
+        .split_whitespace()
         .map(|t| t.trim_matches(['(', ')', '[', ']']))
         .filter(|t| is_version_token(t))
         .map(|t| t.trim_start_matches('v').trim_matches('.').to_string())
@@ -48,7 +49,7 @@ const COMPANY_SUFFIXES: &[&str] = &[
 ];
 
 /// Palabras que se quitan del nombre de un programa: arquitectura, idioma, ediciones de versión.
-const NAME_NOISE: &[&str] = &["x64", "x86", "amd64", "arm64", "64bit", "32bit", "64", "32", "bit", "version", "v", "trial", "beta"];
+const NAME_NOISE: &[&str] = &["x64", "x86", "amd64", "arm64", "64bit", "32bit", "64", "32", "bit", "version", "release", "v", "trial", "beta"];
 
 /// Pasa a minúsculas, quita el contenido entre paréntesis/corchetes y deja solo letras,
 /// dígitos, `+` y `#`; el resto se convierte en espacios.
@@ -69,12 +70,26 @@ pub fn normalize(s: &str) -> String {
 
 fn is_version_token(t: &str) -> bool {
     let t = t.strip_prefix('v').unwrap_or(t);
-    !t.is_empty() && t.chars().all(|c| c.is_ascii_digit() || c == '.')
+    // `2.10.38-1` también; `2015-2022` son los años del nombre.
+    let dashed = t.starts_with(|c: char| c.is_ascii_digit()) && t.contains('.');
+    !t.is_empty() && t.chars().all(|c| c.is_ascii_digit() || c == '.' || (dashed && c == '-'))
+}
+
+/// `Filmora 14(Build 14.0)` → `Filmora 14 (Build 14.0)`.
+fn apart(name: &str) -> String {
+    name.replace('(', " (").replace('[', " [")
+}
+
+/// Lo que algunos añaden a su nombre en su carpeta: `canva-updater`, `DBeaverData`.
+fn without_tail(folder: &str) -> &str {
+    let bare = ["updater", "data", "cache"].iter().find_map(|t| folder.strip_suffix(t));
+    bare.filter(|b| b.chars().count() >= 4 && is_distinctive(b)).unwrap_or(folder)
 }
 
 /// Nombre de programa limpio: sin versión, arquitectura ni idioma. `Mozilla Firefox (x64 es-ES) 128.0` → `mozilla firefox`.
 pub fn program_key(name: &str) -> String {
     // Los números de versión con puntos se pierden al normalizar, así que se filtran antes.
+    let name = apart(name);
     let filtered: Vec<&str> = name.split_whitespace().filter(|t| !is_version_token(t)).collect();
     let norm = normalize(&filtered.join(" "));
     let tokens: Vec<&str> = norm
@@ -183,10 +198,11 @@ impl NameKeys {
         let other_version = (is_preview(folder_name) && !self.preview)
             || (!theirs.is_empty() && !self.versions.is_empty() && !theirs.iter().any(|t| self.versions.iter().any(|v| same(t, v))));
         for k in self.product_keys() {
-            if f == k && other_version {
+            let same = f == k || without_tail(&f) == k;
+            if same && other_version {
                 return NameMatch::Partial;
             }
-            if f == k {
+            if same {
                 // Fuerte si el nombre es largo, de varias palabras o es la marca del fabricante.
                 let common = k != self.full && COMMON_WORDS.contains(&k);
                 let strong = !common && (k.chars().count() >= 4 || self.name_is_brand);
@@ -207,7 +223,7 @@ impl NameKeys {
     /// ¿Es el nombre entero del producto (con o sin fabricante), no una parte?
     pub fn whole_match(&self, folder_name: &str) -> bool {
         let f = compact(&program_key(folder_name));
-        (self.preview || !is_preview(folder_name)) && self.product_keys().any(|k| f == k)
+        (self.preview || !is_preview(folder_name)) && self.product_keys().any(|k| f == k || without_tail(&f) == k)
     }
 
     /// ¿Es la carpeta/clave del fabricante (`Mozilla`, `Adobe`)?
@@ -241,6 +257,10 @@ mod tests {
         assert_eq!(program_key("Mozilla Firefox (x64 es-ES) 128.0"), "mozilla firefox");
         assert_eq!(program_key("7-Zip 24.08 (x64)"), "7 zip");
         assert_eq!(program_key("Python 3.12.1 (64-bit)"), "python");
+        assert_eq!(program_key("PuTTY release 0.81 (64-bit)"), "putty");
+        assert_eq!(program_key("GIMP 2.10.38-1"), "gimp");
+        assert_eq!(program_key("Wondershare Filmora 14(Build 14.0.12)"), "wondershare filmora");
+        assert_eq!(program_key("Microsoft Visual C++ 2015-2022 Redistributable (x64)"), "microsoft visual c++ 2015 2022 redistributable");
         assert_eq!(publisher_key("Zoom Video Communications, Inc."), "zoom video communications");
         assert_eq!(publisher_key("Spotify AB"), "spotify");
     }
@@ -269,6 +289,17 @@ mod tests {
         assert!(v.vendor_match("VideoLAN"));
         let g = NameKeys::new("Update", None);
         assert_eq!(g.product_match("Update"), NameMatch::None, "genérico");
+    }
+
+    #[test]
+    fn lo_que_se_anade_al_nombre() {
+        let k = NameKeys::new("DBeaver 24.3.0", Some("DBeaver Corp"));
+        assert_eq!(k.product_match("DBeaverData"), NameMatch::Exact);
+        assert_eq!(k.product_match("dbeaver-updater"), NameMatch::Exact);
+        assert_eq!(k.product_match("DBeaver Toolkit"), NameMatch::Partial);
+        // Quitarlo no puede dejar una palabra cualquiera.
+        assert_eq!(NameKeys::new("User", None).product_match("UserData"), NameMatch::None);
+        assert_eq!(NameKeys::new("npm", None).product_match("npm-cache"), NameMatch::None);
     }
 
     #[test]

@@ -181,6 +181,24 @@ fn msi_sin_carpeta() {
     expect_high(&r, item(&r, |t| matches!(t, Target::RegValue { name, .. } if name == "Fina")), "su arranque");
 }
 
+/// «PuTTY release 0.81 (64-bit)»: «release» no es parte de su nombre, y sus carpetas no lo llevan.
+#[test]
+fn putty_se_llama_putty() {
+    let e = engine();
+    let set = |hive, key: &str, name: &str, value: &str| e.p.reg.set_value(hive, key, &crate::platform::RegValue::sz(name, value)).unwrap();
+    let entry = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\PuTTY_prueba";
+    set(Hive::LocalMachine, entry, "DisplayName", "PuTTY release 0.81 (64-bit)");
+    set(Hive::LocalMachine, entry, "Publisher", "Simon Tatham");
+    set(Hive::LocalMachine, entry, "UninstallString", r#""C:\Program Files\PuTTY\quitar.exe""#);
+    set(Hive::CurrentUser, r"Software\SimonTatham\PuTTY\Sessions\casa", "HostName", "casa");
+    let cache = winpath::join(&e.p.dirs.local_app_data, "PuTTY");
+    e.p.fs.create_dir_all(&cache).unwrap();
+    e.p.fs.write_file(&winpath::join(&cache, "datos.bin"), b"x").unwrap();
+    let r = forced_scan(&e, "PuTTY");
+    expect_high(&r, path_item(&r, &cache), "sus datos");
+    expect_high(&r, item(&r, |t| matches!(t, Target::RegKey { path, .. } if path.to_lowercase().contains("simontatham"))), "sus ajustes");
+}
+
 #[test]
 fn nvidia_vendor_folder_is_shared() {
     let e = engine();
@@ -285,7 +303,9 @@ fn broken_program_forced_scan() {
     let e = engine();
     let d = e.p.dirs.clone();
     let r = forced_scan(&e, "OldGame");
-    expect_high(&r, path_item(&r, &winpath::join(&d.app_data, "OldGame")), "datos de OldGame");
+    // Dentro hay una partida: es suyo seguro, pero no se marca solo.
+    let data = path_item(&r, &winpath::join(&d.app_data, "OldGame")).unwrap_or_else(|| panic!("faltan los datos de OldGame\n{}", dump(&r)));
+    assert_eq!((data.confidence, data.personal, data.selected), (Confidence::High, Some(crate::model::Personal::SavedGames), false), "{}", dump(&r));
     expect_high(&r, key_item(&r, Hive::CurrentUser, r"Software\Pixel Forge\OldGame"), "clave de OldGame");
     let lnk = winpath::join(&d.common_start_menu, r"OldGame\OldGame.lnk");
     let folder = winpath::join(&d.common_start_menu, "OldGame");

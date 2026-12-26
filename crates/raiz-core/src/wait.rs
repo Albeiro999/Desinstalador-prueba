@@ -234,6 +234,14 @@ pub fn game_of(prog: &Program) -> Option<(String, String)> {
     prog.uninstall_string.as_deref()?.split_whitespace().find_map(|t| launcher_game(t.trim_matches('"')))
 }
 
+/// ¿Es un juego? Lo dice quien lo instaló: Steam, Ubisoft, GOG, EA, Battle.net, Rockstar...
+pub fn is_game(prog: &Program) -> bool {
+    let how = prog.uninstall_string.as_deref().unwrap_or_default().to_lowercase();
+    let gog = prog.publisher.as_deref().is_some_and(|p| p.to_lowercase().contains("gog.com")) && !prog.name.to_lowercase().contains("galaxy");
+    gog || how.split_whitespace().any(|t| launcher_url(t).is_some())
+        || ["uninstall_game", "blizzard uninstaller", r"rockstar games\launcher\launcher.exe", r"riot client\riotclientservices.exe"].iter().any(|w| how.contains(w))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -387,6 +395,29 @@ mod tests {
         assert_eq!(of(r#""C:\Program Files (x86)\Steam\steam.exe" steam://uninstall/730"#), game("steam", "730"));
         assert_eq!(of(r#""steam://uninstall/730""#), game("steam", "730"));
         assert_eq!((of(r"C:\Program Files (x86)\Steam\uninstall.exe"), game_of(&Program::default())), (None, None));
+    }
+
+    #[test]
+    fn que_programas_son_juegos() {
+        let game = |name: &str, publisher: &str, cmd: &str| is_game(&Program { name: name.into(), publisher: Some(publisher.into()), uninstall_string: Some(cmd.into()), ..Default::default() });
+        for (name, publisher, cmd) in [
+            ("Hollow Knight", "Team Cherry", r#""C:\Program Files (x86)\Steam\steam.exe" steam://uninstall/367520"#),
+            ("Assassin's Creed", "Ubisoft", r#""C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\UbisoftConnect.exe" uplay://uninstall/635"#),
+            ("The Witcher 3", "GOG.com", r#""C:\GOG Games\The Witcher 3\unins000.exe""#),
+            ("FIFA 23", "Electronic Arts", r#""C:\Program Files\Common Files\EAInstaller\FIFA 23\Cleanup.exe" uninstall_game -autologging"#),
+            ("Overwatch", "Blizzard Entertainment", r#""C:\ProgramData\Battle.net\Agent\Blizzard Uninstaller.exe" --lang=esES --uid=pro"#),
+            ("VALORANT", "Riot Games, Inc", r#""C:\Riot Games\Riot Client\RiotClientServices.exe" --uninstall-product=valorant"#),
+        ] {
+            assert!(game(name, publisher, cmd), "{name}");
+        }
+        for (name, publisher, cmd) in [
+            ("Steam", "Valve Corporation", r"C:\Program Files (x86)\Steam\uninstall.exe"),
+            ("GOG GALAXY", "GOG.com", r#""C:\Program Files (x86)\GOG Galaxy\unins000.exe""#),
+            ("7-Zip", "Igor Pavlov", r#""C:\Program Files\7-Zip\Uninstall.exe""#),
+            ("Foo", "Foo", "https://example.com/quitar"),
+        ] {
+            assert!(!game(name, publisher, cmd), "{name}");
+        }
     }
 
     #[test]

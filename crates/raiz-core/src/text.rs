@@ -266,6 +266,10 @@ pub fn evidence_text(lang: Lang, e: &Evidence) -> String {
         MissingTarget { path } => lang.fill("Apunta a algo que ya no existe: {}", "It points to something that is gone: {}", &[path]),
         GhostProgram { name, exe } => lang.fill("Windows recuerda «{}» en {}, y ya no está.", "Windows remembers “{}” at {}, and it is gone.", &[name, exe]),
         Untouched { days } => lang.fill("Nada ha cambiado dentro desde hace {} días.", "Nothing inside has changed for {} days.", &[days]),
+        SameAsFolder { dir } => lang.fill("Se llama como su carpeta: {}", "It has the same name as its folder: {}", &[dir]),
+        KnownPlace { shared: false } => lang.pick("Es donde este programa guarda lo suyo.", "It is where this program keeps its things.").into(),
+        KnownPlace { shared: true } => lang.pick("Este programa guarda cosas ahí, pero puede que otros también.", "This program keeps things there, but others may too.").into(),
+        Cache => lang.pick("Se vuelve a hacer o a descargar solo. Lo tuyo, que está al lado, se queda.", "It gets made or downloaded again by itself. What is yours, next to it, stays.").into(),
     }
 }
 

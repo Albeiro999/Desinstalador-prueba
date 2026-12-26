@@ -34,6 +34,7 @@ pub mod platform;
 pub mod quarantine;
 pub mod safety;
 pub mod scan;
+mod signs;
 pub mod startup;
 mod store;
 pub mod sys;

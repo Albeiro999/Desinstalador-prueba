@@ -22,7 +22,7 @@ use crate::rootmap::{RootMap, TwigLook, crumbs};
 use crate::settings::Settings;
 use crate::theme::{self, Palette, Soil};
 use crate::views::review::{self, By, ReviewState};
-use crate::worker::{self, RunOpts, WizMsg, WizNote};
+use crate::worker::{self, BatchStatus, RunOpts, WizMsg, WizNote};
 use crate::icons;
 
 const STAGES: [ScanStage; 7] = [ScanStage::Files, ScanStage::Shortcuts, ScanStage::Registry, ScanStage::Classes, ScanStage::Services, ScanStage::Tasks, ScanStage::Finishing];
@@ -150,6 +150,30 @@ impl Wizard {
         if self.roots.len() > before {
             self.last_born = born;
         }
+    }
+
+    /// Cómo acabó, para la tanda de la que salió. `None`: el programa sigue ahí.
+    fn outcome(&self) -> Option<BatchStatus> {
+        // Al salir de la revisión el programa ya no está, salvo que se le buscara a mano.
+        let over = self.step == Step::Done || (self.step == Step::Review && self.mode == Mode::Normal);
+        let r = self.report.as_ref().filter(|_| over)?;
+        let (mut freed, mut bytes, mut mine, mut records) = (r.uninstaller_bytes, 0, 0, Vec::new());
+        // Lo que se devolvió vuelve a estar en su sitio.
+        let rec = self.record.as_ref().filter(|_| !matches!(self.done, DoneState::Restored(_)));
+        if let Some(rec) = rec {
+            match self.done {
+                DoneState::Emptied(b) => freed = freed.saturating_add(b),
+                _ if rec.personal => mine = rec.bytes,
+                _ => {
+                    bytes = rec.bytes;
+                    records.push(rec.id.clone());
+                }
+            }
+        }
+        let failed: Vec<_> = rec.iter().flat_map(|r| r.failed()).map(|(place, why)| (place.to_string(), why.to_string())).collect();
+        let count = rec.map_or(0, |r| r.items.len()) - failed.len();
+        let rest = r.items.iter().filter(|i| rec.is_none() || !i.selected).cloned().collect();
+        Some(BatchStatus::Done { count, later: rec.map_or(0, Record::at_restart), failed, bytes, mine, freed, rest, stays: r.stays(), records })
     }
 
     fn selected(&self) -> (usize, u64) {
@@ -334,12 +358,15 @@ impl RaizApp {
                 wz.cancel.store(true, Ordering::SeqCst);
                 // Salir de la revisión es dejarlo todo como está, pero el programa ya no está: se apunta.
                 if wz.step == Step::Review && wz.mode == Mode::Normal && !wz.executing
-                    && let Some(mut r) = wz.report.take() {
+                    && let Some(mut r) = wz.report.clone() {
                     r.items.iter_mut().for_each(|i| i.selected = false);
                     worker::wiz_execute(engine, tx, 0, wz.prog.clone(), r, ExecuteOptions { permanent, forced: false });
                 }
-                let changed = wz.changed;
+                let (changed, end) = (wz.changed, wz.outcome());
                 self.wizard = None;
+                if let Some(b) = &mut self.batch {
+                    b.back(end, now);
+                }
                 if changed {
                     self.reload_inventory();
                 }
@@ -1126,6 +1153,44 @@ mod tests {
         // El que no choca no se mueve, y ninguno se sale por abajo.
         assert_eq!(clear_of(at(300.0, 500.0), &[first], 640.0), at(300.0, 500.0));
         assert!(clear_of(at(300.0, 630.0), &[], 640.0).bottom() <= 640.0);
+    }
+
+    /// Lo que se le cuenta a la tanda de la que salió.
+    #[test]
+    fn como_acabo_el_que_se_hizo_aparte() {
+        use raiz_core::quarantine::RecordItem;
+        let thing = |id, selected| Leftover { id, kind: LeftoverKind::File, target: Target::Path { path: format!(r"C:\{id}"), is_dir: false }, confidence: Confidence::High, evidence: Vec::new(), size: 5, user_data: false, personal: None, selected, owner: None };
+        let mut wz = Wizard::new(1, Program::default(), &Settings::default(), Mode::Normal, Vigor::Stump, 0.0);
+        assert!(wz.outcome().is_none(), "sin empezar");
+        wz.report = Some(ScanReport { items: vec![thing(1, true), thing(2, true), thing(3, false)], uninstaller_bytes: 100, ..ScanReport::default() });
+        wz.step = Step::StillThere;
+        assert!(wz.outcome().is_none(), "sigue instalado");
+
+        // Cerrar la revisión es dejarlo todo: el programa ya no está y sus restos sí.
+        wz.step = Step::Review;
+        let look = |wz: &Wizard| {
+            let Some(BatchStatus::Done { count, failed, bytes, mine, freed, rest, records, .. }) = wz.outcome() else { panic!("ya no está") };
+            (count, failed.len(), bytes, mine, freed, rest.len(), records.len())
+        };
+        assert_eq!(look(&wz), (0, 0, 0, 0, 100, 3, 0));
+
+        let item = |id: u32, status| RecordItem { kind: LeftoverKind::File, location: format!(r"C:\{id}"), size: 5, status };
+        wz.record = Some(Record { id: "r".into(), items: vec![item(1, ItemStatus::Done), item(2, ItemStatus::Failed("en uso".into()))], bytes: 5, ..Record::default() });
+        wz.step = Step::Done;
+        assert_eq!(look(&wz), (1, 1, 5, 0, 100, 1, 1));
+        wz.done = DoneState::Emptied(5);
+        assert_eq!(look(&wz), (1, 1, 0, 0, 105, 1, 0));
+        wz.done = DoneState::Restored(1);
+        assert_eq!(look(&wz), (0, 0, 0, 0, 100, 3, 0), "lo devuelto vuelve a estar");
+        // Lo del usuario no se vacía de una vez con lo de los demás.
+        wz.done = DoneState::Idle;
+        wz.record.as_mut().unwrap().personal = true;
+        assert_eq!(look(&wz), (1, 1, 0, 5, 100, 1, 0));
+
+        // Buscado a mano y cerrado sin quitar nada: el programa sigue ahí.
+        wz.mode = Mode::Forced;
+        wz.step = Step::Review;
+        assert!(wz.outcome().is_none());
     }
 
     #[test]

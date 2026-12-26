@@ -250,6 +250,12 @@ pub enum Evidence {
     GhostProgram { name: String, exe: String },
     /// Nada ha cambiado dentro desde hace estos días.
     Untouched { days: i64 },
+    /// Se vuelve a hacer solo, y está junto a cosas del usuario que se quedan.
+    Cache,
+    /// Se llama como la carpeta en la que se instaló (`LGHUB`, de «Logitech G HUB»).
+    SameAsFolder { dir: String },
+    /// Se sabe de antemano que guarda lo suyo ahí. `shared`: y puede que otros también.
+    KnownPlace { shared: bool },
 }
 
 /// Qué hay del usuario dentro de un resto.

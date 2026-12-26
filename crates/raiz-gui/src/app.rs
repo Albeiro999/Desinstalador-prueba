@@ -971,10 +971,9 @@ impl RaizApp {
                 self.history.working(&id, true);
                 worker::q_delete(engine, tx, id, name);
             }
-            Confirm::EmptyNow { .. } => {
-                self.wiz_empty();
-                self.batch_empty();
-            }
+            // El asistente puede estar encima de una tanda acabada: se vacía lo de la pantalla que se ve.
+            Confirm::EmptyNow { .. } if self.wizard.is_some() => self.wiz_empty(),
+            Confirm::EmptyNow { .. } => self.batch_empty(),
             Confirm::CleanJunk => self.clean_junk(),
             Confirm::PermanentOn => self.settings.permanent_delete = true,
             Confirm::StartupKeep { id, .. } => self.set_startup(&id, false),

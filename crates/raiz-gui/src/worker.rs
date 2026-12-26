@@ -123,9 +123,10 @@ pub enum BatchStatus {
     Scanning,
     Removing,
     /// `count`: restos quitados, `later` de ellos al reiniciar. `failed`: los que no se pudo, y por
-    /// qué. `freed`: lo que liberó el desinstalador. `bytes`: restos guardados, en `records`. `rest`:
-    /// lo que se deja porque no es seguro que sea suyo, o es del usuario.
-    Done { count: usize, later: usize, failed: Vec<(String, String)>, bytes: u64, freed: u64, rest: Vec<Leftover>, stays: Stays, records: Vec<String> },
+    /// qué. `freed`: lo que liberó el desinstalador. `bytes`: restos guardados, en `records`. `mine`:
+    /// los del usuario, que no caducan. `rest`: lo que se deja porque no es seguro que sea suyo, o es
+    /// del usuario.
+    Done { count: usize, later: usize, failed: Vec<(String, String)>, bytes: u64, mine: u64, freed: u64, rest: Vec<Leftover>, stays: Stays, records: Vec<String> },
     StillInstalled,
     NoUninstaller,
     /// Su desinstalador pide permisos de administrador: hay que hacerlo aparte.
@@ -523,7 +524,7 @@ fn batch_one(engine: &Engine, prog: &Program, ctl: &BatchControl, permanent: boo
         Ok(rec) => {
             let failed: Vec<_> = rec.failed().into_iter().map(|(place, why)| (place.to_string(), why.to_string())).collect();
             let rest = report.items.into_iter().filter(|i| !i.selected).collect();
-            set(BatchStatus::Done { count: rec.items.len() - failed.len(), later: rec.at_restart(), failed, bytes: rec.bytes, freed: report.uninstaller_bytes, rest, stays, records: vec![rec.id] });
+            set(BatchStatus::Done { count: rec.items.len() - failed.len(), later: rec.at_restart(), failed, bytes: rec.bytes, mine: 0, freed: report.uninstaller_bytes, rest, stays, records: vec![rec.id] });
         }
         Err(e) => set(BatchStatus::Error(format!("{e:#}"))),
     }
@@ -557,11 +558,16 @@ pub fn batch_run(engine: Engine, tx: Tx, bid: u64, progs: Vec<Program>, restore_
 
 /// Quita lo que se había quedado de varios programas y el usuario ha marcado. El número es el del
 /// programa en la tanda.
-pub fn batch_rest(engine: Engine, tx: Tx, bid: u64, todo: Vec<(usize, Program, ScanReport)>, permanent: bool) {
+pub fn batch_rest(engine: Engine, tx: Tx, bid: u64, todo: Vec<(usize, Program, Vec<Leftover>)>, permanent: bool) {
     thread::spawn(move || {
-        for (i, prog, report) in todo {
-            let res = attempt(|| engine.execute_rest(&prog, &report, permanent));
-            tx.send(Msg::Batch(bid, BatchMsg::Rest(i, res)));
+        for (i, prog, items) in todo {
+            // Lo del usuario se guarda aparte: con lo demás, nada de aquello caducaría.
+            let (mine, other): (Vec<Leftover>, Vec<Leftover>) = items.into_iter().partition(|it| it.personal.is_some());
+            for items in [other, mine].into_iter().filter(|x| !x.is_empty()) {
+                let report = ScanReport { items, ..ScanReport::default() };
+                let res = attempt(|| engine.execute_rest(&prog, &report, permanent));
+                tx.send(Msg::Batch(bid, BatchMsg::Rest(i, res)));
+            }
         }
         tx.send(Msg::Batch(bid, BatchMsg::RestDone));
         send_records(&engine, &tx);

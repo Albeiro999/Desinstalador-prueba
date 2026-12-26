@@ -184,7 +184,7 @@ mod tests {
         assert_eq!(wizard_line(&WizMsg::Found { kind: LeftoverKind::File, location: r"C:\a".into() }), None);
         assert_eq!(status_line(&BatchStatus::Launcher("Steam".into())).unwrap(), "se le pide a Steam.");
         assert_eq!(status_line(&BatchStatus::Pending), None);
-        let done = BatchStatus::Done { count: 3, later: 1, failed: vec![(r"C:\a".into(), "acceso denegado".into())], bytes: 0, freed: 0, rest: Vec::new(), stays: raiz_core::model::Stays::Nothing, records: Vec::new() };
+        let done = BatchStatus::Done { count: 3, later: 1, failed: vec![(r"C:\a".into(), "acceso denegado".into())], bytes: 0, mine: 0, freed: 0, rest: Vec::new(), stays: raiz_core::model::Stays::Nothing, records: Vec::new() };
         assert_eq!(status_line(&done).unwrap(), "ya no está; se quedan 0; 3 restos quitados (0 B), 1 al reiniciar; 1 que no:\n    C:\\a: acceso denegado");
     }
 }

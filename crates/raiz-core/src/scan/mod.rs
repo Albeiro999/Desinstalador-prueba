@@ -13,6 +13,7 @@ use chrono::{DateTime, Utc};
 use crate::model::*;
 use crate::names::{self, NameKeys, NameMatch};
 use crate::platform::{FsEntry, Platform};
+use crate::signs::{At, Place, Signs, version_after};
 use crate::{cmdline, lnk, personal, safety, startup, tasks, wait, winpath};
 
 use Hive::{CurrentUser as HKCU, LocalMachine as HKLM};
@@ -406,6 +407,15 @@ pub(crate) fn service_image(p: &Platform, image: &str) -> String {
 
 // ================================================================== Búsqueda
 
+/// Lo que vale un nombre como prueba.
+struct Weight {
+    conf: Confidence,
+    ev: Evidence,
+    name: NameMatch,
+    /// Por el nombre de su carpeta o de su ejecutable.
+    own: bool,
+}
+
 struct Ctx<'a> {
     p: &'a Platform,
     progress: &'a dyn Fn(ScanEvent),
@@ -419,6 +429,9 @@ struct Ctx<'a> {
     others: &'a [Program],
     other_dirs: Vec<(String, String)>,
     other_keys: Vec<(NameKeys, String)>,
+    /// Los otros nombres con los que guarda lo suyo, y los de los demás.
+    signs: Signs,
+    other_signs: Vec<(Signs, String)>,
     items: Vec<Leftover>,
     excluded: Vec<Excluded>,
     seen: HashMap<Target, usize>,
@@ -454,6 +467,13 @@ impl<'a> Ctx<'a> {
             .into_iter()
             .filter(|d| safety::contains_other_program(p, d, &other_keys).is_none())
             .collect();
+        let inside = |d: &str| other_dirs.iter().any(|(o, _)| winpath::is_strictly_within(d, o));
+        let signs = Signs::new(p, prog, &dirs, &inside);
+        let sign = |o: &Program| {
+            let theirs: Vec<String> = other_dirs.iter().filter(|(_, n)| *n == o.name).map(|(d, _)| d.clone()).collect();
+            (Signs::new(p, o, &theirs, &inside), o.name.clone())
+        };
+        let other_signs = others.iter().filter(|o| o.id != prog.id).map(sign).collect();
         let mut dir_norms: Vec<String> = dirs.iter().map(|d| winpath::norm(d)).collect();
         for (long, short) in &anchors.aliases {
             if dirs.iter().any(|d| winpath::eq(d, long)) {
@@ -471,6 +491,8 @@ impl<'a> Ctx<'a> {
             others,
             other_dirs,
             other_keys,
+            signs,
+            other_signs,
             items: Vec::new(),
             excluded: Vec::new(),
             seen: HashMap::new(),
@@ -540,6 +562,23 @@ impl<'a> Ctx<'a> {
                 theirs >= NameMatch::ExactShort && theirs >= ours && !has_its_own(k)
             })
             .map(|(_, n)| n.clone())
+    }
+
+    /// ¿Se llama como su carpeta o su ejecutable (`LGHUB`, de «Logitech G HUB»)? Si es el nombre del
+    /// fabricante, solo vale si no hay nada más suyo instalado.
+    fn own_name(&self, name: &str) -> Option<Evidence> {
+        let alone = || self.keys.name_is_brand && self.vendor_shared(name).is_none();
+        self.signs.own(name).filter(|_| !self.keys.vendor_match(name) || alone()).cloned()
+    }
+
+    /// Lo mismo, dentro de la carpeta (o clave) de un fabricante.
+    fn own_child(&self, vendor: &str, name: &str) -> bool {
+        self.signs.pair(vendor, name) || ((self.keys.vendor_match(vendor) || self.signs.vendor(vendor)) && self.signs.own(name).is_some())
+    }
+
+    /// Otro programa instalado que guarda lo suyo con ese nombre.
+    fn sign_owner(&self, vendor: Option<&str>, name: &str) -> Option<String> {
+        self.other_signs.iter().find(|(s, _)| vendor.map_or_else(|| s.own(name).is_some(), |v| s.pair(v, name))).map(|(_, n)| n.clone())
     }
 
     fn names_beside(&self, path: &str) -> Vec<String> {
@@ -613,6 +652,18 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
+        // Las partidas, si las guarda donde casi todos los juegos.
+        for (home, folder) in [(&d.documents, "My Games"), (&d.user_profile, "Saved Games")] {
+            if home.is_empty() {
+                continue;
+            }
+            for e in self.p.fs.list_dir(&winpath::join(home, folder)) {
+                if e.is_dir && !e.is_link {
+                    let name = e.name.clone();
+                    self.consider_folder(&e, &name, Confidence::Medium);
+                }
+            }
+        }
         // 3. Microsoft Store: datos del paquete.
         if let Some(fam) = &self.anchors.store_family
             && !d.local_app_data.is_empty() {
@@ -626,26 +677,54 @@ impl<'a> Ctx<'a> {
     /// Una carpeta de primer nivel: ¿es el producto, el fabricante o nada?
     /// `cap` limita la confianza (Documentos nunca pasa de media).
     fn consider_folder(&mut self, e: &FsEntry, name: &str, cap: Confidence) {
-        if self.in_anchor(&e.path) {
+        if self.in_anchor(&e.path) || self.signs.is_not_its(&e.path) {
             return;
         }
-        let m = self.keys.product_match(name);
-        if m > NameMatch::None {
-            if let Some(owner) = self.name_owner(name, m, &|| self.names_beside(&e.path)) {
-                self.exclude(e.path.clone(), ExcludeReason::SharedWith { program: owner });
-                return;
+        let Some(m) = self.weigh(None, name) else {
+            if self.keys.vendor_match(name) || self.signs.vendor(name) {
+                self.consider_vendor(e, name, cap);
             }
-            let (conf, ev) = match m {
-                NameMatch::Exact => (Confidence::High, Evidence::ExactName { name: name.to_string() }),
-                NameMatch::ExactShort => (Confidence::Medium, Evidence::ExactName { name: name.to_string() }),
-                _ => (Confidence::Low, Evidence::PartialName { name: name.to_string() }),
-            };
-            self.add(LeftoverKind::Folder, Target::Path { path: e.path.clone(), is_dir: true }, conf.min(cap), ev);
+            return;
+        };
+        if let Some(owner) = self.owner(None, name, &m, &|| self.names_beside(&e.path)) {
+            self.exclude(e.path.clone(), ExcludeReason::SharedWith { program: owner });
             return;
         }
-        if !self.keys.vendor_match(name) {
-            return;
+        self.add(LeftoverKind::Folder, Target::Path { path: e.path.clone(), is_dir: true }, m.conf.min(cap), m.ev);
+    }
+
+    /// Lo que dice un nombre: el del programa, el de su carpeta o el de su ejecutable. `vendor`: la
+    /// carpeta o clave del fabricante en la que está.
+    fn weigh(&self, vendor: Option<&str>, name: &str) -> Option<Weight> {
+        let m = self.keys.product_match(name);
+        let exact = || Evidence::ExactName { name: name.to_string() };
+        let own = vendor.is_some_and(|v| self.own_child(v, name));
+        // Si del fabricante solo se sabe que está en la ruta de su carpeta, el nombre tiene que ser justo ese.
+        if vendor.is_some_and(|v| !own && !self.keys.vendor_match(v)) {
+            return None;
         }
+        let (conf, ev, own) = match vendor {
+            Some(v) if own || m >= NameMatch::ExactShort => {
+                let conf = if own { Confidence::High } else { self.vendor_child_confidence(name) };
+                (conf, Evidence::VendorAndProduct { vendor: v.to_string(), product: name.to_string() }, own)
+            }
+            None if m == NameMatch::Exact => (Confidence::High, exact(), false),
+            None if self.own_name(name).is_some() => (Confidence::High, self.own_name(name)?, true),
+            None if m == NameMatch::ExactShort => (Confidence::Medium, exact(), false),
+            _ if m == NameMatch::Partial => (Confidence::Low, Evidence::PartialName { name: name.to_string() }, false),
+            _ => return None,
+        };
+        // Si se llama como su carpeta, vale tanto como su nombre entero.
+        Some(Weight { conf, ev, name: if own { m.max(NameMatch::Exact) } else { m }, own })
+    }
+
+    /// Otro programa instalado que lo reclama con la misma razón o más.
+    fn owner(&self, vendor: Option<&str>, name: &str, m: &Weight, siblings: &dyn Fn() -> Vec<String>) -> Option<String> {
+        let alike = m.name == NameMatch::Partial;
+        self.name_owner(name, m.name, siblings).or_else(|| if m.own { self.sign_owner(vendor, name) } else { None }).or_else(|| if alike { self.vendor_shared(name) } else { None })
+    }
+
+    fn consider_vendor(&mut self, e: &FsEntry, name: &str, cap: Confidence) {
         // Carpeta del fabricante: buscar el producto dentro.
         let vendor = name.to_string();
         let mut found = 0;
@@ -656,22 +735,20 @@ impl<'a> Ctx<'a> {
                 }
                 continue;
             }
-            let cm = self.keys.product_match(&c.name);
-            if cm >= NameMatch::ExactShort {
-                if let Some(owner) = self.name_owner(&c.name, cm, &|| self.names_beside(&c.path)) {
-                    self.exclude(c.path.clone(), ExcludeReason::SharedWith { program: owner });
-                    continue;
-                }
-                let kind = if c.is_dir { LeftoverKind::Folder } else { LeftoverKind::File };
-                let ev = Evidence::VendorAndProduct { vendor: vendor.clone(), product: c.name.clone() };
-                let conf = self.vendor_child_confidence(&c.name).min(cap);
-                self.add(kind, Target::Path { path: c.path.clone(), is_dir: c.is_dir }, conf, ev);
-                found += 1;
-            } else if cm == NameMatch::Partial && c.is_dir {
-                self.add(LeftoverKind::Folder, Target::Path { path: c.path.clone(), is_dir: true }, Confidence::Low, Evidence::PartialName { name: c.name.clone() });
+            let Some(m) = self.weigh(Some(name), &c.name).filter(|m| c.is_dir || m.conf > Confidence::Low) else { continue };
+            if let Some(owner) = self.owner(Some(name), &c.name, &m, &|| self.names_beside(&c.path)) {
+                self.exclude(c.path.clone(), ExcludeReason::SharedWith { program: owner });
+                continue;
             }
+            if m.conf == Confidence::Low {
+                self.add(LeftoverKind::Folder, Target::Path { path: c.path.clone(), is_dir: true }, m.conf, m.ev);
+                continue;
+            }
+            let kind = if c.is_dir { LeftoverKind::Folder } else { LeftoverKind::File };
+            self.add(kind, Target::Path { path: c.path.clone(), is_dir: c.is_dir }, m.conf.min(cap), m.ev);
+            found += 1;
         }
-        if found == 0 && self.keys.name_is_brand && self.vendor_shared(name).is_none() {
+        if found == 0 && self.keys.vendor_match(name) && self.keys.name_is_brand && self.vendor_shared(name).is_none() {
             // «Zoom» de Zoom Video Communications: la carpeta del fabricante es la del producto.
             let ev = Evidence::VendorAndProduct { vendor: vendor.clone(), product: self.prog.name.clone() };
             self.add(LeftoverKind::Folder, Target::Path { path: e.path.clone(), is_dir: true }, Confidence::Medium.min(cap), ev);
@@ -848,51 +925,79 @@ impl<'a> Ctx<'a> {
                     continue;
                 }
                 let path = format!(r"{base}\{sub}");
-                let m = self.keys.product_match(&sub);
-                if m > NameMatch::None {
-                    if let Some(owner) = self.name_owner(&sub, m, &|| self.p.reg.subkeys(hive, base)) {
+                if let Some(m) = self.weigh(None, &sub) {
+                    if let Some(owner) = self.owner(None, &sub, &m, &|| self.p.reg.subkeys(hive, base)) {
                         self.exclude(format!(r"{}\{path}", hive.short()), ExcludeReason::SharedWith { program: owner });
                         continue;
                     }
-                    let (conf, ev) = match m {
-                        NameMatch::Exact => (Confidence::High, Evidence::ExactName { name: sub.clone() }),
-                        NameMatch::ExactShort => (Confidence::Medium, Evidence::ExactName { name: sub.clone() }),
-                        _ => (Confidence::Low, Evidence::PartialName { name: sub.clone() }),
-                    };
-                    self.add(LeftoverKind::RegistryKey, Target::RegKey { hive, path }, conf, ev);
+                    self.add(LeftoverKind::RegistryKey, Target::RegKey { hive, path }, m.conf, m.ev);
                     continue;
                 }
-                if !self.keys.vendor_match(&sub) {
+                let maker = self.keys.vendor_match(&sub);
+                if !maker && !self.signs.vendor(&sub) {
                     continue;
                 }
                 let mut found = 0;
                 for child in self.p.reg.subkeys(hive, &path) {
-                    let cm = self.keys.product_match(&child);
                     let cpath = format!(r"{path}\{child}");
-                    if cm >= NameMatch::ExactShort {
-                        if let Some(owner) = self.name_owner(&child, cm, &|| self.p.reg.subkeys(hive, &path)) {
+                    if let Some(m) = self.weigh(Some(&sub), &child) {
+                        if let Some(owner) = self.owner(Some(&sub), &child, &m, &|| self.p.reg.subkeys(hive, &path)) {
                             self.exclude(format!(r"{}\{cpath}", hive.short()), ExcludeReason::SharedWith { program: owner });
                             continue;
                         }
-                        let ev = Evidence::VendorAndProduct { vendor: sub.clone(), product: child.clone() };
-                        let conf = self.vendor_child_confidence(&child);
-                        self.add(LeftoverKind::RegistryKey, Target::RegKey { hive, path: cpath }, conf, ev);
-                        found += 1;
-                    } else if cm == NameMatch::Partial {
-                        self.add(LeftoverKind::RegistryKey, Target::RegKey { hive, path: cpath }, Confidence::Low, Evidence::PartialName { name: child.clone() });
+                        found += usize::from(m.conf > Confidence::Low);
+                        self.add(LeftoverKind::RegistryKey, Target::RegKey { hive, path: cpath }, m.conf, m.ev);
                     } else if self.key_tree_refs(hive, &cpath, 3) && !self.key_tree_names_others(hive, &cpath, 3) {
                         let ev = Evidence::ReferencesInstallDir { data: format!(r"{}\{cpath}", hive.short()) };
                         self.add(LeftoverKind::RegistryKey, Target::RegKey { hive, path: cpath }, Confidence::High, ev);
                         found += 1;
                     }
                 }
-                if found == 0 && self.keys.name_is_brand && self.vendor_shared(&sub).is_none() {
+                if found == 0 && maker && self.keys.name_is_brand && self.vendor_shared(&sub).is_none() {
                     let ev = Evidence::VendorAndProduct { vendor: sub.clone(), product: self.prog.name.clone() };
                     self.add(LeftoverKind::RegistryKey, Target::RegKey { hive, path: path.clone() }, Confidence::Medium, ev);
                 } else {
                     self.vendor_keys.push((hive, path));
                 }
             }
+        }
+    }
+
+    /// Los sitios que se saben de antemano (`signs`).
+    fn scan_known(&mut self) {
+        for place in std::mem::take(&mut self.signs.places) {
+            let sure = if place.shared { Confidence::Medium } else { Confidence::High };
+            for (target, version) in self.at(&place) {
+                // Otro que también lo usa: solo es suyo si lleva su versión (dos PyCharm instalados).
+                let other = self.other_signs.iter().find(|(s, _)| s.places.iter().any(|x| x.at == place.at)).map(|(_, n)| n.clone());
+                let mine = version.is_some_and(|v| self.keys.versions.iter().any(|m| *m == v || m.starts_with(&format!("{v}.")) || v.starts_with(&format!("{m}."))));
+                let last = winpath::file_name(&target.location());
+                let owner = other.filter(|_| !mine).or_else(|| self.vendor_shared(&last)).or_else(|| if let Target::Path { path, .. } = &target { self.path_owner(path) } else { None });
+                if let Some(program) = owner {
+                    self.exclude(target.location(), ExcludeReason::SharedWith { program });
+                    continue;
+                }
+                let kind = if matches!(target, Target::Path { .. }) { LeftoverKind::Folder } else { LeftoverKind::RegistryKey };
+                self.add(kind, target, sure, Evidence::KnownPlace { shared: place.shared });
+            }
+        }
+    }
+
+    /// Lo que hay ahora mismo en uno de esos sitios, con la versión que lleva detrás si la lleva.
+    fn at(&self, place: &Place) -> Vec<(Target, Option<String>)> {
+        match &place.at {
+            At::Folder(path) if place.versioned => {
+                let (dir, stem) = (winpath::parent(path).unwrap_or_default(), winpath::file_name(path));
+                let list = self.p.fs.list_dir(&dir).into_iter().filter(|e| e.is_dir && !e.is_link);
+                list.filter_map(|e| Some((version_after(&e.name, &stem)?.to_string(), e.path))).map(|(v, path)| (Target::Path { path, is_dir: true }, Some(v))).collect()
+            }
+            At::Folder(path) => self.p.fs.stat(path).filter(|e| e.is_dir && !e.is_link && !self.in_anchor(&e.path)).map(|e| (Target::Path { path: e.path, is_dir: true }, None)).into_iter().collect(),
+            At::Key(hive, path) if place.versioned => {
+                let (dir, stem) = path.rsplit_once('\\').unwrap_or((path, ""));
+                let keys = self.p.reg.subkeys(*hive, dir);
+                keys.iter().filter_map(|k| Some((version_after(k, stem)?.to_string(), k))).map(|(v, k)| (Target::RegKey { hive: *hive, path: format!(r"{dir}\{k}") }, Some(v))).collect()
+            }
+            At::Key(hive, path) => if self.p.reg.key_exists(*hive, path) { vec![(Target::RegKey { hive: *hive, path: path.clone() }, None)] } else { Vec::new() },
         }
     }
 
@@ -1390,7 +1495,7 @@ impl<'a> Ctx<'a> {
             !snapshot.iter().any(|p| p.target != it.target && p.confidence >= it.confidence && covers(&p.target, &it.target))
         });
 
-        complete(self.p, &mut kept, &|n| self.dir_norms.iter().any(|a| winpath::within_norm(n, a)));
+        complete(self.p, &mut kept, &|n| self.dir_norms.iter().any(|a| winpath::within_norm(n, a)), wait::is_game(self.prog));
 
         let still_installed = mode == ScanMode::AfterUninstall && self.still_installed();
         // Lo que ya se llevó el desinstalador: lo que había (`Engine::prepare`) menos lo que queda.
@@ -1481,25 +1586,49 @@ fn is_common(p: &Platform, target: &Target) -> bool {
 
 /// Lo que se enseña de cada resto: cuánto ocupa, si son ajustes o cosas del usuario, si va
 /// marcado de serie, el orden y el número. `in_program`: ¿está (ruta normalizada) en la
-/// carpeta del programa?
-pub(crate) fn complete(p: &Platform, items: &mut [Leftover], in_program: &dyn Fn(&str) -> bool) {
+/// carpeta del programa? `game`: lo dejó un juego.
+pub(crate) fn complete(p: &Platform, items: &mut Vec<Leftover>, in_program: &dyn Fn(&str) -> bool, game: bool) {
     let d = &p.dirs;
     let user_roots: Vec<String> = [&d.app_data, &d.local_low, &d.documents].iter().filter(|s| !s.is_empty()).map(|s| winpath::norm(s)).collect();
     let profile = winpath::norm(&d.user_profile);
+    let mut apart = Vec::new();
     for it in items.iter_mut() {
         if let Target::Path { path, .. } = &it.target {
             it.size = p.fs.dir_size(path);
             let n = winpath::norm(path);
             let dotfolder = winpath::parent(&n).is_some_and(|par| par == profile) && winpath::file_name(&n).starts_with('.');
             it.user_data = (dotfolder || user_roots.iter().any(|r| winpath::within_norm(&n, r))) && !in_program(&n);
-            it.personal = personal::inspect(p, path);
+            // En las carpetas del usuario, un juego guarda sobre todo las partidas.
+            let played = game && winpath::within_norm(&n, &profile) && !in_program(&n);
+            it.personal = if played { personal::inspect_game(p, path) } else { personal::inspect(p, path) };
         }
         it.selected = it.confidence == Confidence::High && it.personal.is_none();
+        apart.extend(set_apart(p, it));
     }
+    items.append(&mut apart);
     items.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.location().to_lowercase().cmp(&b.location().to_lowercase())));
     for (i, it) in items.iter_mut().enumerate() {
         it.id = i as u32 + 1;
     }
+}
+
+/// Lo que ocupa una caché para sacarla aparte: por menos no vale la pena una línea más.
+const CACHE_WORTH: u64 = 10 << 20;
+
+/// Una carpeta con cosas del usuario no se marca, pero sus cachés sí se van: pueden ser gigas.
+fn set_apart(p: &Platform, it: &mut Leftover) -> Vec<Leftover> {
+    let (Confidence::High, Some(_), Target::Path { path, is_dir: true }) = (it.confidence, it.personal, &it.target) else { return Vec::new() };
+    let mut out = Vec::new();
+    for path in personal::caches(p, path) {
+        let size = p.fs.dir_size(&path);
+        let target = Target::Path { path, is_dir: true };
+        if size < CACHE_WORTH || is_target_protected(p, &target) {
+            continue;
+        }
+        it.size = it.size.saturating_sub(size);
+        out.push(Leftover { id: 0, target, evidence: vec![Evidence::Cache], size, user_data: false, personal: None, selected: true, ..it.clone() });
+    }
+    out
 }
 
 /// Busca los restos de `prog`. `others` son los demás programas instalados (después de
@@ -1522,6 +1651,7 @@ pub fn scan(
     ctx.scan_shortcuts();
     stage(ScanStage::Registry);
     ctx.scan_registry_names();
+    ctx.scan_known();
     ctx.scan_registry_refs();
     stage(ScanStage::Classes);
     ctx.scan_classes();
@@ -1540,6 +1670,9 @@ mod tests;
 
 #[cfg(test)]
 mod ajeno_tests;
+
+#[cfg(test)]
+mod populares_tests;
 
 #[cfg(test)]
 mod anchor_tests {

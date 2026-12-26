@@ -55,8 +55,6 @@ struct Rest {
     working: bool,
     /// Cuánto se ha quitado de una vez.
     gone: usize,
-    /// Entre lo guardado hay cosas del usuario: esas no caducan.
-    mine: bool,
 }
 
 impl Rest {
@@ -82,9 +80,9 @@ impl Rest {
     }
 
     /// Lo marcado de cada programa, por separado.
-    fn picked(&self, items: &[Item]) -> Vec<(usize, Program, ScanReport)> {
-        let mine = |i: usize| self.report.items.iter().filter(move |it| it.selected && self.whose.get(&it.id) == Some(&i)).cloned().collect::<Vec<_>>();
-        items.iter().enumerate().map(|(i, it)| (i, it.prog.clone(), ScanReport { items: mine(i), ..ScanReport::default() })).filter(|(.., r)| !r.items.is_empty()).collect()
+    fn picked(&self, items: &[Item]) -> Vec<(usize, Program, Vec<Leftover>)> {
+        let own = |i: usize| self.report.items.iter().filter(move |it| it.selected && self.whose.get(&it.id) == Some(&i)).cloned().collect::<Vec<_>>();
+        items.iter().enumerate().map(|(i, it)| (i, it.prog.clone(), own(i))).filter(|(.., list)| !list.is_empty()).collect()
     }
 
     /// Título y explicación de lo que se ha quedado.
@@ -93,6 +91,8 @@ impl Rest {
         let mine = self.report.items.iter().filter(|i| i.personal.is_some()).count();
         let title = if n == 1 { lang.pick("Se ha quedado 1 cosa", "1 thing stayed").to_string() } else { lang.fill("Se han quedado {} cosas", "{} things stayed", &[&lang.number(n as u64)]) };
         let why = match mine {
+            0 if n == 1 => lang.pick("No es seguro que sea de este programa: Raíz no la quita sin que lo digas tú.", "It is not certain it belongs to this program: Raíz does not remove it unless you say so."),
+            1 if n == 1 => lang.pick("Es tuya: Raíz no la quita sin que lo digas tú.", "It is yours: Raíz does not remove it unless you say so."),
             0 => lang.pick("No es seguro que sean de estos programas: Raíz no las quita sin que lo digas tú.", "It is not certain they belong to these programs: Raíz does not remove them unless you say so."),
             m if m == n => lang.pick("Son cosas tuyas: Raíz no las quita sin que lo digas tú.", "They are yours: Raíz does not remove them unless you say so."),
             _ => lang.pick("Son tuyas, o no es seguro que sean de estos programas: Raíz no las quita sin que lo digas tú.", "They are yours, or it is not certain they belong to these programs: Raíz does not remove them unless you say so."),
@@ -101,10 +101,23 @@ impl Rest {
     }
 }
 
+/// Lo que se ha ganado.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Sums {
+    /// Liberado ya.
+    freed: u64,
+    /// Guardado por si acaso: caduca, y se puede vaciar de una vez.
+    kept: u64,
+    /// Guardado hasta que lo borre el usuario, porque es suyo.
+    mine: u64,
+}
+
 pub struct BatchState {
     id: u64,
     items: Vec<Item>,
     rest: Rest,
+    /// El que se está haciendo aparte, con el asistente encima.
+    aside: Option<usize>,
     ctl: BatchControl,
     pub finished: bool,
     permanent: bool,
@@ -132,42 +145,67 @@ impl BatchState {
         !self.finished || self.rest.working
     }
 
-    /// (liberado ya, guardado por si acaso).
-    fn sums(&self) -> (u64, u64) {
-        let (mut free, mut kept) = (0u64, 0u64);
+    fn sums(&self) -> Sums {
+        let mut s = Sums::default();
         for i in &self.items {
-            if let BatchStatus::Done { bytes, freed, .. } = i.status {
-                free = free.saturating_add(freed);
-                kept = kept.saturating_add(bytes);
+            if let BatchStatus::Done { bytes, mine, freed, .. } = i.status {
+                s.freed = s.freed.saturating_add(freed);
+                s.kept = s.kept.saturating_add(bytes);
+                s.mine = s.mine.saturating_add(mine);
             }
         }
-        if self.permanent || self.kept == Kept::Emptied { (free.saturating_add(kept), 0) } else { (free, kept) }
+        if self.permanent || self.kept == Kept::Emptied { Sums { freed: s.freed.saturating_add(s.kept), kept: 0, ..s } } else { s }
+    }
+
+    /// Cómo va el programa `i`. `tick`: el usuario quiere marcado también lo que «parece suyo».
+    fn put(&mut self, i: usize, mut s: BatchStatus, tick: bool, now: f64) {
+        let Some(it) = self.items.get_mut(i) else { return };
+        if let BatchStatus::Done { rest, .. } = &mut s {
+            self.rest.add(i, &it.prog.name, std::mem::take(rest), tick);
+            it.pulled = Some(now);
+        }
+        it.status = s;
+    }
+
+    /// Se cierra el asistente del que se hacía aparte. `s`: cómo acabó, si es que ya no está.
+    pub fn back(&mut self, s: Option<BatchStatus>, now: f64) {
+        if let (Some(i), Some(s)) = (self.aside.take(), s) {
+            self.reopen();
+            self.put(i, s, false, now);
+        }
+    }
+
+    /// Lo de antes ya se vació: a partir de aquí se guarda otra vez.
+    fn reopen(&mut self) {
+        if self.kept != Kept::Emptied {
+            return;
+        }
+        for it in &mut self.items {
+            if let BatchStatus::Done { bytes, freed, records, .. } = &mut it.status {
+                *freed = freed.saturating_add(std::mem::take(bytes));
+                records.clear();
+            }
+        }
+        self.kept = Kept::Yes;
     }
 
     /// El usuario ha quitado también algo de lo que se había quedado del programa `i`.
     fn removed(&mut self, i: usize, rec: &Record) {
-        if self.kept == Kept::Emptied {
-            // Lo de antes ya se liberó: a partir de aquí se guarda otra vez.
-            for it in &mut self.items {
-                if let BatchStatus::Done { bytes, freed, records, .. } = &mut it.status {
-                    *freed = freed.saturating_add(std::mem::take(bytes));
-                    records.clear();
-                }
-            }
-            self.kept = Kept::Yes;
-            self.rest.mine = false;
-        }
+        self.reopen();
         let bad: HashMap<&str, &str> = rec.failed().into_iter().collect();
         let done: HashSet<&str> = rec.items.iter().map(|x| x.location.as_str()).filter(|x| !bad.contains_key(x)).collect();
-        let Rest { report, whose, gone, mine, .. } = &mut self.rest;
+        let Rest { report, whose, gone, .. } = &mut self.rest;
         *gone += done.len();
-        *mine |= rec.personal;
         report.items.retain(|it| whose.get(&it.id) != Some(&i) || !done.contains(it.location().as_str()));
-        if let Some(BatchStatus::Done { count, later, failed, bytes, records, .. }) = self.items.get_mut(i).map(|it| &mut it.status) {
+        if let Some(BatchStatus::Done { count, later, failed, bytes, mine, records, .. }) = self.items.get_mut(i).map(|it| &mut it.status) {
             *count += done.len();
             *later += rec.at_restart();
-            *bytes = bytes.saturating_add(rec.bytes);
-            records.push(rec.id.clone());
+            if rec.personal {
+                *mine = mine.saturating_add(rec.bytes);
+            } else {
+                *bytes = bytes.saturating_add(rec.bytes);
+                records.push(rec.id.clone());
+            }
             // Lo que ya falló antes y ahora ha salido bien (o ha vuelto a fallar) no se repite.
             failed.retain(|(place, _)| !done.contains(place.as_str()) && !bad.contains_key(place.as_str()));
             failed.extend(bad.iter().map(|(place, why)| (place.to_string(), why.to_string())));
@@ -205,7 +243,7 @@ impl RaizApp {
         let ctl = BatchControl::default();
         let item = |p: &Program| Item { icon: self.inv.icons.get(&p.id).cloned(), vigor: self.inv.vigor(p), bytes: self.inv.size(p).unwrap_or(0), prog: p.clone(), status: BatchStatus::Pending, pulled: None, drawn: None };
         let permanent = self.settings.permanent_delete;
-        self.batch = Some(BatchState { id, items: progs.iter().map(item).collect(), rest: Rest::default(), ctl: ctl.clone(), finished: false, permanent, kept: Kept::Yes, point: None, plot: Plot::default(), seen: 0 });
+        self.batch = Some(BatchState { id, items: progs.iter().map(item).collect(), rest: Rest::default(), aside: None, ctl: ctl.clone(), finished: false, permanent, kept: Kept::Yes, point: None, plot: Plot::default(), seen: 0 });
         worker::batch_run(self.engine.clone(), self.tx.clone(), id, progs, self.settings.restore_point, permanent, ctl);
     }
 
@@ -217,15 +255,9 @@ impl RaizApp {
         match msg {
             BatchMsg::RestorePoint => b.point = Some(Ok(())),
             BatchMsg::RestorePointFailed(e) => b.point = Some(Err(e)),
-            BatchMsg::Item(i, mut s) => {
+            BatchMsg::Item(i, s) => {
                 b.point = b.point.take().filter(Result::is_err);
-                if let Some(it) = b.items.get_mut(i) {
-                    if let BatchStatus::Done { rest, .. } = &mut s {
-                        b.rest.add(i, &it.prog.name, std::mem::take(rest), tick);
-                        it.pulled = Some(now);
-                    }
-                    it.status = s;
-                }
+                b.put(i, s, tick, now);
             }
             BatchMsg::Finished => b.finished = true,
             BatchMsg::Rest(i, Ok(rec)) => b.removed(i, &rec),
@@ -271,15 +303,18 @@ impl RaizApp {
         match act {
             Some(Act::Skip) => b.ctl.skip(),
             Some(Act::Stop) => b.ctl.stop(),
-            Some(Act::Empty) => self.confirm = Some(Confirm::EmptyNow { bytes: b.sums().1 }),
+            Some(Act::Empty) => self.confirm = Some(Confirm::EmptyNow { bytes: b.sums().kept }),
             Some(Act::Rest) => {
                 (b.rest.working, b.rest.gone) = (true, 0);
                 worker::batch_rest(self.engine.clone(), self.tx.clone(), b.id, b.rest.picked(&b.items), b.permanent);
             }
             Some(Act::Back) => return self.reload_inventory(),
             Some(Act::Open(i)) => {
-                let it = b.items.swap_remove(i);
-                return self.start_wizard(it.prog, if it.status == BatchStatus::NoUninstaller { Mode::Forced } else { Mode::Normal });
+                // El asistente se pone encima. Al cerrarlo se vuelve aquí, con todo como estaba.
+                let it = &b.items[i];
+                let (prog, mode) = (it.prog.clone(), if it.status == BatchStatus::NoUninstaller { Mode::Forced } else { Mode::Normal });
+                b.aside = Some(i);
+                self.start_wizard(prog, mode);
             }
             None => {}
         }
@@ -295,7 +330,7 @@ impl RaizApp {
                 if kit::btn(lang.pick("Volver a la lista", "Back to the list")).icon(icons::CHECK).primary().enabled(free).show(ui).clicked() {
                     *act = Some(Act::Back);
                 }
-                let kept = b.sums().1;
+                let kept = b.sums().kept;
                 if kept > 0 {
                     let text = if b.kept == Kept::Emptying { lang.pick("Vaciando…", "Emptying…").to_string() } else { lang.fill("Borrar ya esos {} para siempre", "Delete those {} for good now", &[&fmt_size(lang, kept)]) };
                     if kit::btn(&text).enabled(free && b.kept == Kept::Yes).show(ui).on_hover_text(lang.pick("Lo guardado de estos programas ya no se podrá devolver.", "What is kept from these programs can no longer be put back.")).clicked() {
@@ -318,7 +353,7 @@ impl RaizApp {
     fn batch_list(&self, ui: &mut Ui, b: &mut BatchState, act: &mut Option<Act>) {
         let (p, lang) = (Palette::of(ui), self.lang);
         let (n, gone, at) = (b.items.len(), b.gone(), b.current());
-        let (freed, kept) = b.sums();
+        let Sums { freed, kept, mine } = b.sums();
         let later = b.finished && b.items.iter().any(|i| matches!(i.status, BatchStatus::Done { later: 1.., .. }));
         let (title, sub) = if !b.finished {
             (
@@ -375,17 +410,22 @@ impl RaizApp {
         }
         area.show(ui, |ui| {
             ui.set_width(ui.available_width() - 14.0);
-            if b.finished && freed.saturating_add(kept) > 0 {
+            let held = kept.saturating_add(mine);
+            if b.finished && freed.saturating_add(held) > 0 {
                 let wide = kit::figure_width(ui.available_width());
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 14.0;
                     if freed > 0 {
                         kit::figure(ui, lang.pick("Liberado ya", "Freed now"), &fmt_size(lang, freed), lang.pick("en tu disco", "on your disk"), p.accent, wide);
                     }
-                    if kept > 0 {
+                    if held > 0 {
                         let days = lang.count(self.settings.quarantine_days as usize, ("día", "días"), ("day", "days"));
-                        let until = if b.rest.mine { lang.fill("{}, y lo tuyo hasta que lo borres tú", "{}, and what is yours until you delete it", &[&days]) } else { lang.fill("se borra al abrir Raíz, pasados {}", "deleted when you open Raíz, after {}", &[&days]) };
-                        kit::figure(ui, lang.pick("Guardado por si acaso", "Kept just in case"), &fmt_size(lang, kept), &until, p.dim, wide);
+                        let until = match (kept, mine) {
+                            (_, 0) => lang.fill("se borra al abrir Raíz, pasados {}", "deleted when you open Raíz, after {}", &[&days]),
+                            (0, _) => lang.pick("es tuyo: se queda hasta que lo borres tú, en Historial", "it is yours: it stays until you delete it, in History").to_string(),
+                            _ => lang.fill("{}, y lo tuyo hasta que lo borres tú", "{}, and what is yours until you delete it", &[&days]),
+                        };
+                        kit::figure(ui, lang.pick("Guardado por si acaso", "Kept just in case"), &fmt_size(lang, held), &until, p.dim, wide);
                     }
                 });
                 ui.add_space(12.0);
@@ -576,7 +616,7 @@ fn batch_row(ui: &mut Ui, lang: Lang, it: &Item, left: usize, i: usize, finished
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if two { 74.0 } else { 58.0 }), Sense::hover());
     resp.widget_info(|| {
         let size = match it.status {
-            BatchStatus::Done { bytes, freed, .. } if freed.saturating_add(bytes) > 0 => format!(" {}", fmt_size(lang, freed.saturating_add(bytes))),
+            BatchStatus::Done { bytes, mine, freed, .. } if freed.saturating_add(bytes).saturating_add(mine) > 0 => format!(" {}", fmt_size(lang, freed.saturating_add(bytes).saturating_add(mine))),
             _ => String::new(),
         };
         WidgetInfo::labeled(Role::Label, true, format!("{}: {status}{size}", it.prog.name))
@@ -601,9 +641,9 @@ fn batch_row(ui: &mut Ui, lang: Lang, it: &Item, left: usize, i: usize, finished
             // Pintado, no colocado: `put` movería el sitio de la fila siguiente.
             egui::Spinner::new().color(p.accent).paint_at(ui, Rect::from_center_size(pos2(right - 10.0, y), Vec2::splat(18.0)));
         }
-        BatchStatus::Done { bytes, freed, .. } => {
+        BatchStatus::Done { bytes, mine, freed, .. } => {
             mark(icons::CHECK_CIRCLE, p.accent);
-            let total = freed.saturating_add(*bytes);
+            let total = freed.saturating_add(*bytes).saturating_add(*mine);
             if total > 0 {
                 let t = painter.text(pos2(right - 30.0, y), Align2::RIGHT_CENTER, fmt_size(lang, total), theme::strong(14.5), p.text);
                 right = t.left();
@@ -652,25 +692,25 @@ mod tests {
 
     fn state(list: Vec<BatchStatus>) -> BatchState {
         let items = list.into_iter().map(|status| Item { prog: Program::default(), icon: None, vigor: Vigor::Stump, bytes: 0, status, pulled: None, drawn: None }).collect();
-        BatchState { id: 1, items, rest: Rest::default(), ctl: BatchControl::default(), finished: true, permanent: false, kept: Kept::Yes, point: None, plot: Plot::default(), seen: 0 }
+        BatchState { id: 1, items, rest: Rest::default(), aside: None, ctl: BatchControl::default(), finished: true, permanent: false, kept: Kept::Yes, point: None, plot: Plot::default(), seen: 0 }
     }
 
     fn done(count: usize, bad: usize, freed: u64, bytes: u64) -> BatchStatus {
-        BatchStatus::Done { count, later: 0, failed: vec![Default::default(); bad], bytes, freed, rest: Vec::new(), stays: Stays::Nothing, records: vec!["r".into()] }
+        BatchStatus::Done { count, later: 0, failed: vec![Default::default(); bad], bytes, mine: 0, freed, rest: Vec::new(), stays: Stays::Nothing, records: vec!["r".into()] }
     }
 
     #[test]
     fn cuentas_del_final() {
         let mut b = state(vec![done(1, 0, 100, 20), BatchStatus::Skipped, done(1, 0, u64::MAX, 5)]);
         assert_eq!(b.gone(), 2);
-        assert_eq!(b.sums(), (u64::MAX, 25));
+        assert_eq!(b.sums(), Sums { freed: u64::MAX, kept: 25, mine: 0 });
         // Solo cuenta como liberado cuando de verdad se vació.
         b.kept = Kept::Emptying;
         b.on_emptied(false);
-        assert_eq!(b.sums().1, 25);
+        assert_eq!(b.sums().kept, 25);
         b.kept = Kept::Emptying;
         b.on_emptied(true);
-        assert_eq!(b.sums().1, 0);
+        assert_eq!(b.sums().kept, 0);
     }
 
     #[test]
@@ -734,12 +774,12 @@ mod tests {
         assert_eq!((b.rest.of(0), b.rest.of(1), b.rest.of(2)), (2, 0, 2));
         // Marcado solo lo que «parece suyo»: ni lo del usuario ni lo dudoso.
         let todo = b.rest.picked(&b.items);
-        assert_eq!(todo.iter().map(|(i, p, r)| (*i, p.name.as_str(), r.items.iter().map(Leftover::location).collect::<Vec<_>>())).collect::<Vec<_>>(), [(0, "P0", vec![r"C:\a".to_string()]), (2, "P2", vec![r"C:\b".to_string()])]);
+        assert_eq!(todo.iter().map(|(i, p, r)| (*i, p.name.as_str(), r.iter().map(Leftover::location).collect::<Vec<_>>())).collect::<Vec<_>>(), [(0, "P0", vec![r"C:\a".to_string()]), (2, "P2", vec![r"C:\b".to_string()])]);
         assert_eq!(b.rest.text(Lang::Es), ("Se han quedado 4 cosas".into(), "Son tuyas, o no es seguro que sean de estos programas: Raíz no las quita sin que lo digas tú."));
 
         let rec = |path: &str, status| Record { id: "r2".into(), items: vec![RecordItem { kind: LeftoverKind::File, location: path.into(), size: 7, status }], bytes: 7, ..Record::default() };
         b.removed(0, &rec(r"C:\a", ItemStatus::Done));
-        assert_eq!((b.rest.of(0), b.sums()), (1, (100, 27)));
+        assert_eq!((b.rest.of(0), b.sums()), (1, Sums { freed: 100, kept: 27, mine: 0 }));
         assert_eq!(status_text(Lang::Es, &b.items[0].status, b.rest.of(0)), "Ya no está. 2 restos quitados. Se ha quedado 1 cosa.");
         // Lo que falla sigue en la lista para volver a intentarlo, y no se repite entre los fallos.
         for _ in 0..2 {
@@ -751,8 +791,37 @@ mod tests {
         assert!(matches!(&b.items[2].status, BatchStatus::Done { count: 1, failed, .. } if failed.is_empty()), "{:?}", b.items[2].status);
         // Tras vaciar lo guardado, lo que se quita después se vuelve a guardar.
         b.kept = Kept::Emptied;
-        assert_eq!(b.sums(), (134, 0));
+        assert_eq!(b.sums(), Sums { freed: 134, kept: 0, mine: 0 });
         b.removed(2, &rec(r"C:\duda", ItemStatus::Done));
-        assert_eq!((b.sums(), b.rest.of(2)), ((134, 7), 0));
+        assert_eq!((b.sums(), b.rest.of(2)), (Sums { freed: 134, kept: 7, mine: 0 }, 0));
+        // Lo del usuario no caduca ni se va al vaciar lo demás.
+        b.removed(0, &Record { personal: true, ..rec(r"C:\partida", ItemStatus::Done) });
+        assert_eq!((b.sums(), b.rest.is_empty()), (Sums { freed: 134, kept: 7, mine: 7 }, true));
+        b.kept = Kept::Emptied;
+        assert_eq!(b.sums(), Sums { freed: 141, kept: 0, mine: 7 });
+    }
+
+    /// Lo que no salió se hace aparte, y al volver la tanda sigue ahí con lo suyo.
+    #[test]
+    fn al_volver_de_hacer_uno_aparte_sigue_todo() {
+        let thing = |path: &str| Leftover { id: 0, kind: LeftoverKind::File, target: Target::Path { path: path.into(), is_dir: false }, confidence: Confidence::Medium, evidence: Vec::new(), size: 7, user_data: false, personal: None, selected: true, owner: None };
+        let mut b = state(vec![done(1, 0, 100, 20), BatchStatus::StillInstalled]);
+        b.rest.add(0, "P0", vec![thing(r"C:\a")], false);
+        // Se cierra sin acabar: nada cambia.
+        b.aside = Some(1);
+        b.back(None, 1.0);
+        assert_eq!((b.gone(), b.aside, b.rest.of(0)), (1, None, 1));
+        // Se acaba: cuenta con los demás, y lo que no se marcó se suma a lo que se queda, sin marcar.
+        b.aside = Some(1);
+        let mut end = done(2, 0, 50, 5);
+        if let BatchStatus::Done { rest, .. } = &mut end {
+            rest.push(thing(r"C:\b"));
+        }
+        b.back(Some(end), 2.0);
+        assert_eq!((b.gone(), b.rest.of(0), b.rest.of(1), b.sums()), (2, 1, 1, Sums { freed: 150, kept: 25, mine: 0 }));
+        assert!(b.rest.picked(&b.items).is_empty());
+        // Un asistente que no salió de aquí no toca nada.
+        b.back(Some(BatchStatus::Skipped), 3.0);
+        assert_eq!(b.gone(), 2);
     }
 }

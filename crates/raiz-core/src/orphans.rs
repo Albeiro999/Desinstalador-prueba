@@ -67,7 +67,7 @@ pub fn find(p: &Platform, installed: &[Program], progress: &dyn Fn(ScanEvent)) -
     f.name_owners(&homes);
     let snapshot = f.items.clone();
     f.items.retain(|i| !scan::is_target_protected(p, &i.target) && !snapshot.iter().any(|o| scan::covers(&o.target, &i.target)));
-    scan::complete(p, &mut f.items, &|_| false);
+    scan::complete(p, &mut f.items, &|_| false, false);
     ScanReport { items: f.items, duration_ms: started.elapsed().as_millis() as u64, ..Default::default() }
 }
 
