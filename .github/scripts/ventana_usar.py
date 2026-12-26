@@ -188,6 +188,10 @@ def contesta(palabra, para):
                     return
                 if otras[v] == 2:
                     foto(f"otra-{palabra}-{len(otras)}")
+                # La de WinSCP que pregunta qué ajustes borrar: sin marcar nada, solo se puede cerrar.
+                if win32gui.GetClassName(v) == "TCleanupDialog":
+                    win32gui.PostMessage(v, win32con.WM_CLOSE, 0, 0)
+                    return
                 if otras[v] < 6 and win32gui.IsWindowEnabled(v):
                     try:
                         win32gui.SetForegroundWindow(v)
@@ -306,7 +310,7 @@ def uno():
         toca("Programas")
         ficha("PuTTY")
         foto("u7-segundo")
-        toca("Cerrar", tipo="ButtonControl")
+        toca("Cerrar esta pantalla", tipo="ButtonControl")
         time.sleep(1)
         toca("Ajustes")
         time.sleep(2)
@@ -381,7 +385,21 @@ def tanda():
     foto("t5-lista")
 
 
+def aparta():
+    """Un Windows recién creado enseña encima de todo la pantalla de la privacidad: se cierra antes de empezar."""
+    for n in ("WWAHost.exe", "UserOOBEBroker.exe", "CloudExperienceHostBroker.exe"):
+        r = subprocess.run(["taskkill", "/F", "/IM", n], capture_output=True, text=True)
+        if r.returncode == 0:
+            di("cerrado:", n)
+    time.sleep(3)
+    # Detrás se queda abierto el menú Inicio.
+    tecla(win32con.VK_ESCAPE)
+    time.sleep(1)
+    foto("00-escritorio")
+
+
 FLUJO = sys.argv[3]
+aparta()
 for n in ("Notepad++", "WinSCP", "PuTTY", "7-Zip"):
     di("instalado:", en_lista(n))
     os.makedirs(LOCAL + "\\" + n + r"\cache", exist_ok=True)
