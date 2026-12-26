@@ -121,10 +121,40 @@ def pulsa(*que, seg=30, tipo=None, exacto=False):
     return True
 
 
+APARTE = {win32con.VK_DELETE, win32con.VK_HOME, win32con.VK_END, win32con.VK_UP, win32con.VK_DOWN, win32con.VK_LEFT, win32con.VK_RIGHT}
+
+
+def tecla(vk, con=None):
+    """Una tecla como la manda un teclado: con su código, y la marca de «extendida» solo en las que la llevan."""
+    def manda(k, sube):
+        marca = (win32con.KEYEVENTF_EXTENDEDKEY if k in APARTE else 0) | (win32con.KEYEVENTF_KEYUP if sube else 0)
+        win32api.keybd_event(k, win32api.MapVirtualKey(k, 0), marca, 0)
+        time.sleep(0.03)
+    if con:
+        manda(con, False)
+    manda(vk, False)
+    manda(vk, True)
+    if con:
+        manda(con, True)
+
+
+def en_caja():
+    """Lo que hay escrito en la caja de buscar, según el lector de pantalla."""
+    for c, _ in auto.WalkControl(auto.ControlFromHandle(h), includeTop=True, maxDepth=20):
+        if c.ControlTypeName == "EditControl":
+            try:
+                return c.GetValuePattern().Value
+            except Exception:
+                return None
+    return None
+
+
 def escribe(texto):
     pulsa("Buscar", tipo="EditControl")
-    auto.SendKeys("{Ctrl}a{Delete}", waitTime=0.1)
-    auto.SendKeys(texto, interval=0.03, waitTime=0.6)
+    tecla(ord("A"), win32con.VK_CONTROL)
+    tecla(win32con.VK_DELETE)
+    auto.SendKeys(texto, interval=0.03, waitTime=0.8)
+    di("en la caja:", repr(en_caja()))
 
 
 def en_lista(patron):
@@ -182,7 +212,7 @@ def ficha(n):
     toca(n, tipo="ListItemControl", seg=20)
     time.sleep(0.6)
     foto("0-ficha-" + "".join(c for c in n if c.isalnum()))
-    toca("Desinstalar", exacto=True, tipo="ButtonControl", seg=20)
+    toca("Desinstalar: " + n, tipo="ButtonControl", seg=20)
     if not espera("Sin preguntas", seg=90):
         raise Falta("la primera pantalla")
 
