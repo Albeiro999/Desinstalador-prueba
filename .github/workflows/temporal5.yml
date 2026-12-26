@@ -1,0 +1,39 @@
+name: Windows 11 de escritorio (temporal)
+on:
+  push:
+    paths: ['.github/scripts/punto.ps1', '.github/workflows/temporal5.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  punto:
+    runs-on: ${{ matrix.so }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        so: [windows-11-arm, windows-latest]
+    steps:
+      - uses: actions/checkout@v5
+      - shell: pwsh
+        run: ./.github/scripts/punto.ps1
+  abre:
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: v1
+      - shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 51856854808 -R $env:GITHUB_REPOSITORY -n raiz-windows-x64 -D target\release
+          Get-ChildItem target\release | Format-Table Name, Length
+          foreach ($t in "choco", "python", "winget", "git") { "$t : " + (Get-Command $t -ErrorAction SilentlyContinue).Source }
+          Measure-Command { target\release\raiz-cli.exe list --all | Select-Object -First 70 | Out-Host } | ForEach-Object TotalSeconds
+      - shell: pwsh
+        run: ./.github/scripts/smoke-test.ps1
+      - if: always()
+        shell: pwsh
+        run: Get-Content "$env:LOCALAPPDATA\Raiz\raiz.log" -ErrorAction SilentlyContinue | Select-Object -Last 60
