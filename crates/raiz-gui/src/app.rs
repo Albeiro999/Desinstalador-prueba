@@ -763,9 +763,9 @@ impl RaizApp {
                 (
                     lang.fill("¿Desinstalar {}?", "Uninstall {}?", &[&lang.count(n, ("programa", "programas"), ("program", "programs"))]),
                     if self.settings.permanent_delete {
-                        lang.fill("{}.\n\nVan uno detrás de otro. Tienes activado borrar para siempre: ni los programas ni lo que quede de ellos se podrán devolver.", "{}.\n\nThey go one after another. Permanent delete is on: neither the programs nor what they leave behind can be put back.", &[&who])
+                        lang.fill("{}.\n\nVan uno detrás de otro, sin preguntas. Tienes activado borrar para siempre: ni los programas ni lo que quede de ellos se podrán devolver.", "{}.\n\nThey go one after another, without questions. Permanent delete is on: neither the programs nor what they leave behind can be put back.", &[&who])
                     } else {
-                        lang.fill("{}.\n\nVan uno detrás de otro. Para volver a usarlos habrá que instalarlos. Lo que quede de ellos se guarda {} por si acaso, y lo que sea tuyo no se toca.", "{}.\n\nThey go one after another. To use them again you will have to install them. What they leave behind is kept for {} just in case, and what is yours is not touched.", &[&who, &days])
+                        lang.fill("{}.\n\nVan uno detrás de otro, sin preguntas: algún desinstalador puede borrar también los ajustes de su programa. Para volver a usarlos habrá que instalarlos.\n\nLo que quede de ellos se guarda {} por si acaso, y Raíz no toca lo que sea tuyo.", "{}.\n\nThey go one after another, without questions: some uninstallers may also delete their program's settings. To use them again you will have to install them.\n\nWhat they leave behind is kept for {} just in case, and Raíz does not touch what is yours.", &[&who, &days])
                     },
                     lang.pick("Desinstalar", "Uninstall"),
                     cancel,

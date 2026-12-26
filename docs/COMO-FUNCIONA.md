@@ -101,6 +101,8 @@ Su desinstalador se lo lleva todo. Si aún hay algo guardado por si acaso, te pr
 
 No desinstala controladores ni componentes de Windows, no «limpia el registro» en general y no promete acelerar el equipo. Esas cosas rompen más de lo que arreglan.
 
+Tampoco manda en lo que hace el desinstalador de cada programa. Algunos, como el de Notepad++, borran también los ajustes si se les pide que no pregunten, y eso no pasa por Raíz: no se puede devolver. Si quieres conservarlos, no marques «Sin preguntas» y contesta tú.
+
 ## Cómo se prueba
 
 El motor trabaja contra una descripción de Windows (registro, archivos y servicios) que en las pruebas se sustituye por un Windows simulado. Así se comprueban casos difíciles: programas que comparten carpeta, cortes de luz en cada paso, discos llenos o archivos abiertos por otro programa.

@@ -6,7 +6,7 @@ use std::fmt::Display;
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 
 use crate::cleanup::JunkKind;
-use crate::history::{EventKind, Fate};
+use crate::history::{EventKind, Fate, HistoryEvent};
 use crate::model::*;
 use crate::quarantine::{self, ItemStatus};
 use crate::startup::StartupSource;
@@ -412,6 +412,12 @@ pub fn fate_label(lang: Lang, f: Fate) -> &'static str {
         Fate::Freed => lang.pick("Liberado", "Freed"),
         Fate::Restored => lang.pick("Devuelto a su sitio", "Put back"),
     }
+}
+
+/// Qué fue de lo que quitó Raíz esa vez. Si el programa lo quitó su desinstalador, lo que vuelve
+/// son sus restos.
+pub fn event_fate(lang: Lang, e: &HistoryEvent) -> &'static str {
+    if e.fate == Fate::Restored && e.stays() { lang.pick("Restos devueltos", "Leftovers put back") } else { fate_label(lang, e.fate) }
 }
 
 #[cfg(test)]

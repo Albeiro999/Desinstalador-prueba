@@ -63,6 +63,11 @@ impl HistoryEvent {
     pub fn freed(&self) -> u64 {
         self.uninstaller_bytes.saturating_add(if self.fate == Fate::Freed { self.leftover_bytes } else { 0 })
     }
+
+    /// ¿Sigue quitado? Un programa que quitó su desinstalador no vuelve por devolver sus restos.
+    pub fn stays(&self) -> bool {
+        self.fate != Fate::Restored || self.kind == EventKind::Uninstall
+    }
 }
 
 pub(crate) const FILE: &str = "history.json";
@@ -328,6 +333,7 @@ mod tests {
         e.restore(ev.record.as_deref().unwrap()).unwrap();
         let ev = e.history().remove(0);
         assert_eq!((ev.fate, ev.freed()), (Fate::Restored, 5000));
+        assert!(ev.stays() && !HistoryEvent { kind: EventKind::Forced, ..ev.clone() }.stays());
         // Aunque luego se vacíe la cuarentena, lo devuelto sigue contando como devuelto.
         add(&e.p, event("otro", 0, 1)).unwrap();
         quarantine::delete(&e.p, ev.record.as_deref().unwrap()).unwrap();

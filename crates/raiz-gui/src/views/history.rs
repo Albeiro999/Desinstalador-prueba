@@ -13,7 +13,7 @@ use raiz_core::quarantine::{ItemStatus, Record};
 
 use crate::app::{Confirm, RaizApp};
 use crate::garden::ribbon;
-use crate::i18n::{self, Lang, capital, event_label, fate_label, fmt_ago, fmt_day, fmt_month, fmt_size, item_status, kind_label};
+use crate::i18n::{self, Lang, capital, event_fate, event_label, fmt_ago, fmt_day, fmt_month, fmt_size, item_status, kind_label};
 use crate::theme::{self, Palette, Soil};
 use crate::{icons, kit, worker};
 
@@ -70,12 +70,25 @@ const MAX_RINGS: usize = 26;
 /// Los meses en los que se quitó algo, del más viejo al más nuevo.
 fn months(events: &[HistoryEvent]) -> Vec<Month> {
     let mut map: BTreeMap<(i32, u32), Month> = BTreeMap::new();
-    for e in events.iter().filter(|e| e.fate != Fate::Restored) {
+    for e in events.iter().filter(|e| e.stays()) {
         let m = map.entry((e.when.year(), e.when.month())).or_insert(Month { when: e.when, freed: 0, count: 0 });
         m.freed = m.freed.saturating_add(e.freed());
         m.count += 1;
     }
     map.into_values().collect()
+}
+
+/// Cuántos programas y desde cuándo.
+fn since(lang: Lang, events: &[HistoryEvent], list: &[Month]) -> String {
+    let Some(first) = list.first() else { return lang.pick("Todo lo que quitaste ha vuelto a su sitio.", "Everything you removed has been put back.").to_string() };
+    let programs = events.iter().filter(|e| matches!(e.kind, EventKind::Uninstall | EventKind::Forced) && e.stays()).count();
+    let month = fmt_month(lang, first.when);
+    // De momento solo ha limpiado sobras o archivos temporales.
+    if programs == 0 {
+        return lang.fill("desde {}", "since {}", &[&month]);
+    }
+    let what = lang.count(programs, ("programa quitado", "programas quitados"), ("program removed", "programs removed"));
+    lang.fill("{} desde {}", "{} since {}", &[&what, &month])
 }
 
 /// Radio de cada anillo, de dentro afuera.
@@ -219,10 +232,7 @@ impl RaizApp {
         let list = months(events);
         let total = worker::sum_bytes(list.iter().map(|m| m.freed));
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 212.0), Sense::hover());
-        let programs = events.iter().filter(|e| matches!(e.kind, EventKind::Uninstall | EventKind::Forced) && e.fate != Fate::Restored).count();
-        let what = lang.count(programs, ("programa quitado", "programas quitados"), ("program removed", "programs removed"));
-        let since = list.first().map(|m| fmt_month(lang, m.when)).unwrap_or_default();
-        let sub = lang.fill("{} desde {}", "{} since {}", &[&what, &since]);
+        let sub = since(lang, events, &list);
         resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{}: {}. {sub}", lang.pick("Has liberado", "You have freed"), fmt_size(lang, total))));
         let painter = ui.painter().clone();
         painter.rect(rect, 15, p.card, Stroke::new(1.0, p.border), StrokeKind::Inside);
@@ -437,7 +447,7 @@ fn event_row(ui: &mut Ui, lang: Lang, e: &HistoryEvent) {
             parts.push(lang.fill("{} liberados", "{} freed", &[&fmt_size(lang, e.freed())]));
         }
         if e.fate != Fate::Freed {
-            parts.push(fate_label(lang, e.fate).to_string());
+            parts.push(event_fate(lang, e).to_string());
         }
         WidgetInfo::labeled(Role::Label, true, parts.join(", "))
     });
@@ -457,7 +467,7 @@ fn event_row(ui: &mut Ui, lang: Lang, e: &HistoryEvent) {
     let right = pos2(rect.right() - 16.0, y);
     let freed = e.freed();
     let size = (freed > 0).then(|| fmt_size(lang, freed));
-    let note = (e.fate != Fate::Freed).then(|| if e.fate == Fate::Kept && e.leftover_bytes > 0 { format!("{} {}", fmt_size(lang, e.leftover_bytes), lang.pick("guardados", "kept")) } else { fate_label(lang, e.fate).to_string() });
+    let note = (e.fate != Fate::Freed).then(|| if e.fate == Fate::Kept && e.leftover_bytes > 0 { format!("{} {}", fmt_size(lang, e.leftover_bytes), lang.pick("guardados", "kept")) } else { event_fate(lang, e).to_string() });
     let mut left = right.x;
     let dy = if size.is_some() && note.is_some() { 9.5 } else { 0.0 };
     if let Some(t) = size {
@@ -491,13 +501,21 @@ mod tests {
     use chrono::TimeZone;
 
     fn event(year: i32, month: u32, freed: u64, fate: Fate) -> HistoryEvent {
-        HistoryEvent { id: String::new(), when: Utc.with_ymd_and_hms(year, month, 9, 12, 0, 0).unwrap(), kind: EventKind::Uninstall, name: "x".into(), version: None, items: 0, uninstaller_bytes: freed, leftover_bytes: 0, record: None, fate }
+        // Un programa quitado sin su desinstalador vuelve entero; uno desinstalado, no.
+        let kind = if fate == Fate::Restored && freed == 0 { EventKind::Forced } else { EventKind::Uninstall };
+        HistoryEvent { id: String::new(), when: Utc.with_ymd_and_hms(year, month, 9, 12, 0, 0).unwrap(), kind, name: "x".into(), version: None, items: 0, uninstaller_bytes: freed, leftover_bytes: 0, record: None, fate }
     }
 
     #[test]
     fn un_anillo_por_mes_y_todos_caben() {
-        let list = months(&[event(2025, 3, 500, Fate::Freed), event(2025, 1, 10, Fate::Kept), event(2025, 3, 700, Fate::Freed), event(2025, 2, 9, Fate::Restored)]);
+        let list = months(&[event(2025, 3, 500, Fate::Freed), event(2025, 1, 10, Fate::Kept), event(2025, 3, 700, Fate::Freed), event(2025, 2, 0, Fate::Restored)]);
         assert_eq!(list.iter().map(|m| (m.when.month(), m.freed, m.count)).collect::<Vec<_>>(), [(1, 10, 1), (3, 1200, 2)]);
+        // Devolver los restos no devuelve el programa que quitó su desinstalador.
+        let say = |events: &[HistoryEvent]| (worker::sum_bytes(months(events).iter().map(|m| m.freed)), since(Lang::Es, events, &months(events)));
+        assert_eq!(say(&[event(2025, 2, 9, Fate::Restored)]), (9, "1 programa quitado desde febrero de 2025".into()));
+        assert_eq!(say(&[event(2025, 2, 0, Fate::Restored)]), (0, "Todo lo que quitaste ha vuelto a su sitio.".into()));
+        assert_eq!(say(&[event(2025, 2, 0, Fate::Restored), event(2025, 5, 3, Fate::Kept)]), (3, "1 programa quitado desde mayo de 2025".into()));
+        assert_eq!(say(&[HistoryEvent { kind: EventKind::Junk, ..event(2025, 5, 3, Fate::Freed) }]), (3, "desde mayo de 2025".into()));
         let r = radii(&list, 84.0);
         assert!(r.len() == 2 && r[1] - r[0] > r[0], "{r:?}");
         // Años de historia, meses sin liberar nada y cifras enormes.

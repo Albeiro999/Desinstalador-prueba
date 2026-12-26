@@ -5,7 +5,7 @@ function Entrada($patron) {
 }
 
 $reales = @(
-  @{ n = "Notepad++"; pkg = "notepadplusplus.install"; ver = "8.7.1"; nombre = "^Notepad\+\+"; dir = "$env:ProgramFiles\Notepad++"; exe = "notepad++.exe"; datos = { Huella "$env:APPDATA\Notepad++" }; suyo = 'notepad\+\+|NotepadPlusPlus' },
+  @{ n = "Notepad++"; pkg = "notepadplusplus.install"; ver = "8.7.1"; nombre = "^Notepad\+\+"; dir = "$env:ProgramFiles\Notepad++"; exe = "notepad++.exe"; datos = { Archivos "$env:APPDATA\Notepad++" }; recorta = $true; suyo = 'notepad\+\+|NotepadPlusPlus' },
   @{ n = "WinSCP"; pkg = "winscp.install"; ver = "6.3.5"; nombre = "^WinSCP"; dir = "${env:ProgramFiles(x86)}\WinSCP"; exe = "WinSCP.exe"; datos = { (HuellaClave CurrentUser "Software\Martin Prikryl") -replace 'DDExtEnabled/DWord=\d+;?' }; suyo = 'winscp|Martin Prikryl' },
   @{ n = "PuTTY"; pkg = "putty.install"; ver = "0.81.0"; nombre = "^PuTTY"; dir = "$env:ProgramFiles\PuTTY"; exe = "putty.exe"; datos = { HuellaClave CurrentUser "Software\SimonTatham" }; suyo = 'putty|SimonTatham' },
   @{ n = "7-Zip"; pkg = "7zip.install"; ver = "24.8.0"; nombre = "^7-Zip"; dir = "$env:ProgramFiles\7-Zip"; exe = "7zFM.exe"; datos = { HuellaClave CurrentUser "Software\7-Zip" }; suyo = '7-?zip|7zFM' }
@@ -123,6 +123,14 @@ foreach ($r in $puestos) {
   CompruebaDevuelto $u.record $n $r.dir
   $despuesH = & $huellas
   foreach ($k in $antesH.Keys) {
+    if ($k -eq "datos" -and $r.recorta) {
+      # Sin preguntas, su desinstalador borra él mismo casi todos los ajustes: eso no lo quita Raíz.
+      # Lo que dejó tiene que volver igual.
+      $antes = $antesH[$k] -split "\|"; $ahora = @($despuesH[$k] -split "\|" | Where-Object { $_ })
+      $otros = @($ahora | Where-Object { $antes -cnotcontains $_ })
+      Comprueba (-not $otros) "$n devuelto igual: los $($ahora.Count) de $($antes.Count) datos que dejó su desinstalador $($otros -join ', ')"
+      continue
+    }
     Comprueba ($despuesH[$k] -ceq $antesH[$k]) "$n devuelto igual: $k"
     if ($despuesH[$k] -cne $antesH[$k]) { Write-Host "   antes: $($antesH[$k])`n   ahora: $($despuesH[$k])" }
   }

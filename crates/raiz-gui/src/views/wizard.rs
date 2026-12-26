@@ -625,7 +625,7 @@ impl RaizApp {
             // ---- Opciones
             ui.add_space(12.0);
             if wz.can_silent && wz.launcher.is_none() && !wz.prog.is_store() {
-                kit::check_row(ui, &mut wz.silent, lang.pick("Sin preguntas", "No questions"), lang.pick("Su desinstalador trabaja solo, sin enseñar ventanas.", "Its uninstaller works on its own, without showing windows."));
+                kit::check_row(ui, &mut wz.silent, lang.pick("Sin preguntas", "No questions"), lang.pick("Su desinstalador trabaja solo, sin enseñar ventanas. Algunos borran también sus ajustes, y eso no se puede devolver.", "Its uninstaller works on its own, without showing windows. Some also delete their settings, and that cannot be put back."));
             }
             let hint = i18n::restore_point_hint(lang, self.engine.no_restore_points().as_deref());
             kit::check_row(ui, &mut wz.restore_point, lang.pick("Crear antes un punto de restauración de Windows", "Create a Windows restore point first"), &hint);

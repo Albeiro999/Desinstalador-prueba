@@ -64,6 +64,11 @@ function Huella($path) {
   if (-not $item.PSIsContainer) { return (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash }
   (Get-ChildItem -LiteralPath $path -Force | Sort-Object Name | ForEach-Object { "$($_.Name)=$(Huella $_.FullName)" }) -join ";"
 }
+# Los archivos de una carpeta, uno por uno: «ruta=huella».
+function Archivos($dir) {
+  @(Get-ChildItem -LiteralPath $dir -Recurse -File -Force -ErrorAction SilentlyContinue | Sort-Object FullName |
+    ForEach-Object { "$($_.FullName.Substring($dir.Length + 1))=$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash)" }) -join "|"
+}
 # Valores de una clave con su tipo, y los de sus subclaves. $hive: LocalMachine o CurrentUser.
 function HuellaClave($hive, $path) {
   $k = [Microsoft.Win32.RegistryKey]::OpenBaseKey($hive, "Registry64").OpenSubKey($path)

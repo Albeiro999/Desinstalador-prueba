@@ -115,7 +115,7 @@ enum Cmd {
 struct UninstallArgs {
     /// Id o parte del nombre · Id or part of the name
     programa: String,
-    /// Pide al desinstalador que no haga preguntas · Ask the uninstaller not to ask questions
+    /// Pide al desinstalador que no haga preguntas (alguno borra también sus ajustes) · Ask the uninstaller not to ask questions (some also delete their settings)
     #[arg(long)]
     silent: bool,
     /// No pregunta (y cierra lo que esté abierto y bloquee) · Don't ask (and close what is open and blocking)
@@ -984,7 +984,7 @@ fn cmd_history(cx: &Ctx, json: bool) -> Result<()> {
             parts.push(format!("{} {}", text::fate_label(l, Fate::Kept), cx.size(e.leftover_bytes)));
         }
         if e.fate == Fate::Restored {
-            parts.push(text::fate_label(l, Fate::Restored).into());
+            parts.push(text::event_fate(l, e).into());
         }
         // Los archivos temporales no tienen nombre propio: basta con decirlo una vez.
         let (what, how) = if e.name.is_empty() { (text::event_label(l, e.kind), "") } else { (e.name.as_str(), text::event_label(l, e.kind)) };
@@ -1102,7 +1102,7 @@ mod tests {
         // Devolverlo cambia el historial: ya no ocupa y no cuenta como liberado.
         ok(&e, Lang::En, &["quarantine", "restore", &id]);
         let h = ok(&e, Lang::En, &["history"]);
-        assert!(h.contains("Put back") && h.contains("Freed in total: 250 MB.") && !h.contains("right now"), "{h}");
+        assert!(h.contains("Leftovers put back") && h.contains("Freed in total: 250 MB.") && !h.contains("right now"), "{h}");
     }
 
     #[test]

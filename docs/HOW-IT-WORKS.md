@@ -103,6 +103,8 @@ Its uninstaller takes it all away. If something is still kept just in case, it a
 
 It doesn't remove drivers or Windows components, doesn't “clean the registry” in general, and doesn't promise to speed up your PC. Those things break more than they fix.
 
+It also has no say in what each program's own uninstaller does. Some, like Notepad++'s, delete the settings too when told not to ask, and that doesn't go through Raíz: it can't be put back. If you want to keep them, leave “No questions” unticked and answer yourself.
+
 ## How it is tested
 
 The engine works against a description of Windows (registry, files and services) that is swapped for a simulated Windows in tests. That covers the hard cases: programs sharing a folder, power cuts at every step, full disks, or files held open by another program.
