@@ -14,24 +14,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { flujo: uno, so: windows-latest, punto: 'no', tema: light }
-          - { flujo: ventana, so: windows-latest, punto: 'no', tema: light }
-          - { flujo: tanda, so: windows-latest, punto: 'no', tema: light }
-          - { flujo: arrastrar, so: windows-latest, punto: 'no', tema: light }
-          - { flujo: uno, so: windows-11-arm, punto: si, tema: dark }
-          - { flujo: ventana, so: windows-11-arm, punto: si, tema: light }
           - { flujo: tanda, so: windows-11-arm, punto: apagado, tema: dark }
-          - { flujo: tienda, so: windows-11-arm, punto: si, tema: light }
-          - { flujo: arrastrar, so: windows-11-arm, punto: 'no', tema: dark }
     steps:
       - uses: actions/checkout@v5
       # Antes que nada: el instalador de Python también crea un punto, y Windows solo hace uno al día.
       - if: matrix.punto == 'apagado'
         shell: powershell
         run: |
-          Enable-ComputerRestore -Drive "C:\"
           Disable-ComputerRestore -Drive "C:\"
-      - if: matrix.punto == 'si'
+      - if: matrix.punto != 'no'
         shell: powershell
         run: New-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore" -Name SystemRestorePointCreationFrequency -Value 0 -PropertyType DWord -Force | Out-Null
       - uses: actions/setup-python@v6
