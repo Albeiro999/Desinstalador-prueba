@@ -39,7 +39,7 @@ pub fn inspect(p: &Platform, path: &str) -> Option<Personal> {
     let mut found = scan(p, path);
     let folders = [&d.documents, &d.pictures, &d.music, &d.videos, &d.desktop, &d.downloads];
     // Un acceso directo del escritorio es del programa, no un documento.
-    let shortcut = winpath::extension(&n).as_deref() == Some("lnk");
+    let shortcut = matches!(winpath::extension(&n).as_deref(), Some("lnk" | "url"));
     if found.is_none() && !shortcut && folders.iter().any(|r| !r.is_empty() && winpath::within_norm(&n, &winpath::norm(r))) {
         found = Some(Personal::Documents);
     }

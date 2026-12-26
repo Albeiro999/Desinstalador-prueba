@@ -12,6 +12,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::model::Program;
 use crate::winpath;
 
 /// ¿Queda rastro del programa?
@@ -212,6 +213,27 @@ pub fn launcher_url(token: &str) -> Option<String> {
     (valid_scheme && !blocked && valid_rest).then(|| t.to_string())
 }
 
+/// El juego del que habla la dirección de un lanzador: `steam://rungameid/730` lo abre y
+/// `steam://uninstall/730` lo quita.
+pub fn launcher_game(url: &str) -> Option<(String, String)> {
+    let (scheme, rest) = url.trim().split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let mut parts = rest.split(['/', '?']);
+    let (verb, id) = (parts.next()?.to_ascii_lowercase(), parts.next()?);
+    let known = match scheme.as_str() {
+        "steam" => matches!(verb.as_str(), "run" | "rungameid" | "launch" | "uninstall"),
+        "uplay" => matches!(verb.as_str(), "launch" | "uninstall"),
+        _ => false,
+    };
+    // Lo que se añade a mano a Steam lleva un número larguísimo y no sale en la lista de Windows.
+    (known && (1..=10).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())).then(|| (scheme, id.to_string()))
+}
+
+/// El juego que es un programa de la lista, si lo quita su lanzador.
+pub fn game_of(prog: &Program) -> Option<(String, String)> {
+    prog.uninstall_string.as_deref()?.split_whitespace().find_map(|t| launcher_game(t.trim_matches('"')))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,6 +371,22 @@ mod tests {
         assert!(launcher_url("file://C:/x").is_none());
         assert!(launcher_url("steam://").is_none());
         assert!(launcher_url("1://x").is_none());
+    }
+
+    #[test]
+    fn juegos_de_un_lanzador() {
+        let game = |scheme: &str, id: &str| Some((scheme.to_string(), id.to_string()));
+        for url in ["steam://rungameid/730", "STEAM://run/730//-novid", "steam://launch/730/dialog", "steam://uninstall/730", " steam://run/730?x "] {
+            assert_eq!(launcher_game(url), game("steam", "730"), "{url}");
+        }
+        assert_eq!(launcher_game("uplay://launch/635/0"), game("uplay", "635"));
+        for url in ["steam://store/730", "steam://rungameid/13835058055282163712", "steam://rungameid/", "steam://730", "steam://run/7x", "https://run/730", "com.epicgames.launcher://apps/730", ""] {
+            assert_eq!(launcher_game(url), None, "{url}");
+        }
+        let of = |cmd: &str| game_of(&Program { uninstall_string: Some(cmd.into()), ..Default::default() });
+        assert_eq!(of(r#""C:\Program Files (x86)\Steam\steam.exe" steam://uninstall/730"#), game("steam", "730"));
+        assert_eq!(of(r#""steam://uninstall/730""#), game("steam", "730"));
+        assert_eq!((of(r"C:\Program Files (x86)\Steam\uninstall.exe"), game_of(&Program::default())), (None, None));
     }
 
     #[test]

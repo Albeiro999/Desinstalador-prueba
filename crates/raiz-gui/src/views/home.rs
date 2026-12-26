@@ -14,7 +14,7 @@ use raiz_core::model::Program;
 
 use crate::app::{IDLE_DAYS, Inventory, Page, RaizApp, plant_seed};
 use crate::garden::{Ground, Plant, Plot, Roots, Vigor, disc, sky};
-use crate::i18n::{self, Lang, fmt_ago, fmt_size};
+use crate::i18n::{Lang, fmt_ago, fmt_size};
 use crate::theme::{self, Palette, Soil};
 use crate::views::programs::Filter;
 use crate::{icons, kit, worker};
@@ -340,9 +340,9 @@ impl RaizApp {
         let (count, bytes) = self.kept();
         if count > 0 {
             // Lo que está a punto de borrarse corre más prisa.
-            let leaving = self.leaving().map(|(list, from)| (worker::sum_bytes(list.iter().map(|r| r.bytes)), from)).filter(|(b, _)| *b > 0);
+            let leaving = self.leaving().into_iter().map(|(day, list)| (day, worker::sum_bytes(list.iter().map(|r| r.bytes)))).find(|(_, b)| *b > 0);
             let (text, calm) = match leaving {
-                Some((b, from)) => (lang.fill("{} se borran desde {}", "{} deleted from {} on", &[&fmt_size(lang, b), &i18n::leaving_day(lang, from)]), p.warn),
+                Some((day, b)) => (lang.fill("{} se borran desde {}", "{} deleted from {} on", &[&fmt_size(lang, b), &day]), p.warn),
                 None => (lang.fill("{} guardados por si acaso", "{} kept just in case", &[&fmt_size(lang, bytes)]), p.dim),
             };
             let g = kit::galley(&painter, text.clone(), theme::body(13.5), calm);

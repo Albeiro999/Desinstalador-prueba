@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 use crate::model::*;
 use crate::names::{self, NameKeys, NameMatch};
 use crate::platform::{FsEntry, Platform};
-use crate::{cmdline, lnk, personal, safety, startup, tasks, winpath};
+use crate::{cmdline, lnk, personal, safety, startup, tasks, wait, winpath};
 
 use Hive::{CurrentUser as HKCU, LocalMachine as HKLM};
 
@@ -768,10 +768,11 @@ impl<'a> Ctx<'a> {
                         }
                         continue;
                     }
-                    if winpath::extension(&e.name).as_deref() != Some("lnk") {
-                        continue;
+                    match winpath::extension(&e.name).as_deref() {
+                        Some("lnk") => self.consider_shortcut(&e, msi.as_deref()),
+                        Some("url") => self.consider_url(&e),
+                        _ => {}
                     }
-                    self.consider_shortcut(&e, msi.as_deref());
                 }
             }
         }
@@ -817,6 +818,18 @@ impl<'a> Ctx<'a> {
             if !self.p.fs.exists(&t) {
                 self.add(LeftoverKind::Shortcut, target, Confidence::Medium, Evidence::ShortcutTarget { target: t });
             }
+        }
+    }
+
+    /// El icono de un juego: lo dice su número (`steam://rungameid/730`), o usa el dibujo del
+    /// programa y no es de otro juego que sigue aquí. Un enlace a una web lo pudo guardar el
+    /// usuario: no se mira.
+    fn consider_url(&mut self, e: &FsEntry) {
+        let Some(link) = lnk::read_url(self.p, &e.path).filter(|l| wait::launcher_url(&l.url).is_some()) else { return };
+        let game = wait::launcher_game(&link.url);
+        let same = |prog: &Program| game.is_some() && wait::game_of(prog) == game;
+        if same(self.prog) || (link.icon.is_some_and(|i| self.in_anchor(&i)) && !self.others.iter().any(same)) {
+            self.add(LeftoverKind::Shortcut, Target::Path { path: e.path.clone(), is_dir: false }, Confidence::High, Evidence::ShortcutTarget { target: link.url });
         }
     }
 

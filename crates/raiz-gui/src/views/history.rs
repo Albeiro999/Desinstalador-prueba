@@ -164,7 +164,7 @@ fn expiry(lang: Lang, r: &Record, days: u32) -> (String, bool) {
     if r.other_account {
         return (lang.pick("Es de otra cuenta de este equipo: se borra al abrir Raíz desde ella.", "It belongs to another account on this PC: deleted when Raíz is opened from there.").into(), false);
     }
-    match r.warned(days) {
+    match r.warned(days, Utc::now()) {
         Some(t) => (lang.fill("Caducada: se borra al abrir Raíz, desde el {}.", "Expired: deleted when you open Raíz, from {} on.", &[&fmt_day(lang, t, 1)]), true),
         None => (lang.fill("Se borra al abrir Raíz, desde el {}.", "Deleted when you open Raíz, from {} on.", &[&fmt_day(lang, r.created, days)]), false),
     }

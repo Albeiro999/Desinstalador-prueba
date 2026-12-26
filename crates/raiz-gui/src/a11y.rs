@@ -332,6 +332,14 @@ fn lo_que_se_va_a_borrar_se_dice_al_abrir() {
     ui.app.tx.send(crate::worker::Msg::Records(vec![kept("a", "Foo", Some(now), false), kept("e", "Nuevo", Some(now), false)]));
     ui.settle();
     assert!(Ui::name(ui.find(notice)[0]).contains(" lo que guardó de Nuevo. "));
+    // Cada cosa con su día: primero, y en Inicio solo, lo que se borra antes.
+    let ago = |h: i64| Some(now - chrono::Duration::hours(h));
+    ui.app.tx.send(crate::worker::Msg::Records(vec![kept("f", "Tarde", ago(0), false), kept("g", "Pronto", ago(24), false)]));
+    ui.settle();
+    let said: Vec<&str> = ui.find(notice).into_iter().map(Ui::name).collect();
+    assert!(said.iter().any(|t| t.contains("Desde hoy, ") && t.contains(" lo que guardó de Pronto. ")), "{said:?}");
+    assert!(said.iter().any(|t| t.contains("Desde mañana, ") && t.contains(" lo que guardó de Tarde. ")), "{said:?}");
+    assert!(!ui.find("3,0 MB se borran desde hoy").is_empty(), "{}", ui.dump());
     // Sin nada a punto de irse, Inicio dice lo de siempre.
     ui.app.tx.send(crate::worker::Msg::Records(vec![kept("e", "Nuevo", None, false)]));
     ui.settle();

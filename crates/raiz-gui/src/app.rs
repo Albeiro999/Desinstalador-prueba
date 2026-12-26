@@ -310,30 +310,41 @@ impl RaizApp {
         (kept().count(), worker::sum_bytes(kept().map(|r| r.bytes)))
     }
 
-    /// Lo guardado que se va a borrar solo, y desde cuándo.
-    pub fn leaving(&self) -> Option<(Vec<&Record>, DateTime<Utc>)> {
-        let days = self.settings.quarantine_days;
-        let from = self.records.iter().filter_map(|r| r.leaves(days)).min()?;
-        Some((self.records.iter().filter(|r| r.leaves(days).is_some()).collect(), from))
+    /// Lo guardado que se va a borrar solo, por días («hoy», «mañana»): primero lo que corre más prisa.
+    pub fn leaving(&self) -> Vec<(&'static str, Vec<&Record>)> {
+        let now = Utc::now();
+        let mut all: Vec<(DateTime<Utc>, &Record)> = self.records.iter().filter_map(|r| Some((r.leaves(self.settings.quarantine_days, now)?, r))).collect();
+        all.sort_by_key(|(from, _)| *from);
+        let mut days: Vec<(&'static str, Vec<&Record>)> = Vec::new();
+        for (from, r) in all {
+            let day = i18n::leaving_day(self.lang, from);
+            match days.last_mut() {
+                Some((d, list)) if *d == day => list.push(r),
+                _ => days.push((day, vec![r])),
+            }
+        }
+        days
     }
 
     /// Lo dice una vez cada vez que se abre Raíz: aún se está a tiempo de devolverlo.
     fn tell_leaving(&mut self, ctx: &Context) {
-        let Some((list, from)) = self.leaving() else { return };
-        let new: Vec<&Record> = list.into_iter().filter(|r| !self.told.contains(&r.id)).collect();
-        if new.is_empty() {
-            return;
-        }
-        let mut names: Vec<&str> = Vec::new();
-        for r in &new {
-            if !names.contains(&r.program_name.as_str()) {
-                names.push(&r.program_name);
+        let mut say: Vec<(String, Vec<String>)> = Vec::new();
+        for (day, list) in self.leaving() {
+            let new: Vec<&Record> = list.into_iter().filter(|r| !self.told.contains(&r.id)).collect();
+            let mut names: Vec<&str> = Vec::new();
+            for r in &new {
+                if !names.contains(&r.program_name.as_str()) {
+                    names.push(&r.program_name);
+                }
+            }
+            if !names.is_empty() {
+                say.push((i18n::leaving(self.lang, &names, day), new.iter().map(|r| r.id.clone()).collect()));
             }
         }
-        let text = i18n::leaving(self.lang, &names, from);
-        let ids: Vec<String> = new.iter().map(|r| r.id.clone()).collect();
-        self.told.extend(ids);
-        self.toast(ctx, ToastKind::Note, text);
+        for (text, ids) in say {
+            self.told.extend(ids);
+            self.toast(ctx, ToastKind::Note, text);
+        }
     }
 
     /// ¿Hay algo a medias que no conviene cortar?

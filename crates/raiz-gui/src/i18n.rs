@@ -41,17 +41,18 @@ fn some_names(lang: Lang, names: &[&str], max: usize) -> String {
     }
 }
 
-/// «mañana», o «hoy» si es hoy. Lo guardado que caduca espera un día desde que se avisa.
+/// «hoy» o «mañana»: lo guardado que caduca espera un día desde que se avisa.
 pub fn leaving_day(lang: Lang, from: DateTime<Utc>) -> &'static str {
-    if fmt_day(lang, from, 0) == fmt_day(lang, Utc::now(), 0) { lang.pick("hoy", "today") } else { lang.pick("mañana", "tomorrow") }
+    let day = |t: DateTime<Utc>| t.with_timezone(&chrono::Local).date_naive();
+    if day(from) <= day(Utc::now()) { lang.pick("hoy", "today") } else { lang.pick("mañana", "tomorrow") }
 }
 
 /// El aviso de que lo guardado de esos programas se va a borrar.
-pub fn leaving(lang: Lang, names: &[&str], from: DateTime<Utc>) -> String {
+pub fn leaving(lang: Lang, names: &[&str], day: &str) -> String {
     lang.fill(
         "Desde {}, Raíz borrará al abrirse lo que guardó de {}. Si echas algo en falta, devuélvelo antes en Historial.",
         "From {} on, Raíz will delete what it kept from {} when it opens. If you miss anything, put it back in History first.",
-        &[&leaving_day(lang, from), &some_names(lang, names, 2)],
+        &[&day, &some_names(lang, names, 2)],
     )
 }
 
@@ -152,8 +153,9 @@ mod tests {
         assert_eq!(say(&["A"]), ["A", "A"]);
         assert_eq!(say(&["A", "B"]), ["A y B", "A and B"]);
         assert_eq!(say(&["A", "B", "C", "D"]), ["A, B y 2 más", "A, B and 2 more"]);
-        let day = chrono::Duration::hours(24);
-        assert!(leaving(Lang::Es, &["A"], Utc::now() + day).starts_with("Desde mañana, "));
-        assert!(leaving(Lang::En, &["A"], Utc::now()).starts_with("From today on, "));
+        let (now, day) = (Utc::now(), chrono::Duration::hours(24));
+        // Lo que ya tocaba (Raíz lleva días abierta) también es «hoy».
+        assert_eq!([now - day * 3, now, now + day].map(|t| leaving_day(Lang::Es, t)), ["hoy", "hoy", "mañana"]);
+        assert!(leaving(Lang::En, &["A", "B"], leaving_day(Lang::En, now)).starts_with("From today on, Raíz will delete what it kept from A and B "));
     }
 }

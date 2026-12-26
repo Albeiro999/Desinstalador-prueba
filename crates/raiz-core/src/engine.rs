@@ -671,10 +671,20 @@ impl Engine {
     /// Programa al que pertenece un archivo, acceso directo o ejecutable.
     pub fn program_for_path(&self, programs: &[Program], path: &str) -> Option<usize> {
         let mut target = winpath::clean(path);
-        if winpath::extension(&target).as_deref() == Some("lnk")
+        let ext = winpath::extension(&target).unwrap_or_default();
+        if ext == "lnk"
             && let Some(link) = crate::lnk::read(&self.p, &target)
             && let Some(t) = link.target.or(link.working_dir) {
             target = self.p.expand_path(&t);
+        } else if ext == "url"
+            && let Some(link) = crate::lnk::read_url(&self.p, &target) {
+            // El icono de un juego: dice cuál es, o usa el dibujo de su programa.
+            if let Some(game) = wait::launcher_game(&link.url) {
+                return programs.iter().position(|p| wait::game_of(p).as_ref() == Some(&game));
+            }
+            if let Some(icon) = link.icon.filter(|i| winpath::extension(i).as_deref() == Some("exe")) {
+                target = self.p.expand_path(&icon);
+            }
         }
         let t = winpath::norm(&target);
         let mut best: Option<(usize, usize)> = None;
@@ -945,6 +955,18 @@ mod tests {
         let at = |path: &str| e.program_for_path(&progs, path).map(|i| progs[i].name.as_str());
         assert_eq!(at(r"C:\Program Files (x86)\Steam\steam.exe"), Some("Steam"));
         assert_eq!(at(r"C:\Program Files (x86)\Steam\steamapps\common\Hollow Grove\HollowGrove.exe"), Some("Hollow Grove"));
+        // Sus iconos del escritorio no son `.lnk`.
+        let icon = |url: &str, icon: &str| {
+            let path = r"C:\Users\Ana\Desktop\Juego.url";
+            e.p.fs.write_file(path, format!("[InternetShortcut]\r\nURL={url}\r\nIconFile={icon}\r\n").as_bytes()).unwrap();
+            at(path)
+        };
+        let ico = r"C:\Program Files (x86)\Steam\steam\games\e1f4c0b8a3d27690.ico";
+        assert_eq!(icon("steam://rungameid/1234560", ico), Some("Hollow Grove"));
+        assert_eq!(icon("steam://launch/1234560/dialog", ""), Some("Hollow Grove"));
+        assert_eq!(icon("steam://rungameid/99", ico), None, "un juego que ya no está no es Steam");
+        assert_eq!(icon("com.epicgames.launcher://apps/x", r"C:\Program Files (x86)\Steam\steamapps\common\Hollow Grove\HollowGrove.exe"), Some("Hollow Grove"));
+        assert_eq!(icon("https://example.com", ico), None);
     }
 
     /// Un instalador que dice vivir en «Archivos de programa» no cierra los demás programas.

@@ -12,6 +12,11 @@ use windows_sys::Win32::System::Ole::RevokeDragDrop;
 use windows_sys::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows_sys::Win32::UI::WindowsAndMessaging::{CallWindowProcW, ChangeWindowMessageFilterEx, GWLP_WNDPROC, GetWindowLongPtrW, MSGFLT_ALLOW, SetWindowLongPtrW, WM_DROPFILES, WNDPROC};
 
+#[cfg(not(test))]
+use crate::instance::dropped;
+#[cfg(test)]
+use tests::dropped;
+
 /// Con él pasa Windows la lista de archivos de un programa a otro. No sale en su documentación.
 const WM_COPYGLOBALDATA: u32 = 0x0049;
 
@@ -52,7 +57,7 @@ unsafe extern "system" fn on_message(h: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             DragFinish(files);
             path
         };
-        crate::instance::dropped(path);
+        dropped(path);
         return 0;
     }
     // SAFETY: `BEFORE` es lo que dio Windows para llamar al procedimiento que tenía esta ventana.
@@ -77,11 +82,21 @@ unsafe fn first(files: HDROP) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
     use windows_sys::Win32::UI::Shell::DROPFILES;
     use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, GetWindowTextLengthW, HWND_MESSAGE, SendMessageW};
 
     use super::*;
+
+    thread_local! {
+        static SEEN: RefCell<Vec<Option<String>>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub fn dropped(path: Option<String>) {
+        SEEN.with_borrow_mut(|s| s.push(path));
+    }
 
     /// Una lista como la que hace el Explorador.
     fn list(paths: &[&str]) -> HDROP {
@@ -107,15 +122,10 @@ mod tests {
             assert!(!h.is_null());
             accept(h as isize);
             accept(h as isize);
-            assert_eq!(crate::instance::waiting(), None);
             let exe = r"C:\Program Files\Ñandú 测试 🎮\a b.exe";
             assert_eq!(SendMessageW(h, WM_DROPFILES, list(&[exe, r"C:\otro.exe"]) as WPARAM, 0), 0);
-            assert_eq!(crate::instance::waiting().as_deref(), Some(exe));
-            // Lo que no es un programa de este equipo no se mira.
-            for other in [&[r"\\servidor\a.exe"][..], &[r"C:\foto.png"], &[]] {
-                SendMessageW(h, WM_DROPFILES, list(other) as WPARAM, 0);
-                assert_eq!(crate::instance::waiting(), None, "{other:?}");
-            }
+            assert_eq!(SendMessageW(h, WM_DROPFILES, list(&[]) as WPARAM, 0), 0);
+            assert_eq!(SEEN.take(), [Some(exe.to_string()), None]);
             // Lo demás lo sigue atendiendo el procedimiento de siempre.
             assert_eq!(GetWindowTextLengthW(h), 4);
             DestroyWindow(h);

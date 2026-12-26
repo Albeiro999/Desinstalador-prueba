@@ -69,9 +69,10 @@ pub struct Record {
 }
 
 impl Record {
-    /// Cuándo se avisó de que caducaba. Un aviso de cuando se guardaban menos días ya no vale.
-    pub fn warned(&self, days: u32) -> Option<DateTime<Utc>> {
-        self.expiry_notice.filter(|at| *at >= self.created + chrono::Duration::days(i64::from(days)))
+    /// Cuándo se avisó de que caducaba. No vale un aviso de cuando se guardaban menos días, ni uno
+    /// que está por llegar (el reloj del equipo estaba mal).
+    pub fn warned(&self, days: u32, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        self.expiry_notice.filter(|at| *at >= self.created + chrono::Duration::days(i64::from(days)) && *at <= now)
     }
 
     /// ¿Se empezó a devolver y no se acabó?
@@ -80,9 +81,9 @@ impl Record {
     }
 
     /// Desde cuándo se vacía al abrir Raíz, si ya se avisó y aún se puede devolver.
-    pub fn leaves(&self, days: u32) -> Option<DateTime<Utc>> {
+    pub fn leaves(&self, days: u32, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let stays = self.restored || self.permanent || self.personal || self.damaged || self.other_account || self.half_restored();
-        self.warned(days).filter(|_| !stays).map(|at| at + chrono::Duration::hours(NOTICE_HOURS))
+        self.warned(days, now).filter(|_| !stays).map(|at| at + chrono::Duration::hours(NOTICE_HOURS))
     }
 }
 
@@ -1226,11 +1227,10 @@ pub fn expire(p: &Platform, days: u32, now: DateTime<Utc>) -> Result<u64> {
     let mut total = 0;
     let mut failed = None;
     for r in older_than(p, days, now).into_iter().filter(|r| !r.other_account) {
-        let done = match r.warned(days) {
+        let done = match r.warned(days, now) {
             Some(at) if now - at >= chrono::Duration::hours(NOTICE_HOURS) => delete(p, &r.id),
-            Some(at) if at <= now => Ok(0),
-            // Sin avisar, o avisado con el reloj del equipo mal puesto: se avisa (otra vez).
-            _ => notice(p, &r.id, now).map(|()| 0),
+            Some(_) => Ok(0),
+            None => notice(p, &r.id, now).map(|()| 0),
         };
         match done {
             Ok(bytes) => total += bytes,

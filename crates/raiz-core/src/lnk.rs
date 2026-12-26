@@ -1,4 +1,5 @@
-//! Lector de accesos directos `.lnk` (MS-SHLLINK). Nunca entra en pánico con datos corruptos.
+//! Lector de accesos directos `.lnk` (MS-SHLLINK) y `.url`. Nunca entra en pánico con datos
+//! corruptos.
 
 use crate::platform::Platform;
 
@@ -118,6 +119,41 @@ pub fn read(p: &Platform, path: &str) -> Option<ShellLink> {
         link.raw_target = None;
     }
     Some(link)
+}
+
+/// Icono que abre una dirección (`.url`): una web, o un juego desde su lanzador.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UrlLink {
+    pub url: String,
+    pub icon: Option<String>,
+}
+
+/// Lee un `.url`, que es un texto como los `.ini`.
+pub fn read_url(p: &Platform, path: &str) -> Option<UrlLink> {
+    let bytes = p.fs.read_file(path, 64 << 10)?;
+    let text = match bytes.strip_prefix(&[0xFF, 0xFE]) {
+        Some(b) => String::from_utf16_lossy(&b.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect::<Vec<_>>()),
+        None => String::from_utf8(bytes).or_else(|e| p.sys.decode_ansi(e.as_bytes()).ok_or(e)).ok()?,
+    };
+    parse_url(&text)
+}
+
+fn parse_url(text: &str) -> Option<UrlLink> {
+    let mut link = UrlLink::default();
+    let mut ours = false;
+    for line in text.lines().map(|l| l.trim_matches(|c: char| c.is_whitespace() || c == '\u{FEFF}')) {
+        if line.starts_with('[') {
+            ours = line.eq_ignore_ascii_case("[InternetShortcut]");
+        } else if ours && let Some((name, value)) = line.split_once('=') {
+            let value = value.trim().trim_matches('"').to_string();
+            match name.trim().to_ascii_lowercase().as_str() {
+                "url" if link.url.is_empty() => link.url = value,
+                "iconfile" if link.icon.is_none() => link.icon = non_empty(value),
+                _ => {}
+            }
+        }
+    }
+    (!link.url.is_empty()).then_some(link)
 }
 
 pub fn parse(bytes: &[u8]) -> Option<ShellLink> {
@@ -309,6 +345,23 @@ pub fn build(target: &str, working_dir: Option<&str>, arguments: Option<&str>, i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn iconos_que_abren_una_direccion() {
+        let link = |url: &str, icon: Option<&str>| Some(UrlLink { url: url.into(), icon: icon.map(Into::into) });
+        let steam = "[{000214A0-0000-0000-C000-000000000046}]\r\nProp3=19,0\r\n[InternetShortcut]\r\nIDList=\r\nIconIndex=0\r\nURL=steam://rungameid/730\r\nIconFile=C:\\Program Files (x86)\\Steam\\steam\\games\\a.ico\r\n";
+        assert_eq!(parse_url(steam), link("steam://rungameid/730", Some(r"C:\Program Files (x86)\Steam\steam\games\a.ico")));
+        assert_eq!(parse_url("\u{FEFF}[internetshortcut]\nurl = https://a.b/?c=d \niconfile=\n"), link("https://a.b/?c=d", None));
+        for bad in ["", "URL=steam://run/1", "[Otra]\nURL=steam://run/1", "[InternetShortcut]\nURL=\nIconFile=x.ico", "[InternetShortcut]\n=\n"] {
+            assert_eq!(parse_url(bad), None, "{bad:?}");
+        }
+        let (dirs, fs) = (crate::platform::KnownDirs::standard("Ana"), std::sync::Arc::new(crate::mem::MemFs::new()));
+        let p = Platform { reg: std::sync::Arc::new(crate::mem::MemRegistry::new()), fs: fs.clone(), sys: std::sync::Arc::new(crate::mem::NullSystem::default()), env: std::sync::Arc::new(dirs.env_map()), dirs, demo: false };
+        let wide: Vec<u8> = [0xFF, 0xFE].into_iter().chain("[InternetShortcut]\r\nURL=steam://run/1\r\nIconFile=C:\\Ñ.exe".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        fs.add_file_bytes(r"C:\a.url", wide, std::time::SystemTime::now()).add_file_bytes(r"C:\b.url", vec![b'[', 0xFF, 0, 0xFE], std::time::SystemTime::now());
+        assert_eq!(read_url(&p, r"C:\a.url"), link("steam://run/1", Some(r"C:\Ñ.exe")));
+        assert_eq!((read_url(&p, r"C:\b.url"), read_url(&p, r"C:\no.url")), (None, None));
+    }
 
     #[test]
     fn roundtrip() {

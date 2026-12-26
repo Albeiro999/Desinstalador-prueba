@@ -585,8 +585,16 @@ fn cmd_uninstall(cx: &Ctx, a: &UninstallArgs) -> Result<()> {
             )),
             None => say!(cx, "{}", cx.t("Ejecutando el desinstalador oficial…", "Running the official uninstaller…")),
         }
-        let mut outcome = cx.engine.run_uninstaller(&prog, a.silent, false, &cx.cancel)?;
-        if let UninstallOutcome::NeedsAdmin { exe } = &outcome {
+        // Con --force, que su desinstalador ni se abra no es motivo para parar.
+        let run = |admin: bool| match cx.engine.run_uninstaller(&prog, a.silent, admin, &cx.cancel) {
+            Err(e) if a.force => {
+                eprintln!("{} {}", cx.t("Su desinstalador no se pudo abrir:", "Its uninstaller could not be opened:"), text::reason(cx.lang, &format!("{e:#}")));
+                Ok(None)
+            }
+            r => r.map(Some),
+        };
+        let mut outcome = run(false)?;
+        if let Some(UninstallOutcome::NeedsAdmin { exe }) = &outcome {
             if !cx.engine.p.sys.is_elevated() {
                 bail!("{}", cx.t(ADMIN.0, ADMIN.1));
             }
@@ -598,22 +606,23 @@ fn cmd_uninstall(cx: &Ctx, a: &UninstallArgs) -> Result<()> {
             if !a.yes && !cx.confirm(&q)? {
                 return Err(cx.cancelled());
             }
-            outcome = cx.engine.run_uninstaller(&prog, a.silent, true, &cx.cancel)?;
+            outcome = run(true)?;
         }
         match outcome {
-            UninstallOutcome::NeedsAdmin { .. } => bail!("{}", cx.t(ADMIN.0, ADMIN.1)),
-            UninstallOutcome::Finished { exit_code } => {
+            None => ScanMode::AfterUninstall,
+            Some(UninstallOutcome::NeedsAdmin { .. }) => bail!("{}", cx.t(ADMIN.0, ADMIN.1)),
+            Some(UninstallOutcome::Finished { exit_code }) => {
                 match exit_code {
                     Some(0) | None => say!(cx, "{}", cx.t("El desinstalador terminó.", "The uninstaller finished.")),
                     Some(c) => say!(cx, "{}", cx.t(format!("El desinstalador terminó con código {c}."), format!("The uninstaller finished with code {c}."))),
                 }
                 ScanMode::AfterUninstall
             }
-            UninstallOutcome::Cancelled => {
+            Some(UninstallOutcome::Cancelled) => {
                 eprintln!("{}", cx.t("Desinstalación cancelada.", "Uninstall cancelled."));
                 return Err(cx.cancelled());
             }
-            UninstallOutcome::NoUninstaller => {
+            Some(UninstallOutcome::NoUninstaller) => {
                 say!(cx, "{}", cx.t("No hay desinstalador: se quitará sin él.", "There is no uninstaller: it will be removed without it."));
                 ScanMode::Forced
             }
@@ -1132,6 +1141,19 @@ mod tests {
         assert!(ok(&e, Lang::Es, &["history"]).contains("Quitado sin su desinstalador"));
         ok(&e, Lang::Es, &["quarantine", "restore", &e.history()[0].record.clone().unwrap()]);
         assert!(e.p.fs.exists(dir) && !e.history()[0].stays() && ok(&e, Lang::Es, &["history"]).contains("Devuelto a su sitio"));
+    }
+
+    #[test]
+    fn un_desinstalador_que_no_se_abre_no_para_a_force() {
+        let mut p = demo().p.clone();
+        p.sys = std::sync::Arc::new(raiz_core::mem::NullSystem { broken: true, ..Default::default() });
+        let e = Engine::new(p);
+        let dir = r"C:\Program Files\Mozilla Firefox";
+        let (r, _) = exec(&e, Lang::Es, "", &["uninstall", "firefox", "--yes"]);
+        assert!(r.is_err() && e.p.fs.exists(dir) && e.history().is_empty());
+        let (r, out) = exec(&e, Lang::Es, "", &["uninstall", "firefox", "--yes", "--force"]);
+        r.unwrap();
+        assert!(!e.p.fs.exists(dir) && e.history()[0].name.contains("Firefox"), "{out}");
     }
 
     #[test]

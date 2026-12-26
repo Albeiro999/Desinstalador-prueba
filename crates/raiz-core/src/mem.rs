@@ -480,6 +480,8 @@ pub struct NullSystem {
     pub sid: Mutex<Option<String>>,
     /// Los desinstaladores piden permisos de administrador.
     pub asks_admin: AtomicBool,
+    /// Los desinstaladores están estropeados: Windows no los puede abrir.
+    pub broken: bool,
     /// Windows tiene apagada la protección del sistema.
     pub no_points: AtomicBool,
     /// Nombre del equipo y número de serie de sus discos (`D:`).
@@ -529,7 +531,7 @@ impl System for NullSystem {
         if ctx.as_user && self.asks_admin.load(Ordering::Relaxed) {
             return Err(io::Error::from_raw_os_error(crate::wait::ELEVATION_REQUIRED));
         }
-        Ok(Some(0))
+        if self.broken { Err(io::ErrorKind::InvalidData.into()) } else { Ok(Some(0)) }
     }
     fn open_url(&self, url: &str) -> io::Result<()> {
         self.log(format!("open {url}"));

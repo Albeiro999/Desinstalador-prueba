@@ -78,6 +78,51 @@ fn marca(marcado: &[String], suyo: &str) {
     assert!(marcado.iter().any(|m| m.contains(&suyo.to_lowercase())), "falta lo suyo ({suyo}): {marcado:#?}");
 }
 
+/// Los iconos de los juegos son `.url`. Cada uno se va con el suyo, y las webs del usuario se quedan.
+#[test]
+fn el_icono_de_un_juego_se_va_con_su_juego() {
+    let pc = Pc::new();
+    let steam = r"C:\Program Files (x86)\Steam";
+    let juego = |id: &str, nombre: &str| {
+        pc.programa(&format!("Steam App {id}"), &[("DisplayName", nombre), ("InstallLocation", &format!(r"{steam}\steamapps\common\{nombre}")), ("UninstallString", &format!(r#""{steam}\steam.exe" steam://uninstall/{id}"#))])
+            .archivos(&[&format!(r"{steam}\steamapps\common\{nombre}\juego.exe")]);
+    };
+    juego("730", "Disparos");
+    juego("440", "Sombreros");
+    pc.programa("Steam", &[("DisplayName", "Steam"), ("DisplayIcon", &format!(r"{steam}\uninstall.exe")), ("UninstallString", &format!(r"{steam}\uninstall.exe"))]).archivos(&[&format!(r"{steam}\steam.exe"), &format!(r"{steam}\uninstall.exe")]);
+    let icono = |nombre: &str, url: &str, dibujo: &str| {
+        pc.fs.add_file_bytes(&format!(r"C:\Users\Ana\Desktop\{nombre}.url"), format!("[InternetShortcut]\r\nURL={url}\r\nIconFile={dibujo}\r\n").into_bytes(), SystemTime::UNIX_EPOCH);
+    };
+    let dibujo = format!(r"{steam}\steam\games\a.ico");
+    icono("Disparos", "steam://rungameid/730", &dibujo);
+    icono("Sombreros", "steam://rungameid/440", &dibujo);
+    icono("Viejo", "steam://rungameid/99", &dibujo);
+    icono("Guía", "https://example.com/guia", &format!(r"{steam}\steamapps\common\Disparos\juego.exe"));
+    icono("Épico", "com.epicgames.launcher://apps/x?action=launch", &format!(r"{steam}\steamapps\common\Sombreros\juego.exe"));
+    let m = pc.marcado("Disparos");
+    marca(&m, r"\desktop\disparos.url");
+    for ajeno in ["sombreros.url", "viejo.url", "guía.url", "épico.url"] {
+        no_marca(&m, ajeno);
+    }
+    // Se quita de verdad, y vuelve si se devuelve.
+    let e = pc.motor();
+    let prog = e.programs().into_iter().find(|p| p.name == "Disparos").unwrap();
+    let suyo = r"C:\Users\Ana\Desktop\Disparos.url";
+    let rec = e.execute(&prog, &pc.informe("Disparos"), &crate::engine::ExecuteOptions { permanent: false, forced: true }).unwrap();
+    assert!(!pc.fs.exists(suyo) && pc.fs.exists(r"C:\Users\Ana\Desktop\Viejo.url"));
+    e.restore(&rec.id).unwrap();
+    assert!(pc.fs.exists(suyo));
+    let m = pc.marcado("Sombreros");
+    marca(&m, r"\desktop\sombreros.url");
+    marca(&m, r"\desktop\épico.url");
+    no_marca(&m, "disparos.url");
+    // Sin Steam no se abre ninguno, pero los de los juegos que siguen en la lista son suyos.
+    let m = pc.marcado("Steam");
+    for ajeno in ["disparos.url", "sombreros.url", "guía.url"] {
+        no_marca(&m, ajeno);
+    }
+}
+
 /// IzPack: el desinstalador es un `.jar` que abre Java. La carpeta de Java no es del programa.
 #[test]
 fn un_desinstalador_en_java_no_se_lleva_java() {

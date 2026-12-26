@@ -288,12 +288,13 @@ fn lo_caducado_avisa_antes_de_irse() {
     assert_eq!(expire(&p, 7, t2).unwrap(), 0);
     assert_eq!(notice(), Some(t2));
     // Con más días por delante, el aviso ya no vale: ni se borra ni se dice que ha caducado.
-    assert_eq!((expire(&p, 90, t2 + day).unwrap(), list(&p)[0].warned(90), list(&p)[0].warned(7)), (0, None, Some(t2)));
+    assert_eq!((expire(&p, 90, t2 + day).unwrap(), list(&p)[0].warned(90, t2 + day), list(&p)[0].warned(7, t2)), (0, None, Some(t2)));
     // Lo que se dice al abrir: desde cuándo. De lo que no se va solo, nada.
     let r = list(&p).remove(0);
-    assert_eq!((r.leaves(7), r.leaves(90)), (Some(t2 + day), None));
+    assert_eq!((r.leaves(7, t2), r.leaves(90, t2)), (Some(t2 + day), None));
+    assert_eq!(r.leaves(7, t0 + day), None, "se avisó con el reloj adelantado: aún no toca");
     for stays in [Record { personal: true, ..r.clone() }, Record { restored: true, ..r.clone() }, Record { other_account: true, ..r.clone() }, Record { damaged: true, ..r }] {
-        assert_eq!(stays.leaves(7), None);
+        assert_eq!(stays.leaves(7, t2), None);
     }
     assert!(expire(&p, 7, t2 + day).unwrap() >= 100);
     assert!(list(&p).is_empty() && !fs.exists(&dir));

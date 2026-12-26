@@ -30,7 +30,7 @@ fn valid(path: &str) -> bool {
         && b[0].is_ascii_alphabetic()
         && &b[1..3] == br":\"
         && !path.contains(char::is_control)
-        && winpath::extension(path).is_some_and(|e| e == "exe" || e == "lnk")
+        && winpath::extension(path).is_some_and(|e| ["exe", "lnk", "url"].contains(&e.as_str()))
 }
 
 /// El programa que se pide enseñar: `--target "C:\…\x.lnk"`, o el archivo soltado sobre el icono
@@ -65,7 +65,7 @@ fn deliver(path: Option<String>) {
 }
 
 /// Lo que se suelta encima de la ventana.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(any(test, not(windows)), allow(dead_code))]
 pub fn dropped(path: Option<String>) {
     match path.filter(|p| valid(p)) {
         Some(p) => deliver(Some(p)),
@@ -75,12 +75,6 @@ pub fn dropped(path: Option<String>) {
             }
         }
     }
-}
-
-/// Lo que espera a que la interfaz esté lista.
-#[cfg(all(test, windows))]
-pub fn waiting() -> Option<String> {
-    INBOX.lock().unwrap_or_else(|e| e.into_inner()).waiting.take()
 }
 
 #[cfg(not(windows))]
@@ -346,6 +340,7 @@ mod tests {
         assert_eq!(of(&["--target", exe]).as_deref(), Some(exe));
         assert_eq!(of(&["--renderer=opengl", &format!("--target={exe}")]).as_deref(), Some(exe));
         assert_eq!(of(&[r"d:\x.lnk"]).as_deref(), Some(r"d:\x.lnk"));
+        assert_eq!(of(&[r"d:\Juego.url"]).as_deref(), Some(r"d:\Juego.url"));
         assert_eq!(of(&["--target", "", exe]).as_deref(), Some(exe));
         for bad in [r"\\servidor\x.exe", r"\\?\C:\x.exe", "x.exe", r"C:x.exe", "C:/x.exe", r"C:\x.txt", r"C:\x", "--demo", "", "C:\\a\nb.exe", r"C:\.exe"] {
             assert_eq!(of(&["--target", bad]), None, "{bad:?}");
