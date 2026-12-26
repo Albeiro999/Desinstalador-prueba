@@ -59,11 +59,11 @@ def clic(x, y):
     time.sleep(0.2)
 
 
-def abrir(tema, idioma):
+def abrir(tema, idioma, *con):
     d = os.environ["APPDATA"] + r"\Raiz"
     os.makedirs(d, exist_ok=True)
     json.dump({"theme": tema, "language": idioma, "check_updates": False}, open(d + r"\settings.json", "w"))
-    p = subprocess.Popen([EXE])
+    p = subprocess.Popen([EXE, *con])
     for _ in range(80):
         found = []
         win32gui.EnumWindows(lambda h, _: found.append(h) if win32gui.IsWindowVisible(h) and win32process.GetWindowThreadProcessId(h)[1] == p.pid and win32gui.GetWindowText(h) == "Raíz" else None, None)
@@ -158,11 +158,17 @@ def en_caja():
 
 
 def escribe(texto):
-    pulsa("Buscar", tipo="EditControl")
-    tecla(ord("A"), win32con.VK_CONTROL)
-    tecla(win32con.VK_DELETE)
-    auto.SendKeys(texto, interval=0.03, waitTime=0.8)
-    di("en la caja:", repr(en_caja()))
+    for _ in range(5):
+        pulsa("Buscar", tipo="EditControl")
+        tecla(ord("A"), win32con.VK_CONTROL)
+        tecla(win32con.VK_DELETE)
+        auto.SendKeys(texto, interval=0.03, waitTime=0.8)
+        hay = en_caja()
+        di("en la caja:", repr(hay))
+        if hay == texto:
+            return
+        # Otra ventana de este Windows se ha puesto delante justo entonces y se ha llevado las teclas.
+        time.sleep(2)
 
 
 def en_lista(patron):
@@ -378,12 +384,64 @@ def una_app(nombre, paquete, foto_n, *final):
     for f in final:
         comprueba(f"al acabar dice «{f}»", any(f in t for t in se))
     comprueba("no dice «0 B»", "0 B" not in se)
+    if x[0] == "Listo":
+        comprueba("sin restos, dice «Limpio de raíz»", any("Limpio de raíz" in t for t in se) or any("Otra cuenta" in t for t in se))
     toca("Listo", exacto=True, tipo="ButtonControl")
     time.sleep(3)
 
 
+def icono_store(app, ruta):
+    """Un acceso directo a una app de la Store, como los que hace Windows al arrastrarla del menú Inicio."""
+    os.makedirs(os.path.dirname(ruta), exist_ok=True)
+    di(ps(f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{ruta}'); $s.TargetPath = 'shell:AppsFolder\\{app}'; $s.Save()"), "icono:", os.path.exists(ruta))
+    return ruta
+
+
+ICONO = os.path.join(os.environ["USERPROFILE"], "Desktop", "Clipchamp.lnk")
+
+
+def senala(foto_n, dy):
+    """Con «Señala una ventana», hace clic en la Calculadora, a `dy` de su borde de arriba."""
+    fin = time.time() + 60
+    while not (v := next((x for x in ventanas("ApplicationFrameWindow") if win32gui.GetWindowText(x) == "Calculator"), None)):
+        if time.time() > fin:
+            di("ventanas:", [win32gui.GetWindowText(x) for x in ventanas()])
+            raise Falta("la Calculadora")
+        time.sleep(1)
+    win32gui.SetWindowPos(v, win32con.HWND_TOPMOST, 1262, 60, 420, 640, 0)
+    time.sleep(1.5)
+    r = win32gui.GetWindowRect(v)
+    # Hay diez segundos para elegirla.
+    toca("Señala una ventana", tipo="ButtonControl")
+    time.sleep(0.7)
+    clic((r[0] + r[2]) // 2, r[1] + dy)
+    bien = espera("Desinstalar: Calculator", tipo="ButtonControl", seg=20)
+    foto(foto_n)
+    comprueba(f"al señalar la Calculadora a {dy} de su borde, Raíz enseña: {[n for n, *_ in nodos() if n.startswith('Desinstalar: ')]}", bool(bien))
+
+
 def tienda():
-    una_app("Microsoft Clipchamp", "Clipchamp.Clipchamp", "s", "Limpio de raíz", "Liberado ya")
+    # Se ha abierto como desde el botón derecho del icono de Clipchamp en el escritorio.
+    se = [n for n, *_ in nodos() if n]
+    if not busca("De la Store"):
+        foto("s0-cargando")
+        escribe("Clipchamp")
+        se = [n for n, *_ in nodos() if n]
+        if not busca("De la Store"):
+            foto("s0-mirando")
+            comprueba("mientras faltan las apps de la Store lo dice", any(n.startswith("Mirando las apps de la Store") for n in se) and "Nada con ese nombre" not in se)
+    x = espera("Desinstalar: Microsoft Clipchamp", seg=400, tipo="ButtonControl")
+    foto("s0-icono")
+    comprueba("al abrirla con el icono de una app de la Store, enseña esa app", bool(x))
+    subprocess.Popen(["explorer.exe", r"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"])
+    time.sleep(12)
+    senala("s0-calculadora", 420)
+    escribe("7-Zip")
+    toca("7-Zip", tipo="ListItemControl", seg=20)
+    senala("s0-calculadora-marco", 14)
+    subprocess.run(["taskkill", "/F", "/IM", "CalculatorApp.exe"], capture_output=True)
+    una_app("Microsoft Clipchamp", "Clipchamp.Clipchamp", "s", "Liberado ya")
+    comprueba("tampoco queda su icono en el escritorio", not os.path.exists(ICONO))
     comprueba("los archivos de Clipchamp se han ido del disco", not carpetas("Clipchamp.Clipchamp"))
     comprueba("no la tiene nadie", not de_todas("Clipchamp.Clipchamp"))
     comprueba("su carpeta de datos tampoco está", not any("Clipchamp" in d for d in os.listdir(LOCAL + r"\Packages")))
@@ -585,10 +643,19 @@ def arrastrar():
     time.sleep(1)
     pid = sin_permisos(fm)
     arrastra_de(lambda: ventanas(pid=pid), "Juego Raro", "a3-juego", "Desinstalar: Juego Raro", tipo="ButtonControl")
+    if tiene_app("WindowsCalculator"):
+        # El icono de una app de la Store no lleva ninguna ruta.
+        icono_store("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", carpeta + r"\Calculadora.lnk")
+        if not espera("De la Store", seg=300):
+            raise Falta("las apps de la Store")
+        toca("Inicio")
+        time.sleep(1)
+        pid = sin_permisos(fm)
+        arrastra_de(lambda: ventanas(pid=pid), "Calculadora", "a4-store", "Desinstalar: Calculator", tipo="ButtonControl")
     # Con otro programa a medias: lo dice, y lo enseña al acabar.
     ficha("PuTTY")
     pid = sin_permisos(fm)
-    arrastra_de(lambda: ventanas(pid=pid), "Notepad++", "a4-asistente", "Cerrar el aviso: Cuando acabes aquí, verás Notepad++")
+    arrastra_de(lambda: ventanas(pid=pid), "Notepad++", "a5-asistente", "Cerrar el aviso: Cuando acabes aquí, verás Notepad++")
     di("se ve:", [t for t, *_ in nodos() if t][:60])
 
 
@@ -629,7 +696,8 @@ for n in ("Notepad++", "WinSCP", "PuTTY", "7-Zip"):
     open(LOCAL + "\\" + n + r"\cache\datos.bin", "w").write("x" * 3_000_000)
 if FLUJO == "arrastrar":
     un_juego()
-p, h = abrir(TEMA, "es")
+con = ["--target", icono_store("Clipchamp.Clipchamp_yxz26nhyzhsrt!App", ICONO)] if FLUJO == "tienda" else []
+p, h = abrir(TEMA, "es", *con)
 time.sleep(8)
 toca("Programas")
 time.sleep(2)
