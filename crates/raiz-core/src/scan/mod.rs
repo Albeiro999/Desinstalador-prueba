@@ -1351,7 +1351,14 @@ impl<'a> Ctx<'a> {
         // Seguridad: protegidos y compartidos fuera.
         let mut kept = Vec::new();
         let items = std::mem::take(&mut self.items);
+        let (p, prog) = (self.p, self.prog);
+        let asked = std::cell::OnceCell::new();
+        let others_have = || *asked.get_or_init(|| prog.store.as_ref().and_then(|s| crate::inventory::others_have(p, &s.full_name)));
         for it in items {
+            if prog.is_store() && is_common(p, &it.target) && others_have() != Some(false) {
+                self.exclude(it.location(), ExcludeReason::OtherAccount);
+                continue;
+            }
             if is_target_protected(self.p, &it.target) {
                 self.exclude(it.location(), ExcludeReason::Protected);
                 continue;
@@ -1381,12 +1388,11 @@ impl<'a> Ctx<'a> {
 
         let still_installed = mode == ScanMode::AfterUninstall && self.still_installed();
         // Lo que ya se llevó el desinstalador: lo que había (`Engine::prepare`) menos lo que queda.
-        let (uninstaller_bytes, shared_bytes) = if mode == ScanMode::AfterUninstall && !still_installed {
+        let (uninstaller_bytes, left_bytes) = if mode == ScanMode::AfterUninstall && !still_installed {
             let left: u64 = self.anchors.measured.iter().map(|d| self.p.fs.dir_size(d)).sum();
             // Sin carpeta que medir, lo que ha crecido el sitio libre (y no más de lo que decía ocupar).
             let gained = self.anchors.unseen.and_then(|(free, size)| Some(self.p.sys.disk_space(&self.p.dirs.system_drive)?.free.saturating_sub(free).min(size)));
-            let shared = left > 0 && self.prog.store.as_ref().is_some_and(|s| crate::inventory::others_have(self.p, &s.full_name) == Some(true));
-            (self.anchors.size_before.saturating_sub(left).max(gained.unwrap_or(0)), if shared { left } else { 0 })
+            (self.anchors.size_before.saturating_sub(left).max(gained.unwrap_or(0)), if prog.is_store() { left } else { 0 })
         } else {
             (0, 0)
         };
@@ -1398,7 +1404,8 @@ impl<'a> Ctx<'a> {
             still_installed,
             duration_ms: started.elapsed().as_millis() as u64,
             uninstaller_bytes,
-            shared_bytes,
+            left_bytes,
+            shared: left_bytes > 0 && others_have() == Some(true),
         }
     }
 
@@ -1449,6 +1456,19 @@ pub(crate) fn covers(parent: &Target, child: &Target) -> bool {
             ph == ch && (a.starts_with(&format!(r"{b}\")) || (a == b && matches!(child, Target::RegValue { .. })))
         }
         _ => false,
+    }
+}
+
+/// ¿Es de todo el equipo, y no solo de quien mira la pantalla?
+fn is_common(p: &Platform, target: &Target) -> bool {
+    let d = &p.dirs;
+    match target {
+        Target::Path { path, .. } | Target::DirIfEmpty { path } => {
+            let n = winpath::norm(path);
+            [&d.program_files, &d.program_files_x86, &d.program_data, &d.public, &d.windows].iter().any(|r| winpath::within_norm(&n, &winpath::norm(r)))
+        }
+        Target::Service { .. } | Target::Task { .. } => true,
+        _ => target.hive() != Some(HKCU),
     }
 }
 

@@ -248,9 +248,12 @@ pub fn other_people(p: &Platform) -> bool {
 /// ¿Tiene otra persona del equipo esta app de la Store? Windows cuenta también las cuentas que ya
 /// se borraron, y esas no la usan. `None` si no se sabe.
 pub(crate) fn others_have(p: &Platform, full_name: &str) -> Option<bool> {
+    let having = p.sys.store_app_users(full_name).ok()?;
+    if having.is_empty() {
+        return Some(false);
+    }
     let (me, all) = (who(&p.sys.user_sid()?), accounts(p)?);
-    let mut having = p.sys.store_app_users(full_name).ok()?.into_iter().map(|s| who(&s));
-    Some(having.any(|s| s != me && (!is_person(&s) || all.contains(&s))))
+    Some(having.iter().map(|s| who(s)).any(|s| s != me && (!is_person(&s) || all.contains(&s))))
 }
 
 #[cfg(test)]

@@ -817,39 +817,49 @@ mod tests {
     }
 
     /// Windows no borra los archivos de una app mientras la tenga alguien, y cuenta también las
-    /// cuentas que ya no existen.
+    /// cuentas que ya no existen. Lo que es de todo el equipo se queda si la usa otra cuenta.
     #[test]
     fn de_una_app_de_la_store_se_van_los_archivos_si_nadie_mas_la_usa() {
         let (ana, bob, old) = ("S-1-5-21-7-1001", "S-1-5-21-7-1002", "S-1-5-21-9-1000");
         let run = |having: Option<Vec<&str>>, me: Option<&str>| {
             let (dirs, reg, fs, t) = (KnownDirs::standard("Ana"), MemRegistry::new(), MemFs::new(), std::time::SystemTime::now());
-            fs.add_file(r"C:\Program Files\WindowsApps\Clip\clip.exe", 700, t).add_dir(r"C:\Users\Ana", t).add_dir(r"C:\Users\Bob", t);
+            fs.add_file(r"C:\Program Files\WindowsApps\Clipper\clip.exe", 700, t).add_dir(r"C:\Users\Ana", t).add_dir(r"C:\Users\Bob", t);
+            fs.add_file(r"C:\ProgramData\Clipper Studio\comun.db", 5, t).add_file(r"C:\Users\Ana\AppData\Local\Clipper Studio\mio.db", 5, t);
             for (sid, name) in [(ana, "Ana"), (bob, "Bob")] {
                 reg.put(Hive::LocalMachine, &format!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\{sid}"), RegValue::sz("ProfileImagePath", &format!(r"C:\Users\{name}")));
+            }
+            for hive in [Hive::LocalMachine, Hive::CurrentUser] {
+                reg.put(hive, r"SOFTWARE\Clipper Studio", RegValue::sz("Idioma", "es"));
             }
             let sys = Arc::new(NullSystem { store_users: having.map(|l| l.iter().map(|s| s.to_string()).collect()), sid: std::sync::Mutex::new(me.map(str::to_string)), ..Default::default() });
             let e = Engine::new(Platform { reg: Arc::new(reg), fs: Arc::new(fs), sys: sys.clone(), env: Arc::new(dirs.env_map()), dirs, demo: false });
             let app = Program {
                 id: "store:clip".into(),
-                name: "Clip".into(),
+                name: "Clipper Studio".into(),
                 source: ProgramSource::Store,
-                install_location: Some(r"C:\Program Files\WindowsApps\Clip".into()),
-                store: Some(StoreInfo { full_name: "Clip_1_x64__abc".into(), family_name: "Clip_abc".into() }),
+                install_location: Some(r"C:\Program Files\WindowsApps\Clipper".into()),
+                store: Some(StoreInfo { full_name: "Clipper_1_x64__abc".into(), family_name: "Clipper_abc".into() }),
                 ..Default::default()
             };
             let anchors = e.prepare(&app);
             e.run_uninstaller(&app, true, false, &AtomicBool::new(false)).unwrap();
             let r = e.scan(&app, &anchors, ScanMode::AfterUninstall, &|_| {});
-            let call = sys.calls.lock().unwrap().iter().find(|c| c.starts_with("store-remove")).cloned().unwrap();
-            (call.starts_with("store-remove-last "), r.uninstaller_bytes, r.shared_bytes)
+            let last = sys.calls.lock().unwrap().iter().any(|c| c.starts_with("store-remove-last "));
+            assert_eq!(r.left_bytes, 700, "el Windows de mentira no borra nada");
+            let found: Vec<String> = r.items.iter().map(|i| i.location()).collect();
+            for (place, common) in [(r"C:\ProgramData\Clipper Studio", true), (r"HKLM\SOFTWARE\Clipper Studio", true), (r"C:\Users\Ana\AppData\Local\Clipper Studio", false), (r"HKCU\SOFTWARE\Clipper Studio", false)] {
+                let kept = r.excluded.iter().any(|x| x.location.eq_ignore_ascii_case(place) && x.reason == ExcludeReason::OtherAccount);
+                assert_eq!((found.iter().any(|f| f.eq_ignore_ascii_case(place)), kept), (last || !common, common && !last), "{place}: {found:?} {:?}", r.excluded);
+            }
+            (last, r.shared)
         };
-        assert_eq!(run(Some(vec![ana]), Some(ana)), (true, 0, 0));
-        assert_eq!(run(Some(vec![old, ana]), Some("s-1-5-21-7-1001")), (true, 0, 0), "la otra cuenta ya no existe");
-        assert_eq!(run(Some(vec![]), Some(ana)), (true, 0, 0));
-        assert_eq!(run(Some(vec![bob, ana]), Some(ana)), (false, 0, 700), "la usa Bob: se la queda, y se dice");
-        assert_eq!(run(Some(vec!["S-1-5-18", ana]), Some(ana)), (false, 0, 700), "ni idea de quién es: no se toca");
-        assert_eq!(run(None, Some(ana)), (false, 0, 0), "Windows no lo quiere decir");
-        assert_eq!(run(Some(vec![ana]), None), (false, 0, 0), "no se sabe quién mira");
+        assert_eq!(run(Some(vec![ana]), Some(ana)), (true, false));
+        assert_eq!(run(Some(vec![old, ana]), Some("s-1-5-21-7-1001")), (true, false), "la otra cuenta ya no existe");
+        assert_eq!(run(Some(vec![]), None), (true, false), "no la tiene nadie");
+        assert_eq!(run(Some(vec![bob, ana]), Some(ana)), (false, true), "la usa Bob: se la queda, y se dice");
+        assert_eq!(run(Some(vec!["S-1-5-18", ana]), Some(ana)), (false, true), "ni idea de quién es: no se toca");
+        assert_eq!(run(None, Some(ana)), (false, false), "Windows no lo quiere decir");
+        assert_eq!(run(Some(vec![ana]), None), (false, false), "no se sabe quién mira");
     }
 
     #[test]

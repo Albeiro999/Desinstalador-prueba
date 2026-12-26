@@ -122,8 +122,9 @@ pub enum BatchStatus {
     Scanning,
     Removing,
     /// `freed`: lo que liberó el desinstalador. `bytes`: restos guardados. `personal`: cosas
-    /// del usuario que se dejaron en su sitio. `shared`: la usa otra cuenta, que se la queda.
-    Done { count: usize, bytes: u64, freed: u64, personal: usize, shared: bool, record: String },
+    /// del usuario que se dejaron en su sitio. `stays`: Windows aún guarda sus archivos, y si es
+    /// porque la usa otra cuenta.
+    Done { count: usize, bytes: u64, freed: u64, personal: usize, stays: Option<bool>, record: String },
     StillInstalled,
     NoUninstaller,
     /// Su desinstalador pide permisos de administrador: hay que hacerlo aparte.
@@ -478,7 +479,7 @@ fn batch_one(engine: &Engine, prog: &Program, ctl: &BatchControl, permanent: boo
     set(BatchStatus::Removing);
     let personal = report.items.iter().filter(|i| i.personal.is_some()).count();
     match engine.execute(prog, &report, &ExecuteOptions { permanent, forced: false }) {
-        Ok(rec) => set(BatchStatus::Done { count: rec.items.len(), bytes: rec.bytes, freed: report.uninstaller_bytes, personal, shared: report.shared_bytes > 0, record: rec.id }),
+        Ok(rec) => set(BatchStatus::Done { count: rec.items.len(), bytes: rec.bytes, freed: report.uninstaller_bytes, personal, stays: (report.left_bytes > 0).then_some(report.shared), record: rec.id }),
         Err(e) => set(BatchStatus::Error(format!("{e:#}"))),
     }
 }

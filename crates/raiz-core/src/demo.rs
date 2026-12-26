@@ -1511,8 +1511,14 @@ impl System for DemoSystem {
             return Err(io::Error::new(io::ErrorKind::NotFound, format!("no existe: {full_name}")));
         };
         let app = apps.remove(i);
-        let _ = self.fs.remove_dir_all(&format!(r"{}\Packages\{}", self.dirs.local_app_data, app.family_name));
+        for dir in [Some(format!(r"{}\Packages\{}", self.dirs.local_app_data, app.family_name)), app.install_location].into_iter().flatten() {
+            let _ = self.fs.remove_dir_all(&dir);
+        }
         Ok(())
+    }
+
+    fn store_app_users(&self, _: &str) -> io::Result<Vec<String>> {
+        Ok(Vec::new())
     }
 
     fn short_path(&self, _path: &str) -> Option<String> {
@@ -1794,7 +1800,7 @@ mod tests {
         let pk = format!(r"C:\Users\Ana\AppData\Local\Packages\{}", sol.family_name);
         assert!(p.fs.exists(&pk));
         p.sys.remove_store_app(&sol.full_name, false).unwrap();
-        assert!(!p.fs.exists(&pk));
+        assert!(!p.fs.exists(&pk) && !p.fs.exists(sol.install_location.as_deref().unwrap()));
         assert_eq!(p.sys.store_apps().len(), 4);
     }
 

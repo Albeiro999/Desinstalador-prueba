@@ -223,6 +223,7 @@ pub fn exclude_reason(lang: Lang, r: &ExcludeReason) -> String {
         ExcludeReason::Protected => lang.pick("Es de Windows: nunca se toca", "Part of Windows: never touched").into(),
         ExcludeReason::SharedWith { program } => lang.fill("También lo usa «{}»", "“{}” uses it too", &[program]),
         ExcludeReason::SharedDll => lang.pick("Lo comparten varios programas", "Shared by several programs").into(),
+        ExcludeReason::OtherAccount => lang.pick("Puede usarlo otra cuenta de este equipo", "Another account on this computer may use it").into(),
     }
 }
 

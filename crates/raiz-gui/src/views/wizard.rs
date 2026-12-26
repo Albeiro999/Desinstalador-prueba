@@ -810,9 +810,16 @@ impl RaizApp {
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             kit::title(ui, &lang.fill("{} ya no está", "{} is gone", &[&name]), 29.0);
             let left = wz.report.as_ref().map_or(0, |r| r.items.iter().filter(|i| !i.selected).count());
-            let shared = wz.report.as_ref().map_or(0, |r| r.shared_bytes);
-            let sub = if shared > 0 {
-                lang.fill("Ya no está en tu cuenta. Otra cuenta de este equipo la usa: sus archivos ({}) siguen en el disco.", "It is gone from your account. Another account on this computer uses it: its files ({}) stay on the disk.", &[&fmt_size(lang, shared)])
+            let stays = wz.report.as_ref().filter(|r| r.left_bytes > 0).map(|r| (r.shared, fmt_size(lang, r.left_bytes)));
+            if let Some((shared, size)) = &stays {
+                kit::dim(ui, if *shared {
+                    lang.fill("Ya no está en tu cuenta. Otra cuenta la usa: sus archivos ({}) siguen en el disco.", "It is gone from your account. Another one uses it: its files ({}) stay on the disk.", &[size])
+                } else {
+                    lang.fill("Windows todavía guarda sus archivos ({}) en el disco.", "Windows still keeps its files ({}) on the disk.", &[size])
+                });
+            }
+            let sub = if stays.is_some() && left == 0 {
+                String::new()
             } else if rec.items.is_empty() && left == 0 {
                 lang.pick("Su desinstalador no ha dejado nada. Limpio de raíz.", "Its uninstaller left nothing behind. Clean down to the root.").to_string()
             } else if left > 0 {
@@ -820,7 +827,9 @@ impl RaizApp {
             } else {
                 lang.pick("Sin restos. Para volver a usarlo hay que instalarlo otra vez.", "No leftovers. To use it again you have to install it again.").to_string()
             };
-            kit::dim(ui, sub);
+            if !sub.is_empty() {
+                kit::dim(ui, sub);
+            }
             ui.add_space(18.0);
 
             // ---- Cuentas

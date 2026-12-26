@@ -313,6 +313,8 @@ pub enum ExcludeReason {
     SharedWith { program: String },
     /// Archivo compartido registrado en SharedDLLs por varios programas.
     SharedDll,
+    /// Es de todo el equipo, y otra cuenta puede tener la misma app de la Store.
+    OtherAccount,
 }
 
 /// Cómo se busca: tras el desinstalador oficial, o sin él (programa roto o forzado).
@@ -355,9 +357,12 @@ pub struct ScanReport {
     /// Bytes que ya liberó el desinstalador oficial.
     #[serde(default)]
     pub uninstaller_bytes: u64,
-    /// Bytes de una app de la Store que siguen en el disco porque la usa otra cuenta del equipo.
+    /// Bytes de una app de la Store que siguen en el disco: Windows aún los guarda.
     #[serde(default)]
-    pub shared_bytes: u64,
+    pub left_bytes: u64,
+    /// Es porque la usa otra cuenta del equipo.
+    #[serde(default)]
+    pub shared: bool,
 }
 
 impl ScanReport {
