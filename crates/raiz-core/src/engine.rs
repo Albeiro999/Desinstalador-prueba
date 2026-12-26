@@ -500,6 +500,14 @@ impl Engine {
         self.remove(kind, &prog.name, prog.version.clone(), report, &others, opts.permanent)
     }
 
+    /// Quita lo que se quedó al desinstalar un programa y el usuario ha marcado después. Si mientras
+    /// tanto se ha vuelto a instalar, lo suyo queda protegido como lo de cualquier otro.
+    pub fn execute_rest(&self, prog: &Program, report: &ScanReport, permanent: bool) -> Result<Record> {
+        // Si de él solo queda su línea en la lista de Windows, no protege nada.
+        let others: Vec<Program> = self.programs().into_iter().filter(|o| !(o.is_broken && o.id == prog.id)).collect();
+        self.remove(EventKind::Orphans, &prog.name, prog.version.clone(), report, &others, permanent)
+    }
+
     fn remove(&self, kind: EventKind, name: &str, version: Option<String>, report: &ScanReport, others: &[Program], permanent: bool) -> Result<Record> {
         let selected: Vec<Leftover> = report.items.iter().filter(|i| i.selected).cloned().collect();
         let _lock = self.lock()?;
@@ -775,6 +783,35 @@ mod tests {
     }
 
     #[test]
+    fn lo_que_se_quedo_se_quita_despues() {
+        let key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Foo";
+        let dirs = KnownDirs::standard("Ana");
+        let (reg, fs) = (Arc::new(MemRegistry::new()), Arc::new(MemFs::new()));
+        let left = r"C:\Users\Ana\AppData\Local\Foo\datos.bin";
+        fs.add_file(left, 5, std::time::SystemTime::now()).add_file(FILES, 1, std::time::SystemTime::now());
+        let p = Platform { reg: reg.clone(), fs: fs.clone(), sys: Arc::new(NullSystem::default()), env: Arc::new(dirs.env_map()), dirs, demo: false };
+        let e = Engine::new(p);
+        let folder = winpath::parent(left).unwrap();
+        let thing = Leftover { id: 0, kind: LeftoverKind::Folder, target: Target::Path { path: folder.clone(), is_dir: true }, confidence: Confidence::Medium, evidence: Vec::new(), size: 5, user_data: false, personal: None, owner: Some("Foo".into()), selected: true };
+        let report = ScanReport { items: vec![thing], ..Default::default() };
+
+        // Se ha vuelto a instalar ahí mismo: ya no es una sobra.
+        reg.put(Hive::LocalMachine, key, RegValue::sz("DisplayName", "Foo")).put(Hive::LocalMachine, key, RegValue::sz("UninstallString", FILES)).put(Hive::LocalMachine, key, RegValue::sz("InstallLocation", &folder));
+        let prog = e.programs().into_iter().find(|p| p.name == "Foo").unwrap();
+        assert_eq!(e.execute_rest(&prog, &report, false).unwrap().failed().len(), 1);
+        assert!(e.p.fs.exists(left));
+
+        // Solo queda su línea en la lista de Windows, sin nada detrás: eso no protege sus restos.
+        reg.put(Hive::LocalMachine, key, RegValue::sz("UninstallString", r"C:\Vieja\unins000.exe")).put(Hive::LocalMachine, key, RegValue::sz("InstallLocation", r"C:\Vieja"));
+        e.invalidate();
+        assert!(e.programs().iter().any(|p| p.id == prog.id && p.is_broken));
+        let rec = e.execute_rest(&prog, &report, false).unwrap();
+        assert_eq!((rec.failed().len(), rec.items.len(), rec.program_name.as_str()), (0, 1, "Foo"));
+        assert!(!e.p.fs.exists(left));
+        assert_eq!(e.history()[0].name, "Foo");
+    }
+
+    #[test]
     fn si_no_hay_puntos_de_restauracion_se_sabe_sin_pedirlos() {
         let (e, sys) = engine(false);
         let prog = program(Hive::LocalMachine, FILES);
@@ -783,8 +820,8 @@ mod tests {
         sys.no_points.store(true, Ordering::Relaxed);
         let copy = e.clone();
         e.look_restore_points();
-        assert_eq!(copy.no_restore_points(), Some("la protección del sistema está apagada en Windows"), "lo saben todas las copias");
-        assert_eq!(e.create_restore_point(&prog).unwrap_err().to_string(), "la protección del sistema está apagada en Windows");
+        assert_eq!(copy.no_restore_points(), Some(crate::platform::PROTECTION_OFF), "lo saben todas las copias");
+        assert_eq!(e.create_restore_point(&prog).unwrap_err().to_string(), crate::platform::PROTECTION_OFF);
         assert!(sys.calls.lock().unwrap().iter().all(|l| !l.starts_with("restore-point")), "a Windows no se le pide ninguno");
         // La encienden sin cerrar Raíz.
         sys.no_points.store(false, Ordering::Relaxed);

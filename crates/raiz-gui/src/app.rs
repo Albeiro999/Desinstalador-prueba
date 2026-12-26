@@ -355,7 +355,7 @@ impl RaizApp {
 
     /// ¿Hay algo a medias que no conviene cortar?
     fn busy(&self) -> bool {
-        self.wizard.as_ref().is_some_and(Wizard::busy) || self.batch.as_ref().is_some_and(|b| !b.finished) || self.cleanup.busy()
+        self.wizard.as_ref().is_some_and(Wizard::busy) || self.batch.as_ref().is_some_and(BatchState::busy) || self.cleanup.busy()
     }
 
     // ------------------------------------------------------------ mensajes
@@ -413,7 +413,7 @@ impl RaizApp {
             Msg::Show(Some(path)) => self.look_for(path),
             Msg::Show(None) => {}
             Msg::Wiz(wid, m) => self.on_wiz_msg(ctx, wid, m),
-            Msg::Batch(bid, m) => self.on_batch_msg(bid, m),
+            Msg::Batch(bid, m) => self.on_batch_msg(ctx, bid, m),
             Msg::Quarantine(op) => self.on_quarantine_op(ctx, op),
             Msg::Startup(changes, list) => {
                 if !self.startup.take(changes, list) {

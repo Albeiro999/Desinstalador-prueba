@@ -11,6 +11,7 @@ use egui::text::LayoutJob;
 use egui::{Align, Align2, CentralPanel, Color32, Context, Frame, Key, Layout, Margin, Panel, Pos2, Rect, Response, RichText, Role, ScrollArea, Sense, Shape, Stroke, Ui, Vec2, WidgetInfo, pos2, vec2};
 use raiz_core::engine::ExecuteOptions;
 use raiz_core::model::*;
+use raiz_core::platform::PROTECTION_OFF;
 use raiz_core::quarantine::{ItemStatus, Record};
 
 use crate::app::{Confirm, RaizApp, ToastKind, plant_seed};
@@ -170,6 +171,8 @@ enum Act {
     Undo,
     Empty,
     Uninstall,
+    /// Encender en Windows la protección del sistema.
+    Protection,
 }
 
 impl RaizApp {
@@ -377,6 +380,16 @@ impl RaizApp {
                 self.wizard = None;
                 self.uninstall(prog);
             }
+            Act::Protection => {}
+        }
+    }
+
+    /// La enciende el usuario, en la ventana de Windows. Al volver a Raíz se mira otra vez.
+    fn turn_on_protection(&mut self, ui: &Ui) {
+        let (ctx, lang) = (ui.ctx().clone(), self.lang);
+        match self.engine.p.sys.open_protection() {
+            Ok(()) => self.toast(&ctx, ToastKind::Note, lang.pick("En la ventana que se abre, elige tu disco, pulsa «Configurar» y marca «Activar protección del sistema».", "In the window that opens, choose your drive, click “Configure” and tick “Turn on system protection”.")),
+            Err(_) => self.toast(&ctx, ToastKind::Error, lang.pick("No se pudo abrir. Busca «Crear un punto de restauración» en el menú Inicio.", "Could not open it. Search for “Create a restore point” in the Start menu.")),
         }
     }
 
@@ -436,8 +449,10 @@ impl RaizApp {
             }
         }
         self.wizard = Some(wz);
-        if let Some(act) = act {
-            self.wiz_act(act, now);
+        match act {
+            Some(Act::Protection) => self.turn_on_protection(ui),
+            Some(act) => self.wiz_act(act, now),
+            None => {}
         }
     }
 
@@ -514,11 +529,8 @@ impl RaizApp {
                 let b = kit::btn(&text);
                 put(if n == 0 { b } else if permanent { b.icon(icons::TRASH).danger() } else { b.icon(icons::SHOVEL).primary() }.show(ui), Act::Execute);
                 if n > 0 {
-                    let after = if permanent {
-                        lang.pick("Se borra para siempre", "Deleted permanently").to_string()
-                    } else {
-                        lang.fill("Se guarda {} por si acaso", "Kept for {} just in case", &[&lang.count(self.settings.quarantine_days as usize, ("día", "días"), ("day", "days"))])
-                    };
+                    let days = if permanent { 0 } else { self.settings.quarantine_days as usize };
+                    let after = wz.report.as_ref().map(|r| review::afterwards(lang, r, days)).unwrap_or_default();
                     let color = if permanent { p.danger } else { p.dim };
                     let mut text = if bytes > 0 { format!("{} · {after}", fmt_size(lang, bytes)) } else { after.clone() };
                     // Si no cabe de una vez, el total arriba y los días debajo.
@@ -628,7 +640,12 @@ impl RaizApp {
                 }
                 Some(why) if wz.restore_point => {
                     ui.add_space(4.0);
-                    kit::notice(ui, icons::INFO, p.dim, &i18n::no_restore_point(lang, why));
+                    let text = i18n::no_restore_point(lang, why);
+                    if why != PROTECTION_OFF {
+                        kit::notice(ui, icons::INFO, p.dim, &text);
+                    } else if kit::offer(ui, icons::INFO, p.dim, &text, lang.pick("Encenderla…", "Turn it on…")) {
+                        *act = Some(Act::Protection);
+                    }
                 }
                 Some(_) => {}
             }
@@ -830,7 +847,7 @@ impl RaizApp {
                 lang.pick("Su desinstalador no ha dejado nada. Limpio de raíz.", "Its uninstaller left nothing behind. Clean down to the root.").to_string()
             } else if left > 0 {
                 lang.fill("Se ha quedado lo que no marcaste: {}.", "What you did not tick stayed: {}.", &[&lang.count(left, ("cosa", "cosas"), ("thing", "things"))])
-            } else if later || !failed.is_empty() {
+            } else if later || !failed.is_empty() || matches!(wz.done, DoneState::Restored(_)) {
                 lang.pick("Para volver a usarlo hay que instalarlo otra vez.", "To use it again you have to install it again.").to_string()
             } else {
                 lang.pick("Sin restos. Para volver a usarlo hay que instalarlo otra vez.", "No leftovers. To use it again you have to install it again.").to_string()

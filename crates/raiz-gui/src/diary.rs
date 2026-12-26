@@ -29,6 +29,12 @@ pub fn batch(m: &BatchMsg, who: impl Fn(usize) -> Option<String>) {
             }
         }
         BatchMsg::Finished => log("Varios programas: terminado."),
+        BatchMsg::Rest(i, res) => {
+            if let Some(who) = who(*i) {
+                log(&format!("{who}: de lo que se había quedado, {}", removed(res)));
+            }
+        }
+        BatchMsg::RestDone => {}
     }
 }
 
@@ -88,7 +94,7 @@ fn status_line(s: &BatchStatus) -> Option<String> {
         BatchStatus::Launcher(l) => format!("se le pide a {l}."),
         BatchStatus::Scanning => "buscando sus restos.".into(),
         BatchStatus::Removing => "quitando sus restos.".into(),
-        BatchStatus::Done { count, later, failed, bytes, .. } => format!("ya no está; {}", gone(*count, *later, *bytes, &failed.iter().map(|(p, e)| (p.as_str(), e.as_str())).collect::<Vec<_>>())),
+        BatchStatus::Done { count, later, failed, bytes, rest, .. } => format!("ya no está; se quedan {}; {}", rest.len(), gone(*count, *later, *bytes, &failed.iter().map(|(p, e)| (p.as_str(), e.as_str())).collect::<Vec<_>>())),
         BatchStatus::StillInstalled => "sigue instalado.".into(),
         BatchStatus::NoUninstaller => "no tiene desinstalador.".into(),
         BatchStatus::NeedsAdmin => "su desinstalador pide permisos de administrador.".into(),
@@ -178,7 +184,7 @@ mod tests {
         assert_eq!(wizard_line(&WizMsg::Found { kind: LeftoverKind::File, location: r"C:\a".into() }), None);
         assert_eq!(status_line(&BatchStatus::Launcher("Steam".into())).unwrap(), "se le pide a Steam.");
         assert_eq!(status_line(&BatchStatus::Pending), None);
-        let done = BatchStatus::Done { count: 3, later: 1, failed: vec![(r"C:\a".into(), "acceso denegado".into())], bytes: 0, freed: 0, personal: 0, stays: raiz_core::model::Stays::Nothing, record: String::new() };
-        assert_eq!(status_line(&done).unwrap(), "ya no está; 3 restos quitados (0 B), 1 al reiniciar; 1 que no:\n    C:\\a: acceso denegado");
+        let done = BatchStatus::Done { count: 3, later: 1, failed: vec![(r"C:\a".into(), "acceso denegado".into())], bytes: 0, freed: 0, rest: Vec::new(), stays: raiz_core::model::Stays::Nothing, records: Vec::new() };
+        assert_eq!(status_line(&done).unwrap(), "ya no está; se quedan 0; 3 restos quitados (0 B), 1 al reiniciar; 1 que no:\n    C:\\a: acceso denegado");
     }
 }

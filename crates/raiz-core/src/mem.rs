@@ -556,7 +556,7 @@ impl System for NullSystem {
         self.no_restore_points().map_or(Ok(()), |why| Err(io::Error::new(io::ErrorKind::Unsupported, why)))
     }
     fn no_restore_points(&self) -> Option<&'static str> {
-        self.no_points.load(Ordering::Relaxed).then_some("la protección del sistema está apagada en Windows")
+        self.no_points.load(Ordering::Relaxed).then_some(crate::platform::PROTECTION_OFF)
     }
     fn store_apps(&self) -> Vec<StoreApp> {
         Vec::new()

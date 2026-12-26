@@ -211,9 +211,8 @@ impl RaizApp {
     }
 
     fn orphans_section(&mut self, ui: &mut Ui) {
-        let (p, lang) = (Palette::of(ui), self.lang);
-        let permanent = self.settings.permanent_delete;
-        let days = self.settings.quarantine_days as usize;
+        let lang = self.lang;
+        let days = if self.settings.permanent_delete { 0 } else { self.settings.quarantine_days as usize };
         section(ui, icons::GHOST, lang.pick("Sobras de programas que ya no están", "Leftovers from programs that are gone"));
         if self.cleanup.removing {
             return working(ui, lang.pick("Quitando… antes se comprueba otra vez que nada haya vuelto a usarse.", "Removing… first it checks again that nothing is back in use."));
@@ -226,19 +225,7 @@ impl RaizApp {
         if report.items.is_empty() {
             return clean(ui, lang.pick("Ningún programa ha dejado restos.", "No program left anything behind."));
         }
-        review::list(ui, lang, report, &mut self.cleanup.review, By::Owner, true);
-        let (n, bytes) = (report.selected_count(), report.selected_bytes());
-        ui.add_space(4.0);
-        let mut go = false;
-        ui.horizontal(|ui| {
-            let text = lang.fill("Quitar {}", "Remove {}", &[&lang.count(n, ("cosa", "cosas"), ("thing", "things"))]);
-            let b = kit::btn(&text).icon(icons::SHOVEL).enabled(n > 0);
-            go = (if permanent { b.danger() } else { b.primary() }).show(ui).clicked();
-            let after = if permanent { lang.pick("Se borra para siempre", "Deleted permanently").to_string() } else { lang.fill("Se guarda {} por si acaso", "Kept for {} just in case", &[&lang.count(days, ("día", "días"), ("day", "days"))]) };
-            let size = if bytes > 0 { format!("{} · ", fmt_size(lang, bytes)) } else { String::new() };
-            ui.label(egui::RichText::new(size + &after).font(theme::body(14.0)).color(if permanent { p.danger } else { p.dim }));
-        });
-        if go {
+        if remove_list(ui, lang, report, &mut self.cleanup.review, days, true) {
             self.remove_orphans();
         }
     }
@@ -288,7 +275,25 @@ impl RaizApp {
     }
 }
 
-fn section(ui: &mut Ui, icon: &str, title: &str) {
+/// La lista de lo que dejaron varios programas y el botón que lo quita. `days`: los que se guarda, 0
+/// si se borra para siempre. `free`: nada está usando lo guardado. Devuelve si se pulsó.
+pub(super) fn remove_list(ui: &mut Ui, lang: Lang, report: &mut ScanReport, st: &mut ReviewState, days: usize, free: bool) -> bool {
+    let p = Palette::of(ui);
+    review::list(ui, lang, report, st, By::Owner, true);
+    let (n, bytes, permanent) = (report.selected_count(), report.selected_bytes(), days == 0);
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let text = if n == 0 { lang.pick("Quitar lo marcado", "Remove what is ticked").to_string() } else { lang.fill("Quitar {}", "Remove {}", &[&lang.count(n, ("cosa", "cosas"), ("thing", "things"))]) };
+        let b = kit::btn(&text).icon(icons::SHOVEL).enabled(n > 0 && free);
+        let go = (if permanent { b.danger() } else { b.primary() }).show(ui).clicked();
+        let size = if bytes > 0 { format!("{} · ", fmt_size(lang, bytes)) } else { String::new() };
+        ui.label(egui::RichText::new(size + &review::afterwards(lang, report, days)).font(theme::body(14.0)).color(if permanent { p.danger } else { p.dim }));
+        go
+    })
+    .inner
+}
+
+pub(super) fn section(ui: &mut Ui, icon: &str, title: &str) {
     let p = Palette::of(ui);
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
     resp.widget_info(|| WidgetInfo::labeled(Role::Heading, true, title));
@@ -297,7 +302,7 @@ fn section(ui: &mut Ui, icon: &str, title: &str) {
     ui.add_space(4.0);
 }
 
-fn working(ui: &mut Ui, text: &str) {
+pub(super) fn working(ui: &mut Ui, text: &str) {
     let p = Palette::of(ui);
     ui.horizontal(|ui| {
         ui.set_min_height(48.0);

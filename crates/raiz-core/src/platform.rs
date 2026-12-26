@@ -318,6 +318,9 @@ pub trait FileSystem: Send + Sync {
 
 // ---------------------------------------------------------------- Sistema
 
+/// Por qué no hay puntos de restauración, cuando basta con encender la protección del sistema.
+pub const PROTECTION_OFF: &str = "la protección del sistema está apagada en Windows";
+
 /// Operaciones del sistema que no son ni registro ni archivos.
 pub trait System: Send + Sync {
     fn processes(&self) -> Vec<ProcessInfo>;
@@ -342,6 +345,10 @@ pub trait System: Send + Sync {
     /// Por qué en este equipo no hay puntos de restauración, si no los hay. Se sabe sin pedir ninguno.
     fn no_restore_points(&self) -> Option<&'static str> {
         None
+    }
+    /// Abre la ventana de Windows donde se enciende la protección del sistema.
+    fn open_protection(&self) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
     }
     /// Aplicaciones de Microsoft Store del usuario actual.
     fn store_apps(&self) -> Vec<StoreApp>;

@@ -42,6 +42,7 @@ use winreg::enums::{HKEY_LOCAL_MACHINE, KEY_READ};
 use super::session;
 use super::windows::{from_wide, last_error, shell_bitmap_to_rgba, to_wide};
 use crate::model::{DiskSpace, FileInfo, IconImage, RecycleBin};
+use crate::platform::PROTECTION_OFF;
 use crate::store::APPS_FOLDER;
 
 fn bad_input(msg: &str) -> io::Error {
@@ -61,9 +62,9 @@ fn windows_dir() -> Option<String> {
 }
 
 /// Programa de Windows con su ruta completa: por el nombre solo, Windows podría tomar otro.
-fn explorer_exe() -> io::Result<String> {
+fn windows_exe(name: &str) -> io::Result<String> {
     let dir = windows_dir().ok_or_else(|| io::Error::other("no se encontró la carpeta de Windows"))?;
-    Ok(format!(r"{}\explorer.exe", dir.trim_end_matches('\\')))
+    Ok(format!(r"{}\{name}", dir.trim_end_matches('\\')))
 }
 
 /// Ruta absoluta local con letra de unidad: `C:\...`. Nada de red, `\\?\` ni rutas relativas.
@@ -323,7 +324,7 @@ fn check_url(url: &str) -> io::Result<()> {
 /// El Explorador no espera a que termine nada. Los argumentos van tal cual: ya vienen
 /// validados y entre comillas, y Rust no debe escapar nada más.
 fn run_explorer(args: &str) -> io::Result<()> {
-    Command::new(explorer_exe()?).raw_arg(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(drop)
+    Command::new(windows_exe("explorer.exe")?).raw_arg(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(drop)
 }
 
 pub(super) fn open_web(url: &str) -> io::Result<()> {
@@ -729,8 +730,6 @@ fn restore_result(ok: BOOL, status: u32, last: u32) -> io::Result<()> {
     Err(io::Error::from_raw_os_error(code as i32))
 }
 
-const PROTECTION_OFF: &str = "la protección del sistema está apagada en Windows";
-
 /// ¿Es que en este equipo no los hay? Entonces da igual por dónde se pida, y se dice por qué.
 pub(super) fn points_missing(e: &io::Error) -> Option<&'static str> {
     match e.raw_os_error().map(|c| c as u32) {
@@ -758,6 +757,11 @@ fn protection_off() -> bool {
     // Las unidades que protege.
     let drives: io::Result<Vec<String>> = read(r"SPP\Clients").and_then(|k| k.get_value("{09F7EDC5-294E-4180-AF6A-FB0E6A0E9513}"));
     on.is_ok_and(|n| n == 0) && drives.unwrap_or_default().iter().all(|d| d.trim().is_empty())
+}
+
+/// Esa ventana pide permisos de administrador, y Raíz ya los tiene.
+pub(super) fn open_protection() -> io::Result<()> {
+    Command::new(windows_exe(r"System32\SystemPropertiesProtection.exe")?).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(drop)
 }
 
 pub(super) fn create_restore_point(description: &str) -> io::Result<()> {

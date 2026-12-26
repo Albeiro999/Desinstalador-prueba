@@ -447,6 +447,33 @@ pub fn notice(ui: &mut Ui, icon: &str, color: Color32, text: &str) {
     });
 }
 
+/// Un aviso con lo que se puede hacer. Devuelve si se pulsó.
+pub fn offer(ui: &mut Ui, icon: &str, color: Color32, text: &str, button: &str) -> bool {
+    let p = Palette::of(ui);
+    let mut yes = false;
+    Frame::new().fill(p.soft(color)).corner_radius(12).inner_margin(Margin::symmetric(14, 8)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.set_min_width(ui.available_width());
+            glyph(ui, icon, theme::icon(19.0), color);
+            let label = egui::Label::new(RichText::new(text).font(theme::body(14.0)).color(p.text));
+            let room = ui.available_width() - 130.0;
+            if galley(ui.painter(), text, theme::body(14.0), p.text).size().x > room {
+                ui.vertical(|ui| {
+                    ui.set_width(room);
+                    ui.add(label.wrap());
+                });
+            } else {
+                ui.add(label.truncate());
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                yes = btn(button).small().show(ui).clicked();
+            });
+        });
+    });
+    yes
+}
+
 /// Página sin contenido: una planta, qué pasa y qué hacer.
 pub fn empty(ui: &mut Ui, seed: &str, title_text: &str, text: &str) {
     let p = Palette::of(ui);

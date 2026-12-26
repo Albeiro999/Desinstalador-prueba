@@ -104,7 +104,7 @@ Rather not install anything? Download **[Raiz-portable.zip](https://github.com/A
 
 **How do I remove Raíz?** Like any other program, from Windows **Settings**. It leaves nothing behind: if it still keeps things just in case, it asks whether to delete or leave them. If you use the version without installer, its `LEEME.txt` explains how.
 
-**Something went wrong.** Tell us in [Issues](https://github.com/Albeiro999/Desinstalador-prueba/issues) and attach the log file (**Settings → Log file**).
+**Something went wrong.** Tell us in [Issues](https://github.com/Albeiro999/Desinstalador-prueba/issues) and attach the log file (**Settings → Log file**). It says what Raíz did and with which programs, without your account name.
 
 ## On the command line
 

@@ -1168,6 +1168,10 @@ impl System for WinSystem {
         shell::no_restore_points()
     }
 
+    fn open_protection(&self) -> io::Result<()> {
+        shell::open_protection()
+    }
+
     fn store_apps(&self) -> Vec<StoreApp> {
         // Las apps de quien mira la pantalla, no las de la cuenta que dio los permisos.
         let user = session::foreign().map(|s| s.sid.as_str()).unwrap_or_default();

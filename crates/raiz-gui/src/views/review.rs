@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use egui::{Align, Align2, CursorIcon, Frame, Id, Layout, Margin, Rect, RichText, Role, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
+use egui::{Align2, CursorIcon, Id, Rect, Role, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use raiz_core::model::*;
 use raiz_core::winpath;
 
@@ -75,7 +75,17 @@ fn groups(lang: Lang, report: &ScanReport, by: By) -> Vec<Group> {
             }
             for (owner, items) in map {
                 let title = if owner.is_empty() { lang.pick("No se sabe de quién son", "Unknown owner").to_string() } else { owner.clone() };
-                let hint = lang.count(items.len(), ("cosa que dejó", "cosas que dejó"), ("thing left behind", "things left behind"));
+                let mut hint = lang.count(items.len(), ("cosa que dejó", "cosas que dejó"), ("thing left behind", "things left behind"));
+                // Lo que es del usuario se dice aquí, sin tener que abrir el grupo.
+                let mut mine: Vec<&str> = items.iter().filter_map(|k| report.items[*k].personal).map(|k| personal_label(lang, k)).collect();
+                let only = mine.len() == items.len();
+                mine.sort_unstable();
+                mine.dedup();
+                if only {
+                    hint = lang.fill("Es tuyo: {}", "Yours: {}", &[&mine.join(", ").to_lowercase()]);
+                } else if !mine.is_empty() {
+                    hint += &lang.fill(". Tuyo: {}", ". Yours: {}", &[&mine.join(", ").to_lowercase()]);
+                }
                 out.push(Group { key: format!("de:{owner}"), title, hint, icon: None, items });
             }
             // Primero lo que más ocupa.
@@ -109,6 +119,17 @@ pub fn short_name(it: &Leftover) -> String {
 
 /// Todo lo que hace falta para decidir sobre una cosa sin verla: nombre, de quién parece,
 /// cuánto ocupa y dónde está. Hay varias que se llaman igual.
+/// Qué será de lo marcado. `days`: los que se guarda, 0 si se borra para siempre.
+pub(super) fn afterwards(lang: Lang, report: &ScanReport, days: usize) -> String {
+    if days == 0 {
+        lang.pick("Se borra para siempre", "Deleted permanently").to_string()
+    } else if report.items.iter().any(|i| i.selected && i.personal.is_some()) {
+        lang.pick("Lo tuyo se guarda hasta que lo borres tú", "What is yours is kept until you delete it").to_string()
+    } else {
+        lang.fill("Se guarda {} por si acaso", "Kept for {} just in case", &[&lang.count(days, ("día", "días"), ("day", "days"))])
+    }
+}
+
 fn spoken(lang: Lang, it: &Leftover) -> String {
     let tag = match (it.personal, it.confidence) {
         (Some(k), _) => personal_label(lang, k),
@@ -154,34 +175,14 @@ fn more(ui: &mut Ui, lang: Lang, report: &mut ScanReport, by: By) -> bool {
     if n == 0 {
         return false;
     }
-    let mut yes = false;
-    Frame::new().fill(p.soft(p.warn)).corner_radius(12).inner_margin(Margin::symmetric(14, 8)).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            ui.set_min_width(ui.available_width());
-            kit::glyph(ui, icons::QUESTION, theme::icon(19.0), p.warn);
-            let mut text = match by {
-                By::Owner => lang.count(n, ("cosa sin marcar parece de estos programas", "cosas sin marcar parecen de estos programas"), ("unticked thing seems to belong to these programs", "unticked things seem to belong to these programs")),
-                By::Category => lang.count(n, ("cosa sin marcar parece suya", "cosas sin marcar parecen suyas"), ("unticked thing seems to belong to it", "unticked things seem to belong to it")),
-            };
-            if bytes > 0 {
-                text += &format!(" ({})", fmt_size(lang, bytes));
-            }
-            let label = egui::Label::new(RichText::new(text.clone() + ".").font(theme::body(14.0)).color(p.text));
-            let room = ui.available_width() - 130.0;
-            if kit::galley(ui.painter(), text + ".", theme::body(14.0), p.text).size().x > room {
-                ui.vertical(|ui| {
-                    ui.set_width(room);
-                    ui.add(label.wrap());
-                });
-            } else {
-                ui.add(label.truncate());
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                yes = kit::btn(lang.pick(if n == 1 { "Marcarla" } else { "Marcarlas" }, if n == 1 { "Tick it" } else { "Tick them" })).small().show(ui).clicked();
-            });
-        });
-    });
+    let mut text = match by {
+        By::Owner => lang.count(n, ("cosa sin marcar parece de estos programas", "cosas sin marcar parecen de estos programas"), ("unticked thing seems to belong to these programs", "unticked things seem to belong to these programs")),
+        By::Category => lang.count(n, ("cosa sin marcar parece suya", "cosas sin marcar parecen suyas"), ("unticked thing seems to belong to it", "unticked things seem to belong to it")),
+    };
+    if bytes > 0 {
+        text += &format!(" ({})", fmt_size(lang, bytes));
+    }
+    let yes = kit::offer(ui, icons::QUESTION, p.warn, &(text + "."), lang.pick(if n == 1 { "Marcarla" } else { "Marcarlas" }, if n == 1 { "Tick it" } else { "Tick them" }));
     ui.add_space(8.0);
     if yes {
         report.items.iter_mut().filter(rest).for_each(|i| i.selected = true);
@@ -247,11 +248,16 @@ fn head(ui: &mut Ui, st: &mut ReviewState, key: &str, title: &str, hint: &str, s
 }
 
 fn group(ui: &mut Ui, lang: Lang, report: &mut ScanReport, st: &mut ReviewState, g: &Group, edit: bool, out: &mut Outcome) {
-    let on = g.items.iter().filter(|k| report.items[**k].selected).count();
+    // Lo que es del usuario no se marca de una vez con lo demás, salvo que no haya otra cosa.
+    let mut bulk: Vec<usize> = g.items.iter().copied().filter(|k| report.items[*k].personal.is_none()).collect();
+    if bulk.is_empty() {
+        bulk = g.items.clone();
+    }
+    let on = bulk.iter().filter(|k| report.items[**k].selected).count();
     let side = group_side(lang, report, &g.items, edit);
     let left = if edit { 40.0 } else { 8.0 };
     let personal = g.key == "Personal";
-    let state = Tick::of(on, g.items.len());
+    let state = Tick::of(on, bulk.len());
     let check = edit.then(|| (state, lang.fill("Marcar todo: {}", "Tick all: {}", &[&g.title])));
     let (rect, open, ticked) = head(ui, st, &g.key, &g.title, &g.hint, &side, left, check, |ui, r, p| match g.icon {
         Some(i) => {
@@ -261,8 +267,8 @@ fn group(ui: &mut Ui, lang: Lang, report: &mut ScanReport, st: &mut ReviewState,
         None => kit::seed(ui.painter(), r, &g.title, None, p.dark),
     });
     if ticked {
-        for k in &g.items {
-            report.items[*k].selected = state != Tick::On;
+        for k in bulk {
+            report.items[k].selected = state != Tick::On;
         }
         out.changed = true;
     }
@@ -495,6 +501,18 @@ mod tests {
         // Lo personal va primero aunque sea dudoso, y las dudas al final.
         assert_eq!(keys(By::Category), [("Personal".to_string(), vec![2]), ("Files".into(), vec![0, 3]), ("dudas".into(), vec![1])]);
         assert_eq!(keys(By::Owner), [("de:".to_string(), vec![3]), ("de:B".into(), vec![2]), ("de:A".into(), vec![0]), ("dudas".into(), vec![1])]);
+    }
+
+    #[test]
+    fn lo_del_usuario_no_caduca_y_se_dice() {
+        let dir = |s: &str| Target::Path { path: s.into(), is_dir: true };
+        let mut r = ScanReport { items: vec![item(1, dir(r"C:\a"), Confidence::High, None, None), item(2, dir(r"C:\b"), Confidence::High, Some(Personal::SavedGames), None)], ..Default::default() };
+        r.items[0].selected = true;
+        assert_eq!(afterwards(Lang::Es, &r, 7), "Se guarda 7 días por si acaso");
+        assert_eq!(afterwards(Lang::Es, &r, 1), "Se guarda 1 día por si acaso");
+        r.items[1].selected = true;
+        assert_eq!(afterwards(Lang::Es, &r, 7), "Lo tuyo se guarda hasta que lo borres tú");
+        assert_eq!(afterwards(Lang::Es, &r, 0), "Se borra para siempre");
     }
 
     #[test]

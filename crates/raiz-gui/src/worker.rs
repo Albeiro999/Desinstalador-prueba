@@ -123,9 +123,9 @@ pub enum BatchStatus {
     Scanning,
     Removing,
     /// `count`: restos quitados, `later` de ellos al reiniciar. `failed`: los que no se pudo, y por
-    /// qué. `freed`: lo que liberó el desinstalador. `bytes`: restos guardados. `personal`: cosas del
-    /// usuario que se dejaron en su sitio.
-    Done { count: usize, later: usize, failed: Vec<(String, String)>, bytes: u64, freed: u64, personal: usize, stays: Stays, record: String },
+    /// qué. `freed`: lo que liberó el desinstalador. `bytes`: restos guardados, en `records`. `rest`:
+    /// lo que se deja porque no es seguro que sea suyo, o es del usuario.
+    Done { count: usize, later: usize, failed: Vec<(String, String)>, bytes: u64, freed: u64, rest: Vec<Leftover>, stays: Stays, records: Vec<String> },
     StillInstalled,
     NoUninstaller,
     /// Su desinstalador pide permisos de administrador: hay que hacerlo aparte.
@@ -147,6 +147,9 @@ pub enum BatchMsg {
     RestorePointFailed(String),
     Item(usize, BatchStatus),
     Finished,
+    /// Lo que se quitó después de lo que se había quedado de ese programa.
+    Rest(usize, Res<Record>),
+    RestDone,
 }
 
 pub enum QOp {
@@ -515,11 +518,12 @@ fn batch_one(engine: &Engine, prog: &Program, ctl: &BatchControl, permanent: boo
         return set(BatchStatus::StillInstalled);
     }
     set(BatchStatus::Removing);
-    let personal = report.items.iter().filter(|i| i.personal.is_some()).count();
+    let stays = report.stays();
     match engine.execute(prog, &report, &ExecuteOptions { permanent, forced: false }) {
         Ok(rec) => {
             let failed: Vec<_> = rec.failed().into_iter().map(|(place, why)| (place.to_string(), why.to_string())).collect();
-            set(BatchStatus::Done { count: rec.items.len() - failed.len(), later: rec.at_restart(), failed, bytes: rec.bytes, freed: report.uninstaller_bytes, personal, stays: report.stays(), record: rec.id });
+            let rest = report.items.into_iter().filter(|i| !i.selected).collect();
+            set(BatchStatus::Done { count: rec.items.len() - failed.len(), later: rec.at_restart(), failed, bytes: rec.bytes, freed: report.uninstaller_bytes, rest, stays, records: vec![rec.id] });
         }
         Err(e) => set(BatchStatus::Error(format!("{e:#}"))),
     }
@@ -546,6 +550,20 @@ pub fn batch_run(engine: Engine, tx: Tx, bid: u64, progs: Vec<Program>, restore_
             }
         }
         tx.send(Msg::Batch(bid, BatchMsg::Finished));
+        send_records(&engine, &tx);
+        send_disk(&engine, &tx);
+    });
+}
+
+/// Quita lo que se había quedado de varios programas y el usuario ha marcado. El número es el del
+/// programa en la tanda.
+pub fn batch_rest(engine: Engine, tx: Tx, bid: u64, todo: Vec<(usize, Program, ScanReport)>, permanent: bool) {
+    thread::spawn(move || {
+        for (i, prog, report) in todo {
+            let res = attempt(|| engine.execute_rest(&prog, &report, permanent));
+            tx.send(Msg::Batch(bid, BatchMsg::Rest(i, res)));
+        }
+        tx.send(Msg::Batch(bid, BatchMsg::RestDone));
         send_records(&engine, &tx);
         send_disk(&engine, &tx);
     });

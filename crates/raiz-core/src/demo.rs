@@ -1563,6 +1563,10 @@ impl System for DemoSystem {
         Ok(())
     }
 
+    fn open_protection(&self) -> io::Result<()> {
+        Ok(())
+    }
+
     fn recycle_bin(&self) -> Option<RecycleBin> {
         Some(*self.bin.lock().unwrap())
     }

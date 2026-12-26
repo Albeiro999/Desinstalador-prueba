@@ -104,7 +104,7 @@ Y además:
 
 **¿Cómo quito Raíz?** Como cualquier programa, desde la **Configuración** de Windows. No deja nada: si aún guarda cosas por si acaso, te pregunta si las borra o las deja. Si usas la versión sin instalar, lo explica su `LEEME.txt`.
 
-**Algo ha fallado.** Cuéntalo en [Issues](https://github.com/Albeiro999/Desinstalador-prueba/issues) y adjunta el archivo de registro (**Ajustes → Archivo de registro**).
+**Algo ha fallado.** Cuéntalo en [Issues](https://github.com/Albeiro999/Desinstalador-prueba/issues) y adjunta el archivo de registro (**Ajustes → Archivo de registro**). Dice qué hizo Raíz y con qué programas, sin el nombre de tu cuenta.
 
 ## Para la línea de comandos
 
