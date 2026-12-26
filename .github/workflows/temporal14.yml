@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pide: ['', '-Pide']
+        pide: ['']
     steps:
       - uses: actions/checkout@v5
       - shell: powershell

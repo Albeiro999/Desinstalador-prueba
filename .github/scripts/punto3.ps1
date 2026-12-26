@@ -20,7 +20,9 @@ Enable-ComputerRestore -Drive "C:\" -ErrorAction Continue
 Set-ItemProperty $sr -Name SystemRestorePointCreationFrequency -Value 0 -Type DWord
 function Lista { (Get-ComputerRestorePoint -ErrorAction SilentlyContinue | ForEach-Object { "$($_.SequenceNumber):[$($_.Description)] tipo=$($_.RestorePointType) evento=$($_.EventType) $([int]((Get-Date) - $_.ConvertToDateTime($_.CreationTime)).TotalSeconds)s" }) -join " | " }
 "antes: $(Lista)"
-foreach ($fin in "", "igual") {
+foreach ($fin in "", "igual", "saltado", "saltado otra vez") {
+  # Como lo tiene todo el mundo: uno al día.
+  if ($fin -eq "saltado") { Remove-ItemProperty $sr -Name SystemRestorePointCreationFrequency }
   $nombre = "Raíz: prueba con el final '$fin' (64-bit x64)"
   "=== $nombre"
   $n = 0L; $m = 0L
@@ -28,7 +30,7 @@ foreach ($fin in "", "igual") {
   "  lista: $(Lista)"
   "final: $([SR]::Pide(101, $n, $(if ($fin) { $nombre } else { '' }), [ref]$m))"
   $t = [Diagnostics.Stopwatch]::StartNew(); $antes = ""
-  while ($t.Elapsed.TotalSeconds -lt 45) {
+  while ($t.Elapsed.TotalSeconds -lt $(if ($fin -like "salt*") { 15 } else { 8 })) {
     $l = Lista; $c = $l -replace '-?\d+s', ''
     if ($c -ne $antes) { "  a los $([int]$t.Elapsed.TotalSeconds) s: $l"; $antes = $c }
     Start-Sleep -Milliseconds 400
