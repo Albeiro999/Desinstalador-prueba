@@ -1,56 +1,44 @@
-# Qué contesta Windows al pedirle un punto de restauración: apagado, encendido, y por los dos caminos que usa Raíz.
-$ErrorActionPreference = "Continue"
-Add-Type -TypeDefinition @"
+# Qué contesta Windows al pedirle un punto de restauración con la protección encendida y apagada. Solo para probar.
+$ErrorActionPreference = 'Continue'
+Add-Type -TypeDefinition @'
 using System; using System.Runtime.InteropServices;
-public static class Sr {
-  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode, Pack = 1)]
-  public struct Info { public uint Event; public uint Type; public long Seq; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string Desc; }
-  [StructLayout(LayoutKind.Sequential, Pack = 1)]
-  public struct Status { public uint Code; public long Seq; }
-  [DllImport("srclient.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-  [return: MarshalAs(UnmanagedType.Bool)]
-  public static extern bool SRSetRestorePointW(ref Info i, out Status s);
-  public static string Go(string d) {
-    var i = new Info { Event = 100, Type = 1, Seq = 0, Desc = d }; Status s; var t = System.Diagnostics.Stopwatch.StartNew();
-    try {
-      bool ok = SRSetRestorePointW(ref i, out s); int e = Marshal.GetLastWin32Error();
-      string r = "ok=" + ok + " estado=" + s.Code + " último=" + e + " número=" + s.Seq + " en " + t.ElapsedMilliseconds + " ms";
-      if (ok) { i = new Info { Event = 101, Type = 1, Seq = s.Seq, Desc = "" }; SRSetRestorePointW(ref i, out s); r += " | fin: " + s.Code; }
-      return r;
-    } catch (Exception x) { return x.GetType().Name + ": " + x.Message; }
+public static class SR {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode, Pack = 1)] public struct INFO { public int ev; public int tipo; public long num; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string desc; }
+  [StructLayout(LayoutKind.Sequential, Pack = 1)] public struct EST { public int estado; public long num; }
+  [DllImport("srclient.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern bool SRSetRestorePointW(ref INFO i, out EST s);
+  public static string Pide(string d) {
+    var i = new INFO { ev = 100, tipo = 1, num = 0, desc = d }; EST s;
+    bool ok = SRSetRestorePointW(ref i, out s); int e = Marshal.GetLastWin32Error();
+    string r = "ok=" + ok + " estado=" + s.estado + " num=" + s.num + " LastError=" + e;
+    if (ok) { var f = new INFO { ev = 101, tipo = 1, num = s.num, desc = "" }; EST t; bool k = SRSetRestorePointW(ref f, out t); r += " | cierre ok=" + k + " estado=" + t.estado; }
+    return r;
   }
 }
-"@
-function Mira($t) {
-  "--- $t"
-  $k = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore"
-  Get-ItemProperty $k -ErrorAction SilentlyContinue | Select-Object * -ExcludeProperty PS* | Format-List | Out-String | ForEach-Object Trim
-  "SPP\Clients: " + ((Get-Item "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SPP\Clients" -ErrorAction SilentlyContinue).Property -join ", ")
+'@
+$k = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore'
+function Mira($que) {
+  "--- $que"
+  $p = Get-ItemProperty $k
+  "   RPSessionInterval=$($p.RPSessionInterval) DisableSR=$($p.DisableSR) FirstRun=$($p.FirstRun) Freq=$($p.SystemRestorePointCreationFrequency)"
+  "   puntos: $((Get-ComputerRestorePoint -ErrorAction SilentlyContinue | ForEach-Object { "$($_.SequenceNumber):$($_.Description)" }) -join ' | ')"
+  "   sombras: $(@(Get-CimInstance Win32_ShadowCopy -ErrorAction SilentlyContinue).Count), sitio: $((Get-CimInstance Win32_ShadowStorage -ErrorAction SilentlyContinue | ForEach-Object { "$($_.UsedSpace)/$($_.MaxSpace)" }) -join ' ')"
+  "   SPP: $((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SPP\Clients' -ErrorAction SilentlyContinue).'{09F7EDC5-294E-4180-AF6A-FB0E6A0E9513}' -join ' ; ')"
 }
-function PorPowerShell($t) {
-  $w = [Diagnostics.Stopwatch]::StartNew()
-  $env:RAIZ_ARG = $t
-  $r = powershell.exe -NoProfile -NonInteractive -Command "[Console]::OutputEncoding=[Text.Encoding]::UTF8; `$ErrorActionPreference='Stop'; try { Checkpoint-Computer -Description `$env:RAIZ_ARG -RestorePointType APPLICATION_UNINSTALL } catch { [Console]::Error.WriteLine(`$_.Exception.Message); exit 1 }" 2>&1 | Out-String
-  "PowerShell: código $LASTEXITCODE en $($w.ElapsedMilliseconds) ms: $($r.Trim())"
-}
-(Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, OSArchitecture | Format-List | Out-String).Trim()
-"srclient.dll: " + (Test-Path "$env:SystemRoot\System32\srclient.dll")
-Mira "tal como viene"
-"directo: " + [Sr]::Go("Raíz: prueba 1")
-PorPowerShell "Raíz: prueba 2"
-"--- encenderlo"
-powershell.exe -NoProfile -Command "Enable-ComputerRestore -Drive 'C:\'; Get-ComputerRestorePoint | Format-Table -AutoSize | Out-String" 2>&1 | Out-String
-Mira "encendido"
-"directo: " + [Sr]::Go("Raíz: prueba 3")
-PorPowerShell "Raíz: prueba 4"
-New-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\SystemRestore" SystemRestorePointCreationFrequency -Value 0 -PropertyType DWord -Force | Out-Null
-"sin el límite de uno al día:"
-"directo: " + [Sr]::Go("Raíz: prueba 5")
-PorPowerShell "Raíz: prueba 6"
-powershell.exe -NoProfile -Command "Get-ComputerRestorePoint | Format-Table -AutoSize | Out-String" 2>&1 | Out-String
-"--- apagarlo otra vez"
-powershell.exe -NoProfile -Command "Disable-ComputerRestore -Drive 'C:\'" 2>&1 | Out-String
-Mira "apagado a mano"
-"directo: " + [Sr]::Go("Raíz: prueba 7")
-PorPowerShell "Raíz: prueba 8"
-exit 0
+New-ItemProperty $k -Name SystemRestorePointCreationFrequency -Value 0 -PropertyType DWord -Force | Out-Null
+Mira 'como viene'
+"   pido: $([SR]::Pide('Raíz: como viene'))"; Start-Sleep 2
+Mira 'después'
+try { Disable-ComputerRestore -Drive 'C:\' -ErrorAction Stop; '   apagada' } catch { "   no se deja apagar: $($_.Exception.Message)" }
+Mira 'apagada'
+"   pido: $([SR]::Pide('Raíz: apagada'))"; Start-Sleep 2
+Mira 'después'
+try { Enable-ComputerRestore -Drive 'C:\' -ErrorAction Stop; '   encendida' } catch { "   no se deja encender: $($_.Exception.Message)" }
+Mira 'encendida'
+"   pido: $([SR]::Pide('Raíz: encendida'))"; Start-Sleep 2
+Mira 'después'
+Disable-ComputerRestore -Drive 'C:\'
+Mira 'apagada otra vez'
+"   pido: $([SR]::Pide('Raíz: apagada otra vez'))"; Start-Sleep 2
+Mira 'después'
+try { Checkpoint-Computer -Description 'Con PowerShell' -RestorePointType APPLICATION_UNINSTALL -ErrorAction Stop; '   Checkpoint-Computer dice que sí' } catch { "   Checkpoint-Computer: $($_.Exception.Message)" }
+Mira 'al final'

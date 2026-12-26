@@ -1,0 +1,14 @@
+name: Puntos de restauración (temporal)
+on:
+  push:
+    paths: ['.github/scripts/punto.ps1', '.github/workflows/temporal9.yml']
+permissions:
+  contents: read
+jobs:
+  punto:
+    runs-on: windows-11-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v5
+      - shell: powershell
+        run: '$s = Get-Content .github\scripts\punto.ps1 -Raw -Encoding UTF8; & ([scriptblock]::Create($s)); exit 0'
