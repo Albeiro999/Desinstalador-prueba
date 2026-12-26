@@ -8,6 +8,7 @@ import win32api, win32con, win32gui, win32process, win32security
 from PIL import ImageGrab
 
 EXE, OUT = sys.argv[1], sys.argv[2]
+CLI = os.path.join(os.path.dirname(EXE), "raiz-cli.exe")
 TEMA = os.environ.get("TEMA") or "light"
 PUNTO = os.environ.get("PUNTO") or "no"  # si: se crea; apagado: protección apagada; no: este Windows no los tiene
 os.makedirs(OUT, exist_ok=True)
@@ -340,23 +341,72 @@ def ventana():
     foto("v3-lista")
 
 
-def tienda():
-    di("=== Una app de la Store")
-    n = "Microsoft Clipchamp"
-    di("instalada:", tiene_app("Clipchamp"))
-    datos = [d for d in os.listdir(LOCAL + r"\Packages") if "Clipchamp" in d]
-    di("sus datos:", datos)
-    ficha(n)
-    foto("s1-asistente")
+WA = r"C:\Program Files\WindowsApps"
+
+
+def ps(orden):
+    r = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", orden], capture_output=True)
+    return (r.stdout + r.stderr).decode("utf-8", "replace").strip()
+
+
+def carpetas(paquete):
+    return [d for d in os.listdir(WA) if d.lower().startswith(paquete.lower() + "_")]
+
+
+def de_todas(paquete):
+    return ps(f"(Get-AppxPackage -AllUsers -Name {paquete}).PackageUserInformation -join '; '")
+
+
+def una_app(nombre, paquete, foto_n, *final):
+    di("===", nombre, "| la tienen:", de_todas(paquete), "| carpetas:", carpetas(paquete))
+    ficha(nombre)
+    foto(foto_n + "1-asistente")
     toca("Desinstalar", exacto=True, tipo="ButtonControl")
-    time.sleep(3)
-    foto("s2-desinstalando")
-    restos(n, "s3", lambda _: tiene_app("Clipchamp"))
-    comprueba("su carpeta de datos tampoco está", not any("Clipchamp" in d for d in os.listdir(LOCAL + r"\Packages")))
-    punto_creado(n)
+    x = espera("Quitar 1", "Quitar 2", "Quitar 3", "Quitar 4", "Quitar 5", "Quitar 6", "Quitar 7", "Quitar 8", "Quitar 9", "Terminar sin quitar nada", "Volver a intentarlo", "Listo", seg=260, tipo="ButtonControl")
+    if not x:
+        raise Falta("el final de " + nombre)
+    if x[0] != "Listo":
+        foto(foto_n + "2-restos")
+        di("restos:", [t for t, *_ in nodos() if t][6:60])
+        toca(x[0], exacto=True, tipo="ButtonControl")
+        espera("Listo", seg=90, exacto=True, tipo="ButtonControl")
+    time.sleep(2)
+    foto(foto_n + "3-hecho")
+    se = [t for t, *_ in nodos() if t]
+    di("final:", se[6:40])
+    comprueba(f"{nombre} ya no está en mi cuenta", not tiene_app(paquete))
+    for f in final:
+        comprueba(f"al acabar dice «{f}»", any(f in t for t in se))
+    comprueba("no dice «0 B»", "0 B" not in se)
     toca("Listo", exacto=True, tipo="ButtonControl")
     time.sleep(3)
-    foto("s4-lista")
+
+
+def tienda():
+    una_app("Microsoft Clipchamp", "Clipchamp.Clipchamp", "s", "Limpio de raíz", "Liberado ya")
+    comprueba("los archivos de Clipchamp se han ido del disco", not carpetas("Clipchamp.Clipchamp"))
+    comprueba("no la tiene nadie", not de_todas("Clipchamp.Clipchamp"))
+    comprueba("su carpeta de datos tampoco está", not any("Clipchamp" in d for d in os.listdir(LOCAL + r"\Packages")))
+    punto_creado("Microsoft Clipchamp")
+    # La misma, desde la línea de órdenes.
+    di("=== Con la línea de órdenes")
+    r = subprocess.run([CLI, "uninstall", "Feedback Hub", "--yes", "--json", "--lang", "es"], capture_output=True)
+    texto = r.stdout.decode("utf-8", "replace")
+    di("código", r.returncode, texto[-700:], r.stderr.decode("utf-8", "replace")[-700:])
+    j = json.loads(texto) if r.returncode == 0 else {}
+    comprueba("raiz-cli cuenta lo que gana: " + str(j.get("uninstaller_bytes")), j.get("uninstaller_bytes", 0) > 50_000_000 and j.get("left_bytes", j.get("shared_bytes")) == 0)
+    comprueba("los archivos del Centro de opiniones se han ido del disco", not carpetas("Microsoft.WindowsFeedbackHub"))
+    # Otra persona del equipo la usa: a ella no se le quita.
+    di("=== La usa otra cuenta")
+    di(ps(r"""$c = ConvertTo-SecureString 'Raiz-Prueba-2026!' -AsPlainText -Force; New-LocalUser -Name otra -Password $c -AccountNeverExpires | Out-Null
+$p = Get-AppxPackage -Name Microsoft.MicrosoftSolitaireCollection
+Set-Content C:\Users\Public\orden.ps1 "Add-AppxPackage -Register '$($p.InstallLocation)\AppxManifest.xml' -DisableDevelopmentMode"
+Start-Process powershell.exe -Credential (New-Object Management.Automation.PSCredential("$env:COMPUTERNAME\otra", $c)) -WorkingDirectory C:\Users\Public -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File C:\Users\Public\orden.ps1' -Wait"""))
+    pulsa("Volver a mirar", tipo="ButtonControl")
+    time.sleep(4)
+    una_app("Solitaire", "Microsoft.MicrosoftSolitaireCollection", "o", "Ya no está en tu cuenta. Otra")
+    comprueba("la otra cuenta la sigue teniendo", "[otra]: Installed" in de_todas("Microsoft.MicrosoftSolitaireCollection"))
+    comprueba("sus archivos siguen", bool(carpetas("Microsoft.MicrosoftSolitaireCollection")))
 
 
 def tanda():
