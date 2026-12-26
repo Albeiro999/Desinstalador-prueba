@@ -246,8 +246,10 @@ pub fn parse(bytes: &[u8]) -> Option<ShellLink> {
         }
     }
     // Hay quien los hace a mano: `explorer.exe shell:AppsFolder\Nombre_firma!App`.
-    if link.app.is_none() {
-        link.app = link.arguments.as_deref().and_then(|a| store_family(&a.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>()));
+    if link.app.is_none()
+        && let Some(args) = &link.arguments
+        && let Some(i) = args.to_ascii_lowercase().find(r"shell:appsfolder\") {
+        link.app = store_family(&args[i..].encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>());
     }
     Some(link)
 }
@@ -397,6 +399,7 @@ mod tests {
         let by_hand = |args: &str| parse(&build(r"C:\Windows\explorer.exe", None, Some(args), None)).unwrap().app;
         assert_eq!(by_hand(r"shell:AppsFolder\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify").as_deref(), Some("SpotifyAB.SpotifyMusic_zpdnekdrzrea0"));
         assert_eq!(by_hand(r"C:\Users\Ana"), None);
+        assert_eq!(by_hand("--vigila SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify"), None, "es de otro programa, que la usa");
         // Cortado por cualquier sitio, no falla.
         let b = build_app("Acme.Foo_cv1g1gvanyjgm!App");
         (0..b.len()).for_each(|n| drop(parse(&b[..n])));

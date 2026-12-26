@@ -210,6 +210,8 @@ pub struct RaizApp {
     allow_close: bool,
     /// Archivo cuyo programa hay que enseñar en cuanto se conozca la lista.
     pending: Option<String>,
+    /// Número de la última vez que se buscó de qué programa es un archivo.
+    ask: u64,
     /// Vista que piden las capturas de pantalla (solo en la demo).
     pub shot: Option<String>,
 }
@@ -261,6 +263,7 @@ impl RaizApp {
             menu: raiz_core::menu::is_on(&engine.p),
             allow_close: false,
             pending: target,
+            ask: 0,
             shot,
             engine,
         };
@@ -376,16 +379,17 @@ impl RaizApp {
                 self.tell_leaving(ctx);
             }
             Msg::History(h) => self.history.set_events(h),
-            Msg::Hunted { program, picked } => {
+            Msg::Picked { clicked, exe } => {
                 self.hunter = None;
-                match program {
-                    Some(id) => self.focus_program(&id),
-                    None if picked && !self.inv.complete => self.toast(ctx, ToastKind::Note, self.lang.pick("Aún faltan las apps de la Store por mirar. Prueba otra vez en un momento.", "Still looking at the Store apps. Try again in a moment.")),
-                    None if picked => self.toast(ctx, ToastKind::Error, self.lang.pick("Esa ventana no es de ningún programa de la lista.", "That window does not belong to any program in the list.")),
+                match exe {
+                    Some(exe) => self.look_for(exe),
+                    None if clicked => self.nobody(ctx),
                     None => {}
                 }
             }
-            Msg::Dropped(Some(id)) => {
+            // Solo cuenta lo último que se pidió.
+            Msg::Found { ask, .. } if ask != self.ask => {}
+            Msg::Found { program: Some(id), .. } => {
                 let name = self.inv.get(&id).map(|p| p.name.clone()).unwrap_or_default();
                 crate::crash::log(&format!("Programa pedido: {name}."));
                 self.focus_program(&id);
@@ -393,19 +397,18 @@ impl RaizApp {
                     self.toast(ctx, ToastKind::Note, self.lang.fill("Cuando acabes aquí, verás {} en la lista.", "When you finish here, you will see {} in the list.", &[&name]));
                 }
             }
-            Msg::Show(path) => {
-                self.pending = path.or(self.pending.take());
-                self.look_pending();
-            }
-            Msg::NotYet(path) => {
-                self.pending.get_or_insert(path);
+            // Puede ser de una app de la Store, que llegan más tarde: se vuelve a mirar entonces.
+            Msg::Found { path, complete: false, .. } => {
+                self.pending = Some(path);
                 if self.inv.complete {
                     self.look_pending();
                 } else {
                     self.toast(ctx, ToastKind::Note, self.lang.pick("Mirando si es de una app de la Store…", "Checking whether it belongs to a Store app…"));
                 }
             }
-            Msg::Dropped(None) => self.toast(ctx, ToastKind::Error, self.lang.pick("Ese archivo no es de ningún programa de la lista.", "That file does not belong to any program in the list.")),
+            Msg::Found { .. } | Msg::NotAProgram => self.nobody(ctx),
+            Msg::Show(Some(path)) => self.look_for(path),
+            Msg::Show(None) => {}
             Msg::Wiz(wid, m) => self.on_wiz_msg(ctx, wid, m),
             Msg::Batch(bid, m) => self.on_batch_msg(bid, m),
             Msg::Quarantine(op) => self.on_quarantine_op(ctx, op),
@@ -594,9 +597,20 @@ impl RaizApp {
     // ------------------------------------------------------------ ventana
 
     /// Busca de qué programa es el archivo que se pidió enseñar.
+    /// Enseña de qué programa es un archivo. Si aún no se sabe qué hay instalado, espera.
+    fn look_for(&mut self, path: String) {
+        self.pending = Some(path);
+        self.look_pending();
+    }
+
+    fn nobody(&mut self, ctx: &Context) {
+        self.toast(ctx, ToastKind::Error, self.lang.pick("Eso no es de ningún programa de la lista.", "That does not belong to any program in the list."));
+    }
+
     fn look_pending(&mut self) {
         if let Some(path) = self.pending.take_if(|_| self.inv.loaded) {
-            worker::lookup_path(self.engine.clone(), self.tx.clone(), self.inv.programs.clone(), self.inv.complete, path);
+            self.ask = self.next_id();
+            worker::lookup_path(self.engine.clone(), self.tx.clone(), self.ask, self.inv.programs.clone(), self.inv.complete, path);
         }
     }
 
@@ -765,7 +779,7 @@ impl RaizApp {
     pub fn start_hunter(&mut self) {
         let cancel = Arc::new(AtomicBool::new(false));
         self.hunter = Some(Hunter { cancel: cancel.clone(), started: Instant::now() });
-        worker::hunt(self.engine.clone(), self.tx.clone(), self.inv.programs.clone(), cancel);
+        worker::hunt(self.engine.clone(), self.tx.clone(), cancel);
     }
 
     /// Soltar un acceso directo o un programa encima de la ventana lo busca en la lista. En Windows
@@ -781,8 +795,7 @@ impl RaizApp {
             painter.text(r.center() + vec2(0.0, 14.0), Align2::CENTER_CENTER, self.lang.pick("Suéltalo aquí y Raíz busca su programa", "Drop it here and Raíz finds its program"), theme::display(23.0), p.text);
         }
         if let Some(f) = ctx.input(|i| i.raw.dropped_files.first().cloned()) {
-            self.pending = Some(f.path().to_string_lossy().into_owned());
-            self.look_pending();
+            self.look_for(f.path().to_string_lossy().into_owned());
         }
     }
 

@@ -71,7 +71,7 @@ pub fn dropped(path: Option<String>) {
         Some(p) => deliver(Some(p)),
         None => {
             if let Some(tx) = &INBOX.lock().unwrap_or_else(|e| e.into_inner()).tx {
-                tx.send(Msg::Dropped(None));
+                tx.send(Msg::NotAProgram);
             }
         }
     }

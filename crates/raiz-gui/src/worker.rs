@@ -52,12 +52,12 @@ pub enum Msg {
     Disk(DiskSpace),
     Records(Vec<Record>),
     History(Vec<HistoryEvent>),
-    /// Resultado de elegir una ventana: id del programa (si se reconoció) y si hubo clic.
-    Hunted { program: Option<String>, picked: bool },
-    /// A qué programa pertenece un archivo que se soltó o se pidió desde el Explorador.
-    Dropped(Option<String>),
-    /// No es de ningún programa, pero aún faltaban las apps de la Store: hay que volver a mirar.
-    NotYet(String),
+    /// La ventana que se eligió: si hubo clic y qué archivo la abrió, si Windows lo dice.
+    Picked { clicked: bool, exe: Option<String> },
+    /// De qué programa es el archivo de la petición `ask`. `complete`: ¿estaban ya las apps de la Store?
+    Found { ask: u64, path: String, complete: bool, program: Option<String> },
+    /// Se ha soltado algo que no es un programa ni un acceso directo.
+    NotAProgram,
     /// Otra Raíz que se abrió pide enseñar un programa (o solo la ventana).
     Show(Option<String>),
     Wiz(u64, WizMsg),
@@ -300,28 +300,22 @@ pub fn load_records(engine: Engine, tx: Tx) {
 
 // ---------------------------------------------------------------- elegir ventana y arrastrar
 
-pub fn hunt(engine: Engine, tx: Tx, programs: Vec<Program>, cancel: Arc<AtomicBool>) {
+pub fn hunt(engine: Engine, tx: Tx, cancel: Arc<AtomicBool>) {
     let tx2 = tx.clone();
     spawn_guarded(
         move || {
-            let msg = match engine.pick_window(Duration::from_secs(10), &cancel) {
-                None => Msg::Hunted { program: None, picked: false },
-                Some(p) => {
-                    let id = p.exe.as_deref().and_then(|exe| engine.program_for_path(&programs, exe)).and_then(|i| programs.get(i)).map(|p| p.id.clone());
-                    Msg::Hunted { program: id, picked: true }
-                }
-            };
-            tx.send(msg);
+            let window = engine.pick_window(Duration::from_secs(10), &cancel);
+            tx.send(Msg::Picked { clicked: window.is_some(), exe: window.and_then(|p| p.exe) });
         },
-        move |_| tx2.send(Msg::Hunted { program: None, picked: false }),
+        move |_| tx2.send(Msg::Picked { clicked: false, exe: None }),
     );
 }
 
-/// De qué programa es un archivo. `complete`: ¿están ya en `programs` las apps de la Store?
-pub fn lookup_path(engine: Engine, tx: Tx, programs: Vec<Program>, complete: bool, path: String) {
+/// De qué programa de la lista es un archivo.
+pub fn lookup_path(engine: Engine, tx: Tx, ask: u64, programs: Vec<Program>, complete: bool, path: String) {
     thread::spawn(move || {
-        let id = catch(|| engine.program_for_path(&programs, &path).and_then(|i| programs.get(i)).map(|p| p.id.clone())).unwrap_or_default();
-        tx.send(if id.is_none() && !complete { Msg::NotYet(path) } else { Msg::Dropped(id) });
+        let program = catch(|| engine.program_for_path(&programs, &path).and_then(|i| programs.get(i)).map(|p| p.id.clone())).unwrap_or_default();
+        tx.send(Msg::Found { ask, path, complete, program });
     });
 }
 
@@ -681,25 +675,26 @@ mod tests {
         assert_eq!((stats.len(), sizes.len()), (all.len(), all.len()));
     }
 
-    /// Mientras faltan las apps de la Store no se puede decir que un archivo no es de nadie.
+    /// Un archivo de una app de la Store solo se reconoce cuando ya están en la lista.
     #[test]
-    fn de_quien_es_un_archivo_cuando_faltan_las_apps_de_la_store() {
+    fn de_que_programa_es_un_archivo() {
         let engine = Engine::demo();
         let (progs, store) = (engine.programs(), engine.store_programs());
         let (tx, rx) = channel();
         let tx = Tx::new(tx, egui::Context::default());
-        let ask = |list: &[Program], complete: bool, path: &str| {
-            lookup_path(engine.clone(), tx.clone(), list.to_vec(), complete, path.into());
-            rx.recv_timeout(Duration::from_secs(60)).unwrap()
+        let ask = |list: &[Program], complete: bool, file: &str| {
+            lookup_path(engine.clone(), tx.clone(), 7, list.to_vec(), complete, file.into());
+            match rx.recv_timeout(Duration::from_secs(60)).unwrap() {
+                Msg::Found { ask: 7, path, complete: c, program } if path == file && c == complete => program,
+                _ => panic!("contesta otra cosa"),
+            }
         };
         let app = store.iter().find(|p| p.name.contains("Clipchamp")).unwrap();
         let exe = format!(r"{}\Clipchamp.exe", app.install_location.as_deref().unwrap());
-        assert!(matches!(ask(&progs, false, &exe), Msg::NotYet(p) if p == exe));
-        assert!(matches!(ask(&progs, true, &exe), Msg::Dropped(None)));
-        assert!(matches!(ask(&store, true, &exe), Msg::Dropped(Some(id)) if id == app.id));
+        assert_eq!(ask(&progs, false, &exe), None);
+        assert_eq!(ask(&store, true, &exe).as_ref(), Some(&app.id));
         let vlc = progs.iter().find(|p| p.name.contains("VLC")).unwrap();
-        let exe = format!(r"{}\vlc.exe", vlc.install_location.as_deref().unwrap());
-        assert!(matches!(ask(&progs, false, &exe), Msg::Dropped(Some(id)) if id == vlc.id));
+        assert_eq!(ask(&progs, false, &format!(r"{}\vlc.exe", vlc.install_location.as_deref().unwrap())).as_ref(), Some(&vlc.id));
     }
 
     /// Varios programas de la demo: saltar uno no para los demás, y parar sí.
