@@ -493,6 +493,8 @@ pub struct NullSystem {
     pub running: Vec<String>,
     /// Windows no quiere decir qué aplicaciones de la Store hay.
     pub no_store_list: bool,
+    /// Cuentas que tienen las aplicaciones de la Store. `None`: Windows no lo quiere decir.
+    pub store_users: Option<Vec<String>>,
     /// Sitio en el disco.
     pub disk: Mutex<Option<DiskSpace>>,
 }
@@ -559,9 +561,12 @@ impl System for NullSystem {
     fn store_apps(&self) -> Vec<StoreApp> {
         Vec::new()
     }
-    fn remove_store_app(&self, full_name: &str) -> io::Result<()> {
-        self.log(format!("store-remove {full_name}"));
+    fn remove_store_app(&self, full_name: &str, last: bool) -> io::Result<()> {
+        self.log(format!("store-remove{} {full_name}", if last { "-last" } else { "" }));
         Ok(())
+    }
+    fn store_app_users(&self, _: &str) -> io::Result<Vec<String>> {
+        self.store_users.clone().ok_or(io::ErrorKind::PermissionDenied.into())
     }
     fn short_path(&self, _path: &str) -> Option<String> {
         None

@@ -67,7 +67,7 @@ Y además:
 - **Clic derecho → «Desinstalar con Raíz»** sobre cualquier programa o acceso directo. También puedes arrastrarlo a la ventana (vale hasta el icono de un juego de Steam) o señalar un programa que esté abierto.
 - **Programas que se desinstalan mal.** Si su desinstalador ya no funciona, Raíz los quita sin él.
 - **Juegos de Steam, Epic o Ubisoft.** Se lo pide a su lanzador y espera a que termine.
-- **Apps de la Microsoft Store.**
+- **Apps de la Microsoft Store**, también las que trae Windows. Al quitarlas, Windows se guarda una copia en el disco (la de Fotos puede pasar de 600 MB). Si nadie más usa la app en ese equipo, Raíz la borra también.
 - **Historial** con todo lo que quitaste y el espacio que ganaste.
 - En español y en inglés, con tema claro y oscuro, letra más grande y teclado o lector de pantalla.
 

@@ -430,7 +430,10 @@ impl Engine {
     /// dice que el usuario ya ha aceptado.
     pub fn run_uninstaller(&self, prog: &Program, silent: bool, admin: bool, cancel: &AtomicBool) -> Result<UninstallOutcome> {
         if let Some(store) = &prog.store {
-            self.p.sys.remove_store_app(&store.full_name)?;
+            // Windows guarda los archivos mientras la tenga otra cuenta, aunque ya se borrara, y
+            // de las que trae de fábrica guarda una copia para las que se creen.
+            let last = inventory::others_have(&self.p, &store.full_name) == Some(false);
+            self.p.sys.remove_store_app(&store.full_name, last)?;
             self.invalidate();
             return Ok(UninstallOutcome::Finished { exit_code: Some(0) });
         }
@@ -811,6 +814,42 @@ mod tests {
             e.p.fs.remove_dir_all(dir).unwrap();
         }
         assert_eq!(freed(), 9000);
+    }
+
+    /// Windows no borra los archivos de una app mientras la tenga alguien, y cuenta también las
+    /// cuentas que ya no existen.
+    #[test]
+    fn de_una_app_de_la_store_se_van_los_archivos_si_nadie_mas_la_usa() {
+        let (ana, bob, old) = ("S-1-5-21-7-1001", "S-1-5-21-7-1002", "S-1-5-21-9-1000");
+        let run = |having: Option<Vec<&str>>, me: Option<&str>| {
+            let (dirs, reg, fs, t) = (KnownDirs::standard("Ana"), MemRegistry::new(), MemFs::new(), std::time::SystemTime::now());
+            fs.add_file(r"C:\Program Files\WindowsApps\Clip\clip.exe", 700, t).add_dir(r"C:\Users\Ana", t).add_dir(r"C:\Users\Bob", t);
+            for (sid, name) in [(ana, "Ana"), (bob, "Bob")] {
+                reg.put(Hive::LocalMachine, &format!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\{sid}"), RegValue::sz("ProfileImagePath", &format!(r"C:\Users\{name}")));
+            }
+            let sys = Arc::new(NullSystem { store_users: having.map(|l| l.iter().map(|s| s.to_string()).collect()), sid: std::sync::Mutex::new(me.map(str::to_string)), ..Default::default() });
+            let e = Engine::new(Platform { reg: Arc::new(reg), fs: Arc::new(fs), sys: sys.clone(), env: Arc::new(dirs.env_map()), dirs, demo: false });
+            let app = Program {
+                id: "store:clip".into(),
+                name: "Clip".into(),
+                source: ProgramSource::Store,
+                install_location: Some(r"C:\Program Files\WindowsApps\Clip".into()),
+                store: Some(StoreInfo { full_name: "Clip_1_x64__abc".into(), family_name: "Clip_abc".into() }),
+                ..Default::default()
+            };
+            let anchors = e.prepare(&app);
+            e.run_uninstaller(&app, true, false, &AtomicBool::new(false)).unwrap();
+            let r = e.scan(&app, &anchors, ScanMode::AfterUninstall, &|_| {});
+            let call = sys.calls.lock().unwrap().iter().find(|c| c.starts_with("store-remove")).cloned().unwrap();
+            (call.starts_with("store-remove-last "), r.uninstaller_bytes, r.shared_bytes)
+        };
+        assert_eq!(run(Some(vec![ana]), Some(ana)), (true, 0, 0));
+        assert_eq!(run(Some(vec![old, ana]), Some("s-1-5-21-7-1001")), (true, 0, 0), "la otra cuenta ya no existe");
+        assert_eq!(run(Some(vec![]), Some(ana)), (true, 0, 0));
+        assert_eq!(run(Some(vec![bob, ana]), Some(ana)), (false, 0, 700), "la usa Bob: se la queda, y se dice");
+        assert_eq!(run(Some(vec!["S-1-5-18", ana]), Some(ana)), (false, 0, 700), "ni idea de quién es: no se toca");
+        assert_eq!(run(None, Some(ana)), (false, 0, 0), "Windows no lo quiere decir");
+        assert_eq!(run(Some(vec![ana]), None), (false, 0, 0), "no se sabe quién mira");
     }
 
     #[test]

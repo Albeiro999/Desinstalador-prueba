@@ -1381,13 +1381,14 @@ impl<'a> Ctx<'a> {
 
         let still_installed = mode == ScanMode::AfterUninstall && self.still_installed();
         // Lo que ya se llevó el desinstalador: lo que había (`Engine::prepare`) menos lo que queda.
-        let uninstaller_bytes = if mode == ScanMode::AfterUninstall && !still_installed {
+        let (uninstaller_bytes, shared_bytes) = if mode == ScanMode::AfterUninstall && !still_installed {
             let left: u64 = self.anchors.measured.iter().map(|d| self.p.fs.dir_size(d)).sum();
             // Sin carpeta que medir, lo que ha crecido el sitio libre (y no más de lo que decía ocupar).
             let gained = self.anchors.unseen.and_then(|(free, size)| Some(self.p.sys.disk_space(&self.p.dirs.system_drive)?.free.saturating_sub(free).min(size)));
-            self.anchors.size_before.saturating_sub(left).max(gained.unwrap_or(0))
+            let shared = left > 0 && self.prog.store.as_ref().is_some_and(|s| crate::inventory::others_have(self.p, &s.full_name) == Some(true));
+            (self.anchors.size_before.saturating_sub(left).max(gained.unwrap_or(0)), if shared { left } else { 0 })
         } else {
-            0
+            (0, 0)
         };
         ScanReport {
             program_id: self.prog.id.clone(),
@@ -1397,6 +1398,7 @@ impl<'a> Ctx<'a> {
             still_installed,
             duration_ms: started.elapsed().as_millis() as u64,
             uninstaller_bytes,
+            shared_bytes,
         }
     }
 

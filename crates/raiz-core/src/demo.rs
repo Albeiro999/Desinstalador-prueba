@@ -1505,7 +1505,7 @@ impl System for DemoSystem {
         self.store.lock().unwrap().clone()
     }
 
-    fn remove_store_app(&self, full_name: &str) -> io::Result<()> {
+    fn remove_store_app(&self, full_name: &str, _: bool) -> io::Result<()> {
         let mut apps = self.store.lock().unwrap();
         let Some(i) = apps.iter().position(|a| a.full_name == full_name) else {
             return Err(io::Error::new(io::ErrorKind::NotFound, format!("no existe: {full_name}")));
@@ -1793,7 +1793,7 @@ mod tests {
         let sol = apps.iter().find(|a| a.name.contains("Solitaire")).unwrap().clone();
         let pk = format!(r"C:\Users\Ana\AppData\Local\Packages\{}", sol.family_name);
         assert!(p.fs.exists(&pk));
-        p.sys.remove_store_app(&sol.full_name).unwrap();
+        p.sys.remove_store_app(&sol.full_name, false).unwrap();
         assert!(!p.fs.exists(&pk));
         assert_eq!(p.sys.store_apps().len(), 4);
     }

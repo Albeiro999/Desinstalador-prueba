@@ -16,6 +16,8 @@ Raíz removes a program and whatever it scattered around your PC. To avoid takin
 
 If the uninstaller is missing or broken, **Remove without its uninstaller** does the same minus step two.
 
+**Store apps** are removed by Windows, but it keeps a copy of the ones it came with, in case you create another account, and of any app that a deleted account had. If nobody else uses the app, Raíz deletes that copy. Accounts you create later won't have it: it can be installed for free from the Store. If another account on the computer uses the app, its files stay, and Raíz tells you so.
+
 ## Where it looks
 
 | Place | What it finds |

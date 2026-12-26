@@ -810,7 +810,10 @@ impl RaizApp {
         ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             kit::title(ui, &lang.fill("{} ya no está", "{} is gone", &[&name]), 29.0);
             let left = wz.report.as_ref().map_or(0, |r| r.items.iter().filter(|i| !i.selected).count());
-            let sub = if rec.items.is_empty() && left == 0 {
+            let shared = wz.report.as_ref().map_or(0, |r| r.shared_bytes);
+            let sub = if shared > 0 {
+                lang.fill("Ya no está en tu cuenta. Otra cuenta de este equipo la usa: sus archivos ({}) siguen en el disco.", "It is gone from your account. Another account on this computer uses it: its files ({}) stay on the disk.", &[&fmt_size(lang, shared)])
+            } else if rec.items.is_empty() && left == 0 {
                 lang.pick("Su desinstalador no ha dejado nada. Limpio de raíz.", "Its uninstaller left nothing behind. Clean down to the root.").to_string()
             } else if left > 0 {
                 lang.fill("Se ha quedado lo que no marcaste: {}.", "What you did not tick stayed: {}.", &[&lang.count(left, ("cosa", "cosas"), ("thing", "things"))])
@@ -831,7 +834,7 @@ impl RaizApp {
             let wide = kit::figure_width(ui.available_width());
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
-                if freed > 0 || kept == 0 {
+                if freed > 0 {
                     kit::figure(ui, lang.pick("Liberado ya", "Freed now"), &fmt_size(lang, freed), lang.pick("en tu disco", "on your disk"), p.accent, wide);
                 }
                 if kept > 0 {

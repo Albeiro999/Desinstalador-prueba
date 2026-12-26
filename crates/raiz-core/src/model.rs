@@ -355,6 +355,9 @@ pub struct ScanReport {
     /// Bytes que ya liberó el desinstalador oficial.
     #[serde(default)]
     pub uninstaller_bytes: u64,
+    /// Bytes de una app de la Store que siguen en el disco porque la usa otra cuenta del equipo.
+    #[serde(default)]
+    pub shared_bytes: u64,
 }
 
 impl ScanReport {

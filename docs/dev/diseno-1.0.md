@@ -147,6 +147,7 @@ Se toma nota antes de desinstalar (`Anchors`: carpetas, ejecutables, fecha, fami
 
 - **Cortafuegos**: las reglas cuyo programa está en su carpeta.
 - **Windows Installer**: lo que guardó del producto. Si la entrada no dice dónde está instalado, su carpeta sale de los componentes que apuntó Windows (`msi.rs`).
+- **Apps de la Store**: `Remove-AppxPackage` solo la quita de una cuenta. Los archivos siguen mientras Windows la tenga apuntada para otra, aunque esa cuenta ya no exista, o venga de fábrica. Si no la tiene nadie más con perfil en el equipo (`inventory::others_have`; ante la duda, sí), se repite con `-AllUsers`: a la primera Windows la suelta y a la segunda borra los archivos. Si la usa otra cuenta, `ScanReport::shared_bytes` dice cuánto se queda.
 - **Lo que Windows apunta aparte** (`scan/traces.rs`): iconos de la bandeja, permisos, gráficos preferidos, barra de juegos, orígenes de eventos, depuradores y volcados, reproducción automática, conectores de navegadores, informes de cuelgues, «Abrir con» y UserAssist. Solo con la ruta completa de un archivo suyo. Lo que solo lleva el nombre del `.exe` (`Tracing`, `RADAR`) queda en confianza media, y no se propone si el nombre es corriente, es de Windows o lo tiene otro programa.
 
 De quién es cada cosa (`names.rs`, `scan/ajeno_tests.rs`):

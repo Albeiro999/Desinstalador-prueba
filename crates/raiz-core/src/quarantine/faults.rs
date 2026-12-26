@@ -236,7 +236,7 @@ impl System for Sys {
     fn store_apps(&self) -> Vec<crate::model::StoreApp> {
         Vec::new()
     }
-    fn remove_store_app(&self, _: &str) -> io::Result<()> {
+    fn remove_store_app(&self, _: &str, _: bool) -> io::Result<()> {
         Ok(())
     }
     fn short_path(&self, _: &str) -> Option<String> {

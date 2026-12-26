@@ -1002,6 +1002,10 @@ fn parse_store_apps(packages: &serde_json::Value, start_apps: &serde_json::Value
         .collect()
 }
 
+/// Todas las versiones de la app de `$env:RAIZ_ARG` que hay en el equipo, las tenga quien las tenga.
+/// Es de la misma si coinciden el nombre y el final, que es de quien la firma.
+const SAME_APP: &str = "Get-AppxPackage -AllUsers -Name ($env:RAIZ_ARG.Split('_')[0]) | Where-Object { $_.PackageFamilyName.EndsWith($env:RAIZ_ARG.Substring($env:RAIZ_ARG.LastIndexOf('_'))) }";
+
 fn ps_json(script: &str, arg: &str) -> Option<serde_json::Value> {
     let out = powershell(&format!("[Console]::OutputEncoding=[Text.Encoding]::UTF8; {script}"), arg).ok()?;
     if !out.status.success() {
@@ -1187,13 +1191,23 @@ impl System for WinSystem {
         shell::device_drive(device)
     }
 
-    fn remove_store_app(&self, full_name: &str) -> io::Result<()> {
-        let script = match session::foreign() {
+    fn remove_store_app(&self, full_name: &str, last: bool) -> io::Result<()> {
+        let mut script = match session::foreign() {
             // El SID solo lleva letras, cifras y guiones: lo da Windows.
             Some(s) => format!("Remove-AppxPackage -Package $env:RAIZ_ARG -User '{}'", s.sid),
             None => "Remove-AppxPackage -Package $env:RAIZ_ARG".to_string(),
         };
+        if last {
+            // La primera vez Windows suelta la app y la segunda borra los archivos; si no, los borra
+            // cuando le parece. La app ya se ha ido: si esto no sale, no es que haya fallado.
+            script += &format!("; foreach ($i in 1..3) {{ try {{ $left = @({SAME_APP}); if (-not $left) {{ break }}; $left | ForEach-Object {{ Remove-AppxPackage -Package $_.PackageFullName -AllUsers }} }} catch {{ }} }}");
+        }
         powershell_do(&script, full_name).map_err(|e| io::Error::other(crate::text::store_reason(&e.to_string()).to_string()))
+    }
+
+    fn store_app_users(&self, full_name: &str) -> io::Result<Vec<String>> {
+        let script = format!("$ErrorActionPreference='Stop'; ConvertTo-Json -Compress @({SAME_APP} | ForEach-Object {{ $_.PackageUserInformation }} | Where-Object {{ [string]$_.InstallState -eq 'Installed' }} | ForEach-Object {{ [string]$_.UserSecurityId.Sid }})");
+        ps_json(&script, full_name).and_then(|v| serde_json::from_value(v).ok()).ok_or_else(|| io::Error::other("no se pudieron leer las apps de la Store"))
     }
 
     fn short_path(&self, path: &str) -> Option<String> {
@@ -1825,6 +1839,18 @@ mod tests {
     }
 
     /// Lo que haya en este Windows: cada una con un nombre que se lee y, si se abre, su icono.
+    /// Las órdenes de verdad: PowerShell las entiende y su respuesta se sabe leer.
+    #[test]
+    fn quien_tiene_una_app_de_la_store() {
+        // Sin permisos de administrador, Windows no lo dice.
+        let Ok(apps) = WinSystem.all_store_apps() else { return };
+        let Some(app) = apps.iter().find(|a| !a.is_framework) else { return };
+        let users = WinSystem.store_app_users(&app.full_name).unwrap();
+        println!("{} la tienen {users:?}", app.full_name);
+        assert!(users.iter().all(|s| s.starts_with("S-1-")), "{users:?}");
+        assert_eq!(WinSystem.store_app_users("Raiz.NoExiste_1.0.0.0_x64__8wekyb3d8bbwe").unwrap(), Vec::<String>::new());
+    }
+
     #[test]
     fn apps_de_la_store_de_verdad() {
         let p = platform().unwrap();

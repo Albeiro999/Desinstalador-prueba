@@ -14,6 +14,8 @@ Raíz quita un programa y lo que dejó repartido por el equipo. Para no llevarse
 
 Si el desinstalador ya no existe o no funciona, **Quitar sin su desinstalador** hace los mismos pasos menos el segundo.
 
+Las **apps de la Store** las quita Windows, pero se guarda una copia de las que trae de fábrica, por si creas otra cuenta, y también la de cualquier app que tuviera una cuenta ya borrada. Si nadie más la usa, Raíz borra esa copia. Las cuentas que crees después no traerán la app: se instala gratis desde la Store. Si la usa otra cuenta del equipo, sus archivos se quedan, y te lo dice.
+
 ## Dónde busca
 
 | Sitio | Qué encuentra |

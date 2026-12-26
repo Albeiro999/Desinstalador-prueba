@@ -67,7 +67,7 @@ And also:
 - **Right-click → “Uninstall with Raíz”** on any program or shortcut. You can also drag it onto the window (even the icon of a Steam game), or point at a program that is open.
 - **Programs that are hard to uninstall.** If their uninstaller no longer works, Raíz removes them without it.
 - **Steam, Epic or Ubisoft games.** It asks their launcher and waits until it is done.
-- **Microsoft Store apps.**
+- **Microsoft Store apps**, including the ones that come with Windows. When you remove them, Windows keeps a copy on the disk (the one of Photos can be over 600 MB). If nobody else uses the app on that computer, Raíz deletes it too.
 - **History** of everything you removed and the space you got back.
 - In English and Spanish, with light and dark themes, larger text, and keyboard or screen reader support.
 

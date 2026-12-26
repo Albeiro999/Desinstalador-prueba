@@ -672,7 +672,7 @@ fn cmd_uninstall(cx: &Ctx, a: &UninstallArgs) -> Result<()> {
         let left: Vec<String> = report.items.iter().filter(|i| i.personal.is_some()).map(|i| i.location()).collect();
         let freed = report.uninstaller_bytes.saturating_add(record.as_ref().filter(|r| r.permanent).map_or(0, |r| r.bytes));
         let kept = record.as_ref().filter(|r| !r.permanent && !r.id.is_empty()).map_or(0, |r| r.bytes);
-        cx.json(&json!({ "program": prog.name, "uninstaller_bytes": report.uninstaller_bytes, "freed_bytes": freed, "kept_bytes": kept, "record": record, "left_untouched": left }))?;
+        cx.json(&json!({ "program": prog.name, "uninstaller_bytes": report.uninstaller_bytes, "freed_bytes": freed, "kept_bytes": kept, "shared_bytes": report.shared_bytes, "record": record, "left_untouched": left }))?;
     }
     Ok(())
 }
@@ -697,6 +697,10 @@ fn print_outcome(cx: &Ctx, report: &ScanReport, record: Option<&Record>) {
     say!(cx, "");
     if report.uninstaller_bytes > 0 {
         say!(cx, "{}", cx.t(format!("Liberado por el desinstalador: {}.", cx.size(report.uninstaller_bytes)), format!("Freed by the uninstaller: {}.", cx.size(report.uninstaller_bytes))));
+    }
+    if report.shared_bytes > 0 {
+        let size = cx.size(report.shared_bytes);
+        say!(cx, "{}", cx.t(format!("Otra cuenta de este equipo la usa: sus archivos ({size}) siguen en el disco."), format!("Another account on this computer uses it: its files ({size}) stay on the disk.")));
     }
     // Sin id no hay nada guardado; con él, aunque solo sean claves del registro (0 bytes), se puede devolver.
     if let Some(r) = record.filter(|r| !r.id.is_empty() && r.items.iter().any(|i| matches!(i.status, ItemStatus::Done | ItemStatus::PendingReboot))) {

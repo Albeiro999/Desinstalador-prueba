@@ -212,24 +212,45 @@ pub fn everything(p: &Platform) -> io::Result<Vec<Program>> {
 
 const PROFILE_LIST: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList";
 
-/// ¿Hay en el equipo otra persona además de quien mira la pantalla? Cuentas de persona (SID
-/// `S-1-5-21-` o `S-1-12-1-`) con su carpeta de perfil. Si no se sabe quién mira, vale que haya
-/// más de una; si no se puede leer, se supone que sí.
-pub fn other_people(p: &Platform) -> bool {
-    let Ok(subs) = p.reg.try_subkeys(Hive::LocalMachine, PROFILE_LIST) else { return true };
+/// SID de una cuenta de persona, no de un servicio de Windows.
+fn is_person(sid: &str) -> bool {
+    ["S-1-5-21-", "S-1-12-1-"].iter().any(|pre| sid.get(..pre.len()).is_some_and(|h| h.eq_ignore_ascii_case(pre)))
+}
+
+/// El SID, escrito siempre igual. `S-1-5-21-…-1001.bak` es el perfil de la cuenta `S-1-5-21-…-1001`.
+fn who(sid: &str) -> String {
+    sid.to_ascii_lowercase().trim_end_matches(".bak").to_string()
+}
+
+/// Las personas que usan el equipo: las que tienen su carpeta de perfil. `None` si no se sabe.
+fn accounts(p: &Platform) -> Option<Vec<String>> {
     let lives = |sid: &str| match p.reg.try_values(Hive::LocalMachine, &format!(r"{PROFILE_LIST}\{sid}")) {
         Ok(v) => text(&v, "ProfileImagePath").map(|d| p.expand_path(&d)).is_some_and(|d| !d.is_empty() && !p.fs.missing(&d)),
         Err(_) => true,
     };
-    // `S-1-5-21-…-1001.bak` es el perfil de la misma cuenta que `S-1-5-21-…-1001`.
-    let who = |s: &str| s.to_ascii_lowercase().trim_end_matches(".bak").to_string();
-    let mut people: Vec<String> = subs.iter().filter(|s| ["S-1-5-21-", "S-1-12-1-"].iter().any(|pre| s.get(..pre.len()).is_some_and(|h| h.eq_ignore_ascii_case(pre)))).filter(|s| lives(s)).map(|s| who(s)).collect();
-    people.sort();
-    people.dedup();
+    let subs = p.reg.try_subkeys(Hive::LocalMachine, PROFILE_LIST).ok()?;
+    let mut all: Vec<String> = subs.iter().filter(|s| is_person(s) && lives(s)).map(|s| who(s)).collect();
+    all.sort();
+    all.dedup();
+    Some(all)
+}
+
+/// ¿Hay en el equipo otra persona además de quien mira la pantalla? Si no se sabe quién mira,
+/// vale que haya más de una; si no se puede leer, se supone que sí.
+pub fn other_people(p: &Platform) -> bool {
+    let Some(all) = accounts(p) else { return true };
     match p.sys.user_sid() {
-        Some(me) => people.iter().any(|s| *s != who(&me)),
-        None => people.len() > 1,
+        Some(me) => all.iter().any(|s| *s != who(&me)),
+        None => all.len() > 1,
     }
+}
+
+/// ¿Tiene otra persona del equipo esta app de la Store? Windows cuenta también las cuentas que ya
+/// se borraron, y esas no la usan. `None` si no se sabe.
+pub(crate) fn others_have(p: &Platform, full_name: &str) -> Option<bool> {
+    let (me, all) = (who(&p.sys.user_sid()?), accounts(p)?);
+    let mut having = p.sys.store_app_users(full_name).ok()?.into_iter().map(|s| who(&s));
+    Some(having.any(|s| s != me && (!is_person(&s) || all.contains(&s))))
 }
 
 #[cfg(test)]
@@ -260,7 +281,7 @@ mod tests {
         fn create_task_from_xml(&self, n: &str, x: &str) -> io::Result<()> { self.inner.create_task_from_xml(n, x) }
         fn create_restore_point(&self, d: &str) -> io::Result<()> { self.inner.create_restore_point(d) }
         fn store_apps(&self) -> Vec<StoreApp> { self.apps.clone() }
-        fn remove_store_app(&self, f: &str) -> io::Result<()> { self.inner.remove_store_app(f) }
+        fn remove_store_app(&self, f: &str, last: bool) -> io::Result<()> { self.inner.remove_store_app(f, last) }
         fn short_path(&self, p: &str) -> Option<String> { self.inner.short_path(p) }
         fn file_icon(&self, p: &str, s: u32) -> Option<IconImage> { self.inner.file_icon(p, s) }
         fn pick_window_process(&self, t: Duration, c: &AtomicBool) -> Option<ProcessInfo> { self.inner.pick_window_process(t, c) }

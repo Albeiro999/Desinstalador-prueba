@@ -341,7 +341,9 @@ pub trait System: Send + Sync {
     fn create_restore_point(&self, description: &str) -> io::Result<()>;
     /// Aplicaciones de Microsoft Store del usuario actual.
     fn store_apps(&self) -> Vec<StoreApp>;
-    fn remove_store_app(&self, full_name: &str) -> io::Result<()>;
+    /// Quita la app de la cuenta de quien mira la pantalla. Con `last`, nadie más la usa: se va
+    /// también la copia que Windows guarda en el disco para otras cuentas.
+    fn remove_store_app(&self, full_name: &str, last: bool) -> io::Result<()>;
     /// Forma corta 8.3 de una ruta que existe (`C:\PROGRA~1\Foo`).
     fn short_path(&self, path: &str) -> Option<String>;
     /// Icono de un ejecutable, `.ico` o `archivo.dll,índice`.
@@ -387,6 +389,11 @@ pub trait System: Send + Sync {
     /// Trae al frente la ventana del desinstalador que Raíz está esperando. `false` si no hay.
     fn show_uninstaller_window(&self) -> bool {
         false
+    }
+    /// SID de las cuentas que tienen la app, sea cual sea la versión. Salen también las cuentas que
+    /// ya se borraron del equipo.
+    fn store_app_users(&self, _full_name: &str) -> io::Result<Vec<String>> {
+        Err(io::ErrorKind::Unsupported.into())
     }
     /// Apps de la Store de todos los usuarios del equipo. Error si no se pudieron leer.
     fn all_store_apps(&self) -> io::Result<Vec<StoreApp>> {

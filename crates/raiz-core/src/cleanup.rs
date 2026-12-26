@@ -853,8 +853,8 @@ mod tests {
         fn store_apps(&self) -> Vec<StoreApp> {
             Vec::new()
         }
-        fn remove_store_app(&self, f: &str) -> io::Result<()> {
-            self.inner.remove_store_app(f)
+        fn remove_store_app(&self, f: &str, last: bool) -> io::Result<()> {
+            self.inner.remove_store_app(f, last)
         }
         fn short_path(&self, path: &str) -> Option<String> {
             self.short.lock().unwrap().iter().find(|(l, _)| winpath::eq(l, path)).map(|(_, s)| s.clone())
