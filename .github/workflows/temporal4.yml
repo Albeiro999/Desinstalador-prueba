@@ -1,0 +1,18 @@
+name: Rutas cortas (temporal)
+on:
+  push:
+    paths: ['.github/scripts/ruta_corta.py', '.github/workflows/temporal4.yml']
+permissions:
+  contents: read
+jobs:
+  ruta:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - shell: pwsh
+        run: |
+          choco install notepadplusplus.install --version 8.7.1 -y --no-progress --force | Select-Object -Last 2
+          python -m pip install -q psutil
+          $env:PYTHONUTF8 = 1
+          python -u .github/scripts/ruta_corta.py
